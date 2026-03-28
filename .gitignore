@@ -1,0 +1,16 @@
+# Ignore everything by default
+*
+
+# Whitelist template files
+!.gitignore
+!.bumpversion.toml
+!pyproject.toml
+!pyrightconfig.json
+!AGENTS.md
+!CLAUDE.md
+!README.md
+!creating-skills.md
+!skillm.py
+!tests/
+!tests/**
+tests/__pycache__/
