@@ -2190,6 +2190,7 @@ def fetch_git_clone(url: str, target: Path) -> tuple[bool, str]:
         ["git", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always"]
         + ["-c", "protocol.ssh.allow=always", "-c", "protocol.file.allow=never"]
         + ["-c", "protocol.ext.allow=never", "-c", f"core.hooksPath={os.devnull}"]
+        + ["-c", "core.fsmonitor=false"]
         + ["clone", "--depth", "1"]
         + ["--no-local", "--no-recurse-submodules", "--", url, str(target)],
         capture_output=True,
@@ -8325,14 +8326,27 @@ def dashboard_document(
 
 FETCH_TIMEOUT_SECONDS = 600.0
 _FILES_SHOWN = 20
-# Settings in a clone's own git config that could run a program or send git to
-# another place during `fetch` or `reset --hard`; such a clone is refused. A local
-# `protocol.<name>.allow` would win over the `protocol.allow=never` of the fetch.
-_UPDATE_CONFIG_PREFIXES = ("filter.", "submodule.", "credential.", "url.", "protocol.")
+# What a clone's own git config may hold during `fetch` or `reset --hard`: only the
+# keys git itself writes for a plain clone (`git clone`, `--depth 1`, `fetch`,
+# `branch --set-upstream-to`, `init --object-format` or `--ref-format`). Any other key
+# is refused, so a setting that runs a program, adds an include or sends git to another
+# place never has to be named on a list.
 _UPDATE_CONFIG_KEYS = frozenset(
-    {"core.sshcommand", "core.gitproxy", "core.askpass", "core.pager", "http.proxy"}
+    {
+        "core.repositoryformatversion",
+        "core.filemode",
+        "core.bare",
+        "core.logallrefupdates",
+        "core.ignorecase",
+        "core.precomposeunicode",
+        "core.symlinks",
+        "extensions.objectformat",
+        "extensions.refstorage",
+    }
 )
-_UPDATE_CONFIG_SUFFIXES = (".proxy", ".uploadpack", ".receivepack", ".vcs")
+_UPDATE_CONFIG_SECTIONS = re.compile(
+    r"^(remote\..+\.(url|fetch)|branch\..+\.(remote|merge))$", re.DOTALL
+)
 
 SKILL_UNCHANGED = "unchanged"
 SKILL_CHANGED = "changed"
@@ -8425,24 +8439,24 @@ def changed_files(old: Path, new: Path) -> list[str]:
     return [rel for rel in sorted(before | after) if before.get(rel) != after.get(rel)]
 
 
-def _update_config_problem(key: str) -> str | None:
-    if key.startswith(_UPDATE_CONFIG_PREFIXES) or key in _UPDATE_CONFIG_KEYS:
-        return key
-    if key.startswith("remote.") and key.endswith(_UPDATE_CONFIG_SUFFIXES):
-        return key
-    return None
+def _update_config_allowed(key: str) -> bool:
+    key = key.lower()
+    return key in _UPDATE_CONFIG_KEYS or bool(_UPDATE_CONFIG_SECTIONS.match(key))
 
 
 def _check_update_config(clone: Path, deadline: _Deadline) -> None:
-    """Refuse a clone whose own git config sets a program or a transport detail that
-    `fetch` or `reset --hard` would act on (R31)."""
+    """Refuse a clone whose own git config holds a key a plain clone does not have, so
+    nothing `fetch` or `reset --hard` would act on can come from it (R31)."""
     listing = _git_out(
         clone, ("config", "--local", "--list", "-z", "--no-includes"), deadline
     )
     for record in listing.split(b"\0"):
-        key = record.split(b"\n", 1)[0].decode("utf-8", "replace").lower()
-        if _update_config_problem(key):
-            raise CopyError(f"{clone / '.git' / 'config'} sets {key}, which is refused")
+        key = record.split(b"\n", 1)[0].decode("utf-8", "replace")
+        if key and not _update_config_allowed(key):
+            raise CopyError(
+                f"{clone / '.git' / 'config'} sets {key}, which a plain clone does not "
+                "have, so the clone is refused"
+            )
 
 
 def _fetch_env() -> dict[str, str]:
