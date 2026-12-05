@@ -1320,33 +1320,34 @@ class TestLimits:
         self, spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(skillm, "DASHBOARD_MAX_CONNECTIONS", 3)
+        # Wait on the server, not on the clock: a connection's thread starts only
+        # after it took a slot, and ends only after it gave the slot back.
+        started, ended = threading.Semaphore(0), threading.Semaphore(0)
+        real = skillm.DashboardServer.process_request_thread
+
+        def counted(server: skillm.DashboardServer, request: Any, address: Any) -> None:
+            started.release()
+            try:
+                real(server, request, address)
+            finally:
+                ended.release()
+
+        monkeypatch.setattr(skillm.DashboardServer, "process_request_thread", counted)
         with running() as page:
             port = page.server.server_address[1]
             held = [socket.create_connection(("127.0.0.1", port)) for _ in range(3)]
             try:
-                # Wait on the condition, not on the clock: an extra connection is
-                # closed at once only when the three held ones have their slots, so
-                # try until one is (an earlier try that stays open ends with the test).
-                deadline = time.monotonic() + 20
-                closed_at_once = False
-                while not closed_at_once and time.monotonic() < deadline:
-                    extra = socket.create_connection(("127.0.0.1", port))
-                    extra.settimeout(0.5)
-                    try:
-                        closed_at_once = extra.recv(1) == b""
-                    except socket.timeout:
-                        pass  # it holds a slot: the held ones were not all counted yet
-                    extra.close()
-                assert closed_at_once
+                assert all(started.acquire(timeout=20) for _ in held)
+                extra = socket.create_connection(("127.0.0.1", port))
+                extra.settimeout(20)
+                assert extra.recv(1) == b""  # closed with no thread and no reply
+                extra.close()
                 held[0].sendall(self.raw_request(page))  # a held one is still served
                 assert b" 200 " in held[0].recv(4096)
             finally:
                 for sock in held:
                     sock.close()
-            for _ in range(50):  # the slots come back as the connections end
-                if page.call("GET", "/api/summary")[0] == 200:
-                    break
-                time.sleep(0.1)
+            assert all(ended.acquire(timeout=20) for _ in held)  # slots given back
             assert page.call("GET", "/api/summary")[0] == 200
 
     def test_a_client_that_drips_its_request_is_cut_off_at_the_deadline(
