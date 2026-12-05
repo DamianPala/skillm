@@ -14,6 +14,7 @@ Infra:        doctor
 __version__ = "0.1.0"
 
 import argparse
+import json
 import logging
 import os
 import re
@@ -22,6 +23,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 if sys.platform == "win32":
     import ctypes
@@ -129,6 +131,37 @@ def set_sources_dir(path: Path | None) -> None:
     """Override the sources folder (--skills-dir); None restores the default."""
     global _sources_override
     _sources_override = path
+
+
+def append_action_log(
+    action: str,
+    skill: str,
+    folder: Path | str,
+    target: Path | str,
+    when: datetime | None = None,
+) -> None:
+    """Append one JSON line per change to the action log (spec R26a).
+
+    Fields: time (UTC, ISO 8601), action, skill, folder (where the change was
+    made), target (what the link points to, or the item acted on). The line is
+    written with one O_APPEND write, so concurrent writers do not interleave.
+    """
+    stamp = (when or datetime.now(timezone.utc)).isoformat(timespec="seconds")
+    record = {
+        "time": stamp,
+        "action": action,
+        "skill": skill,
+        "folder": str(folder),
+        "target": str(target),
+    }
+    line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
+    log_file = get_paths().action_log
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(log_file, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        os.write(fd, line)
+    finally:
+        os.close(fd)
 
 
 IGNORED_DIRS = {

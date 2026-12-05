@@ -101,12 +101,14 @@ class TestRealHomeUntouched:
         assert skillm.get_paths().skillm != real
         before = _signature(real)
 
+        skillm.append_action_log("install", "alpha", tmp_path, tmp_path)
         extra = tmp_path / "extra"
         extra.mkdir()
         for args in (("list",), ("doctor",), ("add", str(extra)), ("remove", "extra")):
             spec_home.run(*args)
 
         assert _signature(real) == before
+        assert skillm.get_paths().action_log.is_file()
 
     def test_signature_sees_a_new_folder(self, tmp_path):
         folder = tmp_path / "x"
