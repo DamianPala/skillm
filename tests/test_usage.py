@@ -149,11 +149,11 @@ class TestCodexSessions:
         self, usage_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(skillm, "_zstd_module", lambda: None)
-        real_which = shutil.which
+        real_find = skillm.find_tool
         monkeypatch.setattr(
-            shutil,
-            "which",
-            lambda n, *a, **k: None if n == "zstdcat" else real_which(n),
+            skillm,
+            "find_tool",
+            lambda n: None if n == "zstdcat" else real_find(n),
         )
         data, counts = _count(usage_home)
         assert data.stats.skipped == 1

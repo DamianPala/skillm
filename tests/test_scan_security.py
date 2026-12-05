@@ -846,13 +846,15 @@ class TestWindowsCommand:
         monkeypatch.setattr(sys, "platform", "win32")
 
     def test_every_argument_is_in_double_quotes(self, windows):
-        argv = ["skillm", "install", "--confirm=abc", "--yes", "--", "a&b | c"]
+        argv = ["skillm", "install", "--confirm=abc", "--yes", "--", "my-skill_2.0"]
         assert skillm.render_command(argv) == (
-            '"skillm" "install" "--confirm=abc" "--yes" "--" "a&b | c"'
+            '"skillm" "install" "--confirm=abc" "--yes" "--" "my-skill_2.0"'
         )
 
     @pytest.mark.parametrize(
-        "bad", ['a"b', "50%", "a%PATH%b", "wow!", "a^b", "a\nb", "a\x1b[2J", "end\\"]
+        "bad",
+        ['a"b', "50%", "a%PATH%b", "wow!", "a^b", "a\nb", "a\x1b[2J", "end\\", ""]
+        + ["a&b", "a|b", "$x", "a`b", "a;b", "a(b", "a'b", "@a", "a{b", "a b"],
     )
     def test_an_argument_without_a_safe_form_gives_no_line(self, windows, bad):
         assert skillm.render_command(["skillm", "install", "--", bad]) is None
@@ -890,6 +892,12 @@ class TestArmChecks:
         arms = {"a": {"verdict": bad, "findings": [], "notes": []}}
         with pytest.raises(skillm.ScanToolError):
             skillm.parse_model_output(output("pass", arms), 0, EXPECTED)
+
+    def test_a_long_arm_name_is_cut_in_the_error(self):
+        arms = {"x" * 100_000: {"verdict": [], "findings": [], "notes": []}}
+        with pytest.raises(skillm.ScanToolError) as caught:
+            skillm.parse_model_output(output("pass", arms), 0, EXPECTED)
+        assert len(str(caught.value)) < 200
 
     def test_a_top_level_verdict_of_another_type_is_a_failed_call(self):
         for bad in ([], {}, 3):

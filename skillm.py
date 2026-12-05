@@ -2334,7 +2334,7 @@ def cmd_add(args: argparse.Namespace) -> int:
 
 
 def trash_available() -> bool:
-    return shutil.which("trash-put") is not None
+    return find_tool("trash-put") is not None
 
 
 def require_trash(action: str) -> bool:
@@ -2350,7 +2350,11 @@ def require_trash(action: str) -> bool:
 
 def trash_path(path: Path) -> bool:
     """Send a file, folder or link to the trash. Never deletes for good (R27b)."""
-    result = subprocess.run(["trash-put", "--", str(path)], check=False)
+    exe = find_tool("trash-put")  # never one in the current directory
+    if exe is None:
+        log.error(f"no 'trash-put' command found, so {home_short(path)} stays")
+        return False
+    result = subprocess.run([exe, "--", str(path)], check=False)
     if result.returncode != 0:
         log.error(f"trash-put failed for {home_short(path)}")
         return False
@@ -3320,7 +3324,7 @@ def _codex_lines(path: Path) -> Iterator[str]:
     if zstd is not None:
         yield from _zstd_module_lines(zstd, path)
         return
-    exe = shutil.which("zstdcat")
+    exe = find_tool("zstdcat")
     if exe is None:
         raise OSError("no zstd support: Python 3.14 or the zstdcat tool is needed")
     yield from _zstdcat_lines(exe, path)
@@ -5977,7 +5981,7 @@ def _checked_arm(name: str, arm: Any) -> str:
     """One arm of a scan result must hold what skilljudge 0.3.0 writes for it: one of
     the four verdicts, lists `findings` and `notes`, a string or null reason (R10h).
     Returns the arm's verdict."""
-    where = f"skilljudge scan arm {scanner_text(name)!r}"
+    where = f"skilljudge scan arm {scanner_text(_clip(name, _LABEL_CHARS))!r}"
     if not isinstance(arm, dict):
         raise ScanToolError(f"{where} is not an object")
     verdict = arm.get("verdict")
@@ -6184,18 +6188,19 @@ def repeat_argv(skill: Skill, opts: TargetOptions, record_id: str) -> list[str]:
     return [*argv, "--", skill.name]
 
 
-_WINDOWS_UNSAFE = re.compile(r'["%!^\x00-\x1f\x7f]|\\$')
+_WINDOWS_SAFE = re.compile(r"[A-Za-z0-9._=/:\\-]+")
 
 
 def render_command(argv: Sequence[str]) -> str | None:
     """`argv` as one line to paste into the owner's shell, or None when no safe line
-    exists. POSIX shells get `shlex.quote`. On Windows every argument goes in double
-    quotes, which keeps `&`, `|` and a space from reaching `cmd`; an argument with
-    `"`, `%`, `!`, `^`, a control character or a final backslash has no safe form
-    there, so none is made."""
+    exists. POSIX shells get `shlex.quote`. On Windows the owner may paste into `cmd`,
+    PowerShell or Git Bash, which expand different characters inside double quotes
+    (`%`, `!`, `$`, a backtick), so a line is made only when every argument holds
+    letters, digits and `._=/:\\-` alone, with no final backslash (it would escape the
+    closing quote); each goes in double quotes."""
     if sys.platform != "win32":
         return " ".join(shlex.quote(a) for a in argv)
-    if any(_WINDOWS_UNSAFE.search(a) for a in argv):
+    if not all(_WINDOWS_SAFE.fullmatch(a) and not a.endswith("\\") for a in argv):
         return None
     return " ".join(f'"{a}"' for a in argv)
 
