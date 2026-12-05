@@ -33,7 +33,7 @@ except ImportError:
     argcomplete = None
 
 _HOME: Path = Path.home()
-SKILLS_DIR: Path = _HOME / ".agents" / "skills"
+SKILLS_DIR: Path = _HOME / ".agents" / "sources"
 LIBRARY_DIR: Path = _HOME / ".agents" / "_library"
 ROUTER_DIR: Path = SKILLS_DIR / "_router"
 ROUTER_FILE: Path = ROUTER_DIR / "SKILL.md"
@@ -1245,7 +1245,7 @@ Infrastructure:
         "--skills-dir",
         type=Path,
         default=None,
-        help="override SKILLS_DIR (default: ~/.agents/skills)",
+        help="override SKILLS_DIR (default: ~/.agents/sources)",
     )
 
     sub = parser.add_subparsers(dest="command")
