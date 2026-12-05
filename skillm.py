@@ -10289,7 +10289,7 @@ def _skills_text(doc: Mapping[str, Any], query: str | None) -> str:
         )
         if r["link"]:
             lines.append(
-                "  ↳ linked to its clone, no vetted copy (see `skillm doctor`)"
+                "  ↳ linked to its clone, not a vetted copy (see `skillm doctor`)"
             )
         if r["name"] in shared:
             mark = " (shadowed)" if r["shadowed"] else ""
