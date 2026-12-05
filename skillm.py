@@ -26,14 +26,18 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
 if sys.platform == "win32":
     import ctypes
+else:
+    import fcntl
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 from urllib.parse import urlparse
 
 try:
@@ -2904,6 +2908,1201 @@ def usage_tokens(skill: Skill, tier: str) -> tuple[int | None, int | None]:
     if tier == "shelved":
         return len(skill.name) // CHARS_PER_TOKEN, idle
     return None, idle
+
+
+# --- Copies and lock ---
+
+# Safety ceilings for one scanned copy. Nothing is dropped to fit: a skill over a
+# ceiling fails with an error, because the hash covers every file (spec R32b).
+COPY_MAX_FILES = 20_000
+COPY_MAX_BYTES = 512 * 1024 * 1024
+_LINK_HOPS = 40
+_LINK_TEXT_MAX = 64 * 1024
+_CHUNK = 1024 * 1024
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+_O_BINARY = getattr(os, "O_BINARY", 0)
+LOCK_VERSION = 1
+
+
+class CopyError(Exception):
+    """A scanned or vetted copy could not be made, checked or removed safely."""
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        view = view[written:]
+
+
+def _check_name(value: str, what: str) -> str:
+    """One path component: no separator, no dot names, no NUL."""
+    bad = (
+        not value
+        or value in (".", "..")
+        or "/" in value
+        or "\\" in value
+        or "\0" in value
+        or value.casefold() == ".git"
+    )
+    if bad:
+        raise CopyError(f"invalid {what} name {value!r}: need one plain folder name")
+    return value
+
+
+def _check_relpath(rel: str) -> None:
+    for part in rel.split("/"):
+        if part in ("", ".", "..") or "\0" in part:
+            raise CopyError(
+                f"refusing the path {rel!r}: it is not a plain relative path"
+            )
+
+
+def _remove_tree(path: Path, ignore_errors: bool = False) -> None:
+    """Remove a folder, link or file; read-only folders are made writable first.
+
+    A link is unlinked, never followed, and a link inside the tree is never
+    chmod-ed, so nothing outside the tree changes.
+    """
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return
+    try:
+        if not stat.S_ISDIR(st.st_mode):
+            os.unlink(path)
+            return
+        _make_writable(path)
+        shutil.rmtree(path)
+    except OSError:
+        if not ignore_errors:
+            raise
+
+
+def _make_writable(root: Path) -> None:
+    stack = [root]
+    while stack:
+        path = stack.pop()
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode):
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            os.chmod(path, 0o700)
+            stack.extend(path / name for name in os.listdir(path))
+        else:
+            os.chmod(path, 0o600)
+
+
+def _make_read_only(root: Path) -> None:
+    """Files 0444 (0555 when executable), folders 0555, the root last."""
+    for dirpath, dirnames, filenames in os.walk(root, topdown=False, followlinks=False):
+        for name in filenames:
+            path = Path(dirpath, name)
+            st = os.lstat(path)
+            if stat.S_ISREG(st.st_mode):
+                os.chmod(path, 0o555 if st.st_mode & 0o100 else 0o444)
+        for name in dirnames:
+            path = Path(dirpath, name)
+            if not stat.S_ISLNK(os.lstat(path).st_mode):
+                os.chmod(path, 0o555)
+    os.chmod(root, 0o555)
+
+
+# Scanned copy (R34, R10f, R10g)
+
+
+@dataclass(frozen=True)
+class _TreeEntry:
+    kind: str  # "file", "link" or "odd"
+    executable: bool = False
+    size: int = 0
+    sha: str = ""  # git object id; empty for a plain folder
+
+
+def _split_target(text: str) -> list[str] | None:
+    """Parts of a relative link target, or None for one that is not relative."""
+    drive = len(text) >= 2 and text[1] == ":" and text[0].isalpha()
+    if not text or text[0] in "/\\" or "\0" in text or drive:
+        return None
+    return text.split("/")
+
+
+class _Snapshot:
+    """The files of one clone as they will be copied; never follows a link."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.dropped: list[str] = []
+
+    def kind_of(self, rel: str) -> str | None:
+        """ "dir", "file", "link", "odd", or None when nothing is there."""
+        raise NotImplementedError
+
+    def entry(self, rel: str) -> _TreeEntry:
+        raise NotImplementedError
+
+    def paths_under(self, rel: str) -> list[str]:
+        """Every non-folder path under the folder `rel`, without git folders."""
+        raise NotImplementedError
+
+    def readlink(self, rel: str) -> str:
+        raise NotImplementedError
+
+    def copy_file(self, rel: str, sink: Callable[[bytes], None]) -> None:
+        raise NotImplementedError
+
+    def close(self) -> None:
+        return None
+
+    def resolve_to_file(self, link_rel: str) -> str | None:
+        """The clone-relative path of the regular file a link reaches inside the clone.
+
+        None when the link is absolute, leaves the clone, dangles, loops, reaches a
+        folder or a git folder, or ends in anything but a regular file.
+        """
+        todo = _split_target(self.readlink(link_rel))
+        resolved = link_rel.split("/")[:-1]
+        hops = 0
+        while todo:
+            part = todo.pop(0)
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if not resolved:
+                    return None
+                resolved.pop()
+                continue
+            path = "/".join([*resolved, part])
+            kind = self.kind_of(path)
+            if kind == "link":
+                hops += 1
+                more = self._link_parts(path, hops)
+                if more is None:
+                    return None
+                todo = more + todo
+                continue
+            if _blocks_walk(part, kind, todo):
+                return None
+            resolved.append(part)
+        return self._file_or_none("/".join(resolved))
+
+    def _link_parts(self, rel: str, hops: int) -> list[str] | None:
+        if hops > _LINK_HOPS:
+            return None
+        return _split_target(self.readlink(rel))
+
+    def _file_or_none(self, rel: str) -> str | None:
+        return rel if self.kind_of(rel) == "file" else None
+
+
+def _blocks_walk(part: str, kind: str | None, todo: list[str]) -> bool:
+    """A step that cannot lead to a regular file inside the clone."""
+    if part.casefold() == ".git" or kind is None:
+        return True
+    return kind != "dir" and any(p not in ("", ".") for p in todo)
+
+
+def _git_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
+def _git_args(root: Path, *args: str) -> list[str]:
+    return ["git", "-c", "core.fsmonitor=false", "-C", str(root), *args]
+
+
+def _git_out(root: Path, *args: str) -> bytes:
+    try:
+        done = subprocess.run(
+            _git_args(root, *args), capture_output=True, env=_git_env(), check=False
+        )
+    except OSError as exc:
+        raise CopyError(f"cannot run git for {root}: {exc}") from exc
+    if done.returncode != 0:
+        detail = done.stderr.decode("utf-8", "replace").strip()[:300]
+        raise CopyError(f"git {args[0]} failed in {root}: {detail}")
+    return done.stdout
+
+
+def _git_entry(mode: str, size: str, sha: str) -> _TreeEntry:
+    fmt = stat.S_IFMT(int(mode, 8))
+    if fmt == stat.S_IFREG:
+        return _TreeEntry("file", bool(int(mode, 8) & 0o111), int(size), sha)
+    if fmt == stat.S_IFLNK:
+        return _TreeEntry("link", False, int(size), sha)
+    return _TreeEntry("odd", False, 0, sha)
+
+
+class _GitSnapshot(_Snapshot):
+    """The committed tree of a clone, read with git plumbing and never checked out."""
+
+    def __init__(self, root: Path, commit: str) -> None:
+        super().__init__(root)
+        self.commit = commit
+        self._entries: dict[str, _TreeEntry] = {}
+        self._dirs = {""}
+        self._cat: subprocess.Popen[bytes] | None = None
+        raw = _git_out(root, "ls-tree", "-r", "-z", "-l", "--full-tree", commit)
+        for record in raw.split(b"\0"):
+            if not record:
+                continue
+            meta, _, name = record.partition(b"\t")
+            mode, _kind, sha, size = meta.split()
+            path = os.fsdecode(name)
+            size_text = size.decode() if size != b"-" else "0"
+            self._entries[path] = _git_entry(mode.decode(), size_text, sha.decode())
+            parts = path.split("/")
+            self._dirs.update("/".join(parts[:i]) for i in range(1, len(parts)))
+
+    def kind_of(self, rel: str) -> str | None:
+        found = self._entries.get(rel)
+        if found is not None:
+            return found.kind
+        return "dir" if rel in self._dirs else None
+
+    def entry(self, rel: str) -> _TreeEntry:
+        return self._entries[rel]
+
+    def paths_under(self, rel: str) -> list[str]:
+        prefix = rel + "/" if rel else ""
+        kept: list[str] = []
+        for path in sorted(self._entries):
+            if not path.startswith(prefix):
+                continue
+            parts = path.split("/")
+            hit = next((i for i, p in enumerate(parts) if p.casefold() == ".git"), None)
+            if hit is None:
+                kept.append(path)
+            else:
+                dropped = "/".join(parts[: hit + 1])
+                if dropped not in self.dropped:
+                    self.dropped.append(dropped)
+        return kept
+
+    def _blob(self, sha: str, size: int, sink: Callable[[bytes], None]) -> None:
+        if self._cat is None:
+            self._cat = subprocess.Popen(
+                _git_args(self.root, "cat-file", "--batch"),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env=_git_env(),
+            )
+        proc = self._cat
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write(sha.encode() + b"\n")
+        proc.stdin.flush()
+        header = proc.stdout.readline().split()
+        if len(header) != 3 or header[1] != b"blob" or int(header[2]) != size:
+            raise CopyError(f"git returned an unexpected object for {sha}")
+        remaining = size
+        while remaining:
+            chunk = proc.stdout.read(min(_CHUNK, remaining))
+            if not chunk:
+                raise CopyError(f"git ended early while reading {sha}")
+            sink(chunk)
+            remaining -= len(chunk)
+        proc.stdout.read(1)
+
+    def readlink(self, rel: str) -> str:
+        found = self._entries[rel]
+        if found.size > _LINK_TEXT_MAX:
+            raise CopyError(f"the link {rel} has an unreasonably long target")
+        parts: list[bytes] = []
+        self._blob(found.sha, found.size, parts.append)
+        return os.fsdecode(b"".join(parts))
+
+    def copy_file(self, rel: str, sink: Callable[[bytes], None]) -> None:
+        found = self._entries[rel]
+        self._blob(found.sha, found.size, sink)
+
+    def close(self) -> None:
+        if self._cat is not None:
+            if self._cat.stdin is not None:
+                self._cat.stdin.close()
+            self._cat.wait()
+            if self._cat.stdout is not None:
+                self._cat.stdout.close()
+            self._cat = None
+
+
+class _PlainSnapshot(_Snapshot):
+    """The current files of a downloaded skill's folder."""
+
+    def kind_of(self, rel: str) -> str | None:
+        try:
+            st = os.lstat(self.root / rel if rel else self.root)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        return _plain_kind(st.st_mode)
+
+    def entry(self, rel: str) -> _TreeEntry:
+        st = os.lstat(self.root / rel)
+        kind = _plain_kind(st.st_mode)
+        return _TreeEntry(kind, bool(st.st_mode & 0o100), st.st_size)
+
+    def paths_under(self, rel: str) -> list[str]:
+        found: list[str] = []
+        stack = [rel]
+        while stack:
+            folder = stack.pop()
+            with os.scandir(self.root / folder if folder else self.root) as listing:
+                for item in listing:
+                    path = f"{folder}/{item.name}" if folder else item.name
+                    if item.name.casefold() == ".git":
+                        self.dropped.append(path)
+                    elif item.is_dir(follow_symlinks=False):
+                        stack.append(path)
+                    else:
+                        found.append(path)
+        return sorted(found)
+
+    def readlink(self, rel: str) -> str:
+        return os.readlink(self.root / rel)
+
+    def copy_file(self, rel: str, sink: Callable[[bytes], None]) -> None:
+        flags = os.O_RDONLY | _O_NOFOLLOW | _O_NONBLOCK | _O_BINARY
+        fd = os.open(self.root / rel, flags)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise CopyError(f"{rel} changed while it was copied")
+            while chunk := os.read(fd, _CHUNK):
+                sink(chunk)
+        finally:
+            os.close(fd)
+
+
+def _plain_kind(mode: int) -> str:
+    if stat.S_ISDIR(mode):
+        return "dir"
+    if stat.S_ISLNK(mode):
+        return "link"
+    return "file" if stat.S_ISREG(mode) else "odd"
+
+
+@dataclass
+class ScannedCopy:
+    """A private copy of one library skill's files, ready for the scans (R34)."""
+
+    path: Path  # the skill's folder inside `root`, named like the source folder
+    root: Path  # the private temporary folder; cleanup() removes it
+    commit: str | None  # the commit the files come from; None for a downloaded skill
+    links: list[str] = field(
+        default_factory=list
+    )  # kept as links: scans give incomplete
+    skipped: list[str] = field(default_factory=list)  # left out, with the reason
+    file_count: int = 0
+
+    def cleanup(self) -> None:
+        _remove_tree(self.root, ignore_errors=True)
+
+    def __enter__(self) -> "ScannedCopy":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.cleanup()
+
+
+def _locate_clone(skill_dir: Path, clone_root: Path | None) -> tuple[Path, str]:
+    """The clone folder and the skill's path inside it (posix, "" for the root)."""
+    if clone_root is None:
+        library = Path(os.path.abspath(get_paths().library))
+        try:
+            parts = skill_dir.relative_to(library).parts
+        except ValueError:
+            raise CopyError(
+                f"{skill_dir} is not inside the library {library}; pass clone_root"
+            ) from None
+        if not parts:
+            raise CopyError(f"{skill_dir} is the library itself, not a skill")
+        clone_root = library / parts[0]
+    else:
+        clone_root = Path(os.path.abspath(clone_root))
+    try:
+        rel = skill_dir.relative_to(clone_root).as_posix()
+    except ValueError:
+        raise CopyError(f"{skill_dir} is not inside the clone {clone_root}") from None
+    return clone_root, "" if rel == "." else rel
+
+
+def _open_snapshot(clone_root: Path) -> tuple[_Snapshot, str | None]:
+    if not clone_root.is_dir():
+        raise CopyError(f"the clone folder {clone_root} does not exist")
+    if not os.path.lexists(clone_root / ".git"):
+        return _PlainSnapshot(clone_root), None
+    raw = _git_out(clone_root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    commit = raw.decode().strip()
+    return _GitSnapshot(clone_root, commit), commit
+
+
+def _require_real_dir(snap: _Snapshot, rel: str) -> None:
+    """Every folder from the clone root to the skill is a real folder, not a link."""
+    parts = rel.split("/") if rel else []
+    for i in range(1, len(parts) + 1):
+        prefix = "/".join(parts[:i])
+        if snap.kind_of(prefix) != "dir":
+            raise CopyError(
+                f"{prefix} is not a plain folder in the clone (link or missing)"
+            )
+
+
+class _Budget:
+    def __init__(self) -> None:
+        self.files = 0
+        self.size = 0
+
+    def add_file(self) -> None:
+        self.files += 1
+        if self.files > COPY_MAX_FILES:
+            raise CopyError(f"the skill has more than {COPY_MAX_FILES} files")
+
+    def sink(self, fd: int) -> Callable[[bytes], None]:
+        def write(chunk: bytes) -> None:
+            self.size += len(chunk)
+            if self.size > COPY_MAX_BYTES:
+                raise CopyError(f"the skill is larger than {COPY_MAX_BYTES} bytes")
+            _write_all(fd, chunk)
+
+        return write
+
+
+def _copy_one(snap: _Snapshot, src: str, dest: Path, budget: _Budget) -> None:
+    budget.add_file()
+    executable = snap.entry(src).executable
+    os.makedirs(dest.parent, mode=0o700, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_BINARY
+    fd = os.open(dest, flags, 0o700 if executable else 0o600)
+    try:
+        snap.copy_file(src, budget.sink(fd))
+    finally:
+        os.close(fd)
+
+
+def _fill_copy(snap: _Snapshot, rel: str, dest: Path, copy: ScannedCopy) -> None:
+    _require_real_dir(snap, rel)
+    cut = len(rel) + 1 if rel else 0
+    budget = _Budget()
+    pending: list[str] = []
+    for path in snap.paths_under(rel):
+        sub = path[cut:]
+        _check_relpath(sub)
+        kind = snap.kind_of(path)
+        if kind == "file":
+            _copy_one(snap, path, dest / sub, budget)
+        elif kind == "link":
+            pending.append(path)
+        else:
+            copy.skipped.append(f"{sub}: not a regular file or link, left out")
+    # Links last, so no file is ever written through a link made earlier.
+    for path in pending:
+        sub = path[cut:]
+        target = snap.resolve_to_file(path)
+        if target is not None:
+            _copy_one(snap, target, dest / sub, budget)
+            continue
+        os.makedirs((dest / sub).parent, mode=0o700, exist_ok=True)
+        os.symlink(snap.readlink(path), dest / sub)
+        copy.links.append(sub)
+    copy.skipped.extend(f"{d[cut:]}: git folder left out" for d in snap.dropped)
+    copy.file_count = budget.files
+
+
+def make_scanned_copy(skill_dir: Path, clone_root: Path | None = None) -> ScannedCopy:
+    """Copy a library skill's files into a new private folder for the scans (R34).
+
+    Files come from the clone's checked-out commit (read with git plumbing, never
+    from the working tree), or for a downloaded skill, which has no git folder, from
+    its current files. A relative link that resolves, inside the clone, to a regular
+    file becomes a copy of that file; every other link stays a link with its original
+    target text and is listed in `links` (R10f). No git folder is copied (R10g), and a
+    file that is neither regular nor a link is left out and named in `skipped`.
+    Nothing outside the clone is ever read through a link. `clone_root` defaults to
+    the first folder under the library that holds `skill_dir`. The caller removes
+    the copy with `cleanup()`.
+    """
+    skill_dir = Path(os.path.abspath(skill_dir))
+    root_dir, rel = _locate_clone(skill_dir, clone_root)
+    snap, commit = _open_snapshot(root_dir)
+    root = Path(tempfile.mkdtemp(prefix="skillm-scan-"))
+    copy = ScannedCopy(root / skill_dir.name, root, commit)
+    try:
+        copy.path.mkdir(mode=0o700)
+        _fill_copy(snap, rel, copy.path, copy)
+    except (OSError, ValueError) as exc:
+        copy.cleanup()
+        raise CopyError(f"cannot copy {skill_dir}: {exc}") from exc
+    except BaseException:
+        copy.cleanup()
+        raise
+    finally:
+        snap.close()
+    return copy
+
+
+# Folder hash for the vetted copy (R32a); stdlib only, no skilljudge
+
+
+def hash_folder(folder: Path) -> str:
+    """SHA-256 over a folder's names, kinds, executable bits and file bytes.
+
+    Links are hashed by their target text and never followed. Any added, removed,
+    renamed or edited file, link or folder, and a changed executable bit, changes it;
+    timestamps and write permissions do not.
+    """
+    if not stat.S_ISDIR(os.lstat(folder).st_mode):
+        raise CopyError(f"{folder} is not a plain folder")
+    records: list[tuple[str, bytes]] = []
+    stack = [""]
+    while stack:
+        rel = stack.pop()
+        with os.scandir(folder / rel if rel else folder) as listing:
+            for item in listing:
+                path = f"{rel}/{item.name}" if rel else item.name
+                kind, digest = _hash_item(folder / path)
+                records.append((path, kind + digest))
+                if kind == b"D":
+                    stack.append(path)
+    outer = hashlib.sha256()
+    for path, payload in sorted(
+        records, key=lambda r: r[0].encode("utf-8", "surrogateescape")
+    ):
+        raw = path.encode("utf-8", "surrogateescape")
+        outer.update(len(raw).to_bytes(8, "big") + raw + payload)
+    return outer.hexdigest()
+
+
+def _hash_item(path: Path) -> tuple[bytes, bytes]:
+    st = os.lstat(path)
+    if stat.S_ISDIR(st.st_mode):
+        return b"D", b"\0" * 32
+    if stat.S_ISLNK(st.st_mode):
+        target = os.readlink(path).encode("utf-8", "surrogateescape")
+        return b"L", hashlib.sha256(target).digest()
+    if not stat.S_ISREG(st.st_mode):
+        return b"O", b"\0" * 32
+    inner = hashlib.sha256()
+    fd = os.open(path, os.O_RDONLY | _O_NOFOLLOW | _O_NONBLOCK | _O_BINARY)
+    try:
+        while chunk := os.read(fd, _CHUNK):
+            inner.update(chunk)
+    finally:
+        os.close(fd)
+    return (b"X" if st.st_mode & 0o100 else b"F"), inner.digest()
+
+
+# Vetted copy (R35, R9a)
+
+
+def vetted_path(clone: str, skill: str) -> Path:
+    """`vetted/<clone>/<skill>` in the skillm folder; both names are one folder name."""
+    _check_name(clone, "clone")
+    _check_name(skill, "skill")
+    return get_paths().vetted / clone / skill
+
+
+@dataclass(frozen=True)
+class VettedCopy:
+    path: Path
+    sha256: str  # hash_folder() of the finished copy, for the lock file
+    left_out: list[str]  # links of the scanned copy that the vetted copy does not hold
+
+
+def _ensure_real_dir(path: Path) -> None:
+    """Create the folder; refuse one that is a link or a file."""
+    try:
+        os.mkdir(path)
+    except FileExistsError:
+        pass
+    if not stat.S_ISDIR(os.lstat(path).st_mode):
+        raise CopyError(f"{path} must be a plain folder, not a link or a file")
+
+
+def _temp_pattern(skill: str) -> re.Pattern[str]:
+    return re.compile(rf"^\.{re.escape(skill)}\.(new|old)-[0-9a-f]{{8}}$")
+
+
+def _remove_stale(parent: Path, skill: str) -> None:
+    """Remove temporary folders an interrupted run of this skill left beside the copy."""
+    pattern = _temp_pattern(skill)
+    for name in os.listdir(parent):
+        if pattern.match(name):
+            _remove_tree(parent / name, ignore_errors=True)
+
+
+def _copy_for_vetting(source: Path, dest: Path) -> list[str]:
+    """Copy regular files and folders; links are left out and returned by path."""
+    left_out: list[str] = []
+    stack = [""]
+    while stack:
+        rel = stack.pop()
+        with os.scandir(source / rel if rel else source) as listing:
+            items = sorted(listing, key=lambda item: item.name)
+        for item in items:
+            path = f"{rel}/{item.name}" if rel else item.name
+            st = item.stat(follow_symlinks=False)
+            if item.name.casefold() == ".git":
+                raise CopyError(f"{path}: a git folder in a copy that is to be vetted")
+            if stat.S_ISLNK(st.st_mode):
+                left_out.append(path)
+            elif stat.S_ISDIR(st.st_mode):
+                os.mkdir(dest / path, 0o700)
+                stack.append(path)
+            elif stat.S_ISREG(st.st_mode):
+                _copy_regular(source / path, dest / path, bool(st.st_mode & 0o100))
+            else:
+                raise CopyError(f"{path}: neither a regular file, a folder nor a link")
+    return sorted(left_out)
+
+
+def _copy_regular(src: Path, dest: Path, executable: bool) -> None:
+    src_fd = os.open(src, os.O_RDONLY | _O_NOFOLLOW | _O_NONBLOCK | _O_BINARY)
+    try:
+        if not stat.S_ISREG(os.fstat(src_fd).st_mode):
+            raise CopyError(f"{src} changed while it was copied")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_BINARY
+        dest_fd = os.open(dest, flags, 0o700 if executable else 0o600)
+        try:
+            while chunk := os.read(src_fd, _CHUNK):
+                _write_all(dest_fd, chunk)
+        finally:
+            os.close(dest_fd)
+    finally:
+        os.close(src_fd)
+
+
+def _swap_in(new: Path, dest: Path) -> None:
+    """Put `new` at `dest`: the old copy is renamed aside first, restored on failure.
+
+    A reader sees the old copy, then (for the two renames) no copy, then the new one,
+    never a half-written folder.
+    """
+    old = None
+    if os.path.lexists(dest):
+        old = dest.parent / f".{dest.name}.old-{os.urandom(4).hex()}"
+        os.rename(dest, old)
+    try:
+        os.rename(new, dest)
+    except OSError:
+        if old is not None:
+            os.rename(old, dest)
+        raise
+    if old is not None:
+        _remove_tree(old, ignore_errors=True)
+
+
+def make_vetted_copy(source: Path, clone: str, skill: str) -> VettedCopy:
+    """Make `vetted/<clone>/<skill>` from a scanned copy that passed (R35).
+
+    The copy is built in a hidden folder beside its final place from the scanned
+    copy's own files (not from the clone), made read-only, then renamed into place,
+    replacing any earlier vetted copy of the skill. A link of the scanned copy is left
+    out and named in `left_out` (R10f). On any failure the earlier copy stays and no
+    temporary folder is left.
+    """
+    dest = vetted_path(clone, skill)
+    os.makedirs(dest.parent.parent.parent, exist_ok=True)
+    _ensure_real_dir(dest.parent.parent)
+    _ensure_real_dir(dest.parent)
+    _remove_stale(dest.parent, skill)
+    temp = dest.parent / f".{skill}.new-{os.urandom(4).hex()}"
+    os.mkdir(temp, 0o700)
+    try:
+        left_out = _copy_for_vetting(Path(source), temp)
+        digest = hash_folder(temp)
+        _make_read_only(temp)
+        _swap_in(temp, dest)
+    except (OSError, ValueError) as exc:
+        _remove_tree(temp, ignore_errors=True)
+        raise CopyError(f"cannot make the vetted copy {dest}: {exc}") from exc
+    except BaseException:
+        _remove_tree(temp, ignore_errors=True)
+        raise
+    return VettedCopy(dest, digest, left_out)
+
+
+def drop_vetted_copy(clone: str, skill: str) -> bool:
+    """Remove a skill's vetted copy; True when one was there (R9a).
+
+    Dropping the copy does not touch the lock file: the caller calls `clear_vetted`
+    on the lock entry, which keeps the scan results. Clear the lock entry first, so a
+    crash leaves an orphan folder rather than a lock entry for a missing copy.
+    """
+    dest = vetted_path(clone, skill)
+    for folder in (dest.parent.parent, dest.parent):
+        try:
+            if not stat.S_ISDIR(os.lstat(folder).st_mode):
+                raise CopyError(
+                    f"{folder} must be a plain folder, not a link or a file"
+                )
+        except FileNotFoundError:
+            return False
+    _remove_stale(dest.parent, skill)
+    existed = os.path.lexists(dest)
+    try:
+        _remove_tree(dest)
+    except OSError as exc:
+        raise CopyError(f"cannot remove the vetted copy {dest}: {exc}") from exc
+    return existed
+
+
+def check_vetted_copy(path: Path, expected_hash: str) -> str:
+    """R32a: "ok", "changed" or "missing", from the stdlib hash alone."""
+    try:
+        if not stat.S_ISDIR(os.lstat(path).st_mode):
+            return "changed"
+        actual = hash_folder(path)
+    except FileNotFoundError:
+        return "missing"
+    except (OSError, CopyError):
+        return "changed"
+    return "ok" if actual == expected_hash else "changed"
+
+
+# Lock file (R32, R32e, R10h)
+
+
+class LockFileError(Exception):
+    """The lock file cannot be read; skillm never resets it on its own."""
+
+
+VERDICTS = ("pass", "warn", "block", "incomplete")
+# `incomplete_reason` values of a gap or a model refusal, which are stored (R10i).
+STORABLE_INCOMPLETE_REASONS = frozenset(
+    {
+        "oversize",
+        "symlink_outside",
+        "nested_git",
+        "unreadable",
+        "missing_skill_md",
+        "refusal",
+    }
+)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@dataclass
+class RuleScanRecord:
+    """The rule-based scanner's result for one scanned copy (R32e)."""
+
+    skill_sha256: str
+    passed: bool
+    version: str
+    output: str
+    time: str
+    commit: str | None = None
+
+
+@dataclass
+class ModelScanRecord:
+    """One stored `skilljudge scan` result and the owner's confirmation of it (R32c)."""
+
+    skill_sha256: str
+    verdict: str
+    prompt_hash: str
+    skilljudge_version: str
+    arms: dict[str, dict[str, Any]]
+    time: str
+    commit: str | None = None
+    confirmed_at: str | None = None
+
+    @property
+    def findings(self) -> list[Any]:
+        return [f for arm in self.arms.values() for f in arm["findings"]]
+
+    @property
+    def notes(self) -> list[Any]:
+        return [n for arm in self.arms.values() for n in arm["notes"]]
+
+    @property
+    def incomplete_reasons(self) -> list[str]:
+        return [r for arm in self.arms.values() if (r := arm["incomplete_reason"])]
+
+
+@dataclass
+class VettedRecord:
+    folder: str
+    sha256: str
+    time: str
+    commit: str | None = None
+    # `skilljudge hash` of the scanned copy the vetted copy came from; `update` (R31)
+    # compares a new scanned copy with it, since the stored model scan can be newer.
+    skill_sha256: str | None = None
+
+
+@dataclass
+class LockEntry:
+    """Everything stored for one library skill; each part is None until it exists."""
+
+    repo_url: str | None = None
+    rule_scan: RuleScanRecord | None = None
+    model_scan: ModelScanRecord | None = None
+    vetted: VettedRecord | None = None
+
+
+@dataclass
+class Lock:
+    skills: dict[str, LockEntry] = field(default_factory=dict)
+
+
+def lock_key(clone: str, skill: str) -> str:
+    """The lock entry key, `<clone>/<skill>`, the same pair as the vetted path."""
+    return f"{_check_name(clone, 'clone')}/{_check_name(skill, 'skill')}"
+
+
+def _bad(where: str, why: str) -> LockFileError:
+    return LockFileError(f"the lock file is corrupt: {where}: {why}")
+
+
+def _get(
+    data: dict[str, Any],
+    key: str,
+    kinds: tuple[type, ...],
+    where: str,
+    empty_ok: bool = False,
+) -> Any:
+    value = data.get(key)
+    if not isinstance(value, kinds) or (kinds == (str,) and not value and not empty_ok):
+        names = "/".join(k.__name__ for k in kinds)
+        raise _bad(f"{where}.{key}", f"expected {names}, found {value!r}")
+    return value
+
+
+def _strict(data: Any, allowed: set[str], where: str) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise _bad(where, "expected an object")
+    extra = set(data) - allowed
+    if extra:
+        raise _bad(where, f"unknown field(s) {sorted(extra)}")
+    return data
+
+
+def _arms_from_json(value: Any, where: str) -> dict[str, dict[str, Any]]:
+    if not isinstance(value, dict):
+        raise _bad(where, "expected an object")
+    arms: dict[str, dict[str, Any]] = {}
+    for name, arm in value.items():
+        spot = f"{where}.{name}"
+        _strict(arm, {"findings", "notes", "incomplete_reason"}, spot)
+        reason = arm.get("incomplete_reason")
+        if reason is not None and not isinstance(reason, str):
+            raise _bad(f"{spot}.incomplete_reason", "expected string or null")
+        arms[name] = {
+            "findings": _get(arm, "findings", (list,), spot),
+            "notes": _get(arm, "notes", (list,), spot),
+            "incomplete_reason": reason,
+        }
+    return arms
+
+
+def _opt_str(data: dict[str, Any], key: str, where: str) -> str | None:
+    value = data.get(key)
+    if value is not None and not isinstance(value, str):
+        raise _bad(f"{where}.{key}", "expected string or null")
+    return value
+
+
+def _rule_from_json(data: Any, where: str) -> RuleScanRecord:
+    names = {"skill_sha256", "passed", "version", "output", "time", "commit"}
+    data = _strict(data, names, where)
+    return RuleScanRecord(
+        _get(data, "skill_sha256", (str,), where),
+        _get(data, "passed", (bool,), where),
+        _get(data, "version", (str,), where),
+        _get(data, "output", (str,), where, empty_ok=True),
+        _get(data, "time", (str,), where),
+        _opt_str(data, "commit", where),
+    )
+
+
+def _model_from_json(data: Any, where: str) -> ModelScanRecord:
+    names = set(ModelScanRecord.__dataclass_fields__)
+    data = _strict(data, names, where)
+    verdict = _get(data, "verdict", (str,), where)
+    if verdict not in VERDICTS:
+        raise _bad(f"{where}.verdict", f"unknown verdict {verdict!r}")
+    return ModelScanRecord(
+        _get(data, "skill_sha256", (str,), where),
+        verdict,
+        _get(data, "prompt_hash", (str,), where),
+        _get(data, "skilljudge_version", (str,), where),
+        _arms_from_json(data.get("arms"), f"{where}.arms"),
+        _get(data, "time", (str,), where),
+        _opt_str(data, "commit", where),
+        _opt_str(data, "confirmed_at", where),
+    )
+
+
+def _vetted_from_json(data: Any, where: str) -> VettedRecord:
+    data = _strict(data, set(VettedRecord.__dataclass_fields__), where)
+    return VettedRecord(
+        _get(data, "folder", (str,), where),
+        _get(data, "sha256", (str,), where),
+        _get(data, "time", (str,), where),
+        _opt_str(data, "commit", where),
+        _opt_str(data, "skill_sha256", where),
+    )
+
+
+def _entry_from_json(data: Any, where: str) -> LockEntry:
+    names = {"repo_url", "rule_scan", "model_scan", "vetted"}
+    data = _strict(data, names, where)
+    parsers = {
+        "rule_scan": _rule_from_json,
+        "model_scan": _model_from_json,
+        "vetted": _vetted_from_json,
+    }
+    parts = {
+        key: (parse(data[key], f"{where}.{key}") if data.get(key) is not None else None)
+        for key, parse in parsers.items()
+    }
+    return LockEntry(_opt_str(data, "repo_url", where), **parts)
+
+
+def lock_from_json(data: Any) -> Lock:
+    """Parse and validate the lock file's JSON; every defect names its place."""
+    data = _strict(data, {"version", "skills"}, "top level")
+    if data.get("version") != LOCK_VERSION:
+        raise _bad("version", f"expected {LOCK_VERSION}, found {data.get('version')!r}")
+    skills = _get(data, "skills", (dict,), "top level")
+    lock = Lock()
+    for key, raw in skills.items():
+        clone, _, skill = key.partition("/")
+        try:
+            lock_key(clone, skill)
+        except CopyError:
+            raise _bad(f"skills.{key}", "the key must be <clone>/<skill>") from None
+        lock.skills[key] = _entry_from_json(raw, f"skills.{key}")
+    return lock
+
+
+def load_lock(path: Path | None = None) -> Lock:
+    """Read the lock file; a missing file is an empty lock, a corrupt one an error."""
+    path = path or get_paths().lock_file
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return Lock()
+    except OSError as exc:
+        raise LockFileError(f"cannot read the lock file {path}: {exc}") from exc
+    try:
+        return lock_from_json(json.loads(raw))
+    except (ValueError, LockFileError) as exc:
+        raise LockFileError(
+            f"{path}: {exc}. skillm does not reset it: repair the file, or move it "
+            f"aside (its scan results are then paid for again) and run the command again"
+        ) from exc
+
+
+def save_lock(lock: Lock, path: Path | None = None) -> None:
+    """Write the lock file atomically: a temporary file beside it, then a rename."""
+    path = path or get_paths().lock_file
+    payload = {
+        "version": LOCK_VERSION,
+        "skills": {key: asdict(entry) for key, entry in sorted(lock.skills.items())},
+    }
+    text = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".lock-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp, 0o600)
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+@contextmanager
+def locked_lock(path: Path | None = None) -> Iterator[Lock]:
+    """Load the lock file under an advisory lock, yield it, save it on a clean exit.
+
+    The lock is held on a sidecar file, since `save_lock` replaces the lock file itself;
+    it orders skillm processes (the CLI and the dashboard) and is a no-op off POSIX.
+    Keep the block short: never run a scan while holding it.
+    """
+    path = path or get_paths().lock_file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sidecar = path.with_name(path.name + ".flock")
+    fd = os.open(sidecar, os.O_RDWR | os.O_CREAT | _O_NOFOLLOW, 0o600)
+    try:
+        if sys.platform != "win32":
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        lock = load_lock(path)
+        yield lock
+        save_lock(lock, path)
+    finally:
+        os.close(fd)  # closing the file releases the lock
+
+
+def _normalize_arms(arms: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The fields skillm keeps from each arm of a `skilljudge scan` result (R10h)."""
+    kept: dict[str, dict[str, Any]] = {}
+    for name, arm in arms.items():
+        kept[name] = {
+            "findings": list(arm.get("findings") or []),
+            "notes": list(arm.get("notes") or []),
+            "incomplete_reason": arm.get("incomplete_reason"),
+        }
+    return kept
+
+
+def incomplete_is_storable(arms: dict[str, dict[str, Any]]) -> bool:
+    """R10i: an `incomplete` from a gap or a refusal is stored; from a failed call, not."""
+    reasons = (arm.get("incomplete_reason") for arm in arms.values())
+    return all(r is None or r in STORABLE_INCOMPLETE_REASONS for r in reasons)
+
+
+def record_model_scan(
+    entry: LockEntry,
+    *,
+    skill_sha256: str,
+    verdict: str,
+    prompt_hash: str,
+    skilljudge_version: str,
+    arms: dict[str, Any],
+    commit: str | None = None,
+) -> ModelScanRecord:
+    """Store a new model-scan result on `entry`; an earlier confirmation is dropped (R32c).
+
+    The caller must not store a failure (R10i); `incomplete_is_storable` tells which.
+    """
+    if verdict not in VERDICTS:
+        raise ValueError(f"unknown verdict {verdict!r}")
+    entry.model_scan = ModelScanRecord(
+        skill_sha256,
+        verdict,
+        prompt_hash,
+        skilljudge_version,
+        _normalize_arms(arms),
+        _now(),
+        commit,
+    )
+    return entry.model_scan
+
+
+def confirm_model_scan(entry: LockEntry, when: str | None = None) -> None:
+    """Store the owner's confirmation of the last stored `warn` or `incomplete` (R10j)."""
+    record = entry.model_scan
+    if record is None or record.verdict not in ("warn", "incomplete"):
+        raise ValueError("only a stored warn or incomplete result can be confirmed")
+    record.confirmed_at = when or _now()
+
+
+def record_vetted(
+    entry: LockEntry,
+    copy: VettedCopy,
+    commit: str | None = None,
+    skill_sha256: str | None = None,
+) -> None:
+    entry.vetted = VettedRecord(
+        str(copy.path), copy.sha256, _now(), commit, skill_sha256
+    )
+
+
+def clear_vetted(entry: LockEntry) -> None:
+    """R9a: the vetted copy is gone; the scan results and confirmation stay."""
+    entry.vetted = None
+
+
+# Reuse predicates (R32c as revised, R32e): pure, no I/O
+
+
+def rule_scan_reusable(
+    record: RuleScanRecord | None, skill_sha256: str, scanner_version: str
+) -> bool:
+    """A stored rule-scan result, passing or not, while the files and the version match."""
+    return (
+        record is not None
+        and record.skill_sha256 == skill_sha256
+        and record.version == scanner_version
+    )
+
+
+def model_scan_reusable(
+    record: ModelScanRecord | None,
+    skill_sha256: str,
+    prompt_hash: str,
+    skilljudge_version: str,
+) -> bool:
+    """A `pass` while the files match; any other verdict only while prompt and version do too."""
+    if record is None or record.skill_sha256 != skill_sha256:
+        return False
+    if record.verdict == "pass":
+        return True
+    return (
+        record.prompt_hash == prompt_hash
+        and record.skilljudge_version == skilljudge_version
+    )
+
+
+def model_scan_cleared(record: ModelScanRecord | None) -> bool:
+    """True when the stored result lets the skill in: a `pass`, or a confirmed flag (R10j)."""
+    if record is None:
+        return False
+    if record.verdict == "pass":
+        return True
+    return record.verdict in ("warn", "incomplete") and record.confirmed_at is not None
+
+
+# skilljudge hash (R32b)
+
+
+class SkillHashError(Exception):
+    """`skilljudge hash` could not give a hash."""
+
+
+@dataclass(frozen=True)
+class SkillHash:
+    skill_sha256: str
+    prompt_hash: str
+    version: str
+
+
+def skill_hash(folder: Path, timeout: float = 120.0) -> SkillHash:
+    """Run `skilljudge hash <folder>` from PATH (no model call, no `--source-root`)."""
+    exe = shutil.which("skilljudge")
+    if exe is None:
+        raise SkillHashError(
+            "skilljudge is not on PATH (version 0.3.0 or later has `hash`)"
+        )
+    try:
+        done = subprocess.run(
+            [exe, "hash", str(folder)],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise SkillHashError(f"skilljudge hash failed to run: {exc}") from exc
+    if done.returncode == 4:
+        detail = done.stderr.strip()[:300]
+        raise SkillHashError(
+            f"skilljudge hash rejected {folder} (exit 4: bad input): {detail}"
+        )
+    if done.returncode != 0:
+        raise SkillHashError(f"skilljudge hash exited {done.returncode} for {folder}")
+    try:
+        data = json.loads(done.stdout)
+        fields = [data[k] for k in ("skill_sha256", "prompt_hash", "version")]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SkillHashError(
+            f"skilljudge hash printed no usable JSON hash line: {exc}"
+        ) from exc
+    if not all(isinstance(f, str) and f for f in fields):
+        raise SkillHashError("skilljudge hash printed empty or non-text hash fields")
+    return SkillHash(*fields)
 
 
 # --- Commands: Security ---
