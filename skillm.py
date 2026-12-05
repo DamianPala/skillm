@@ -9714,9 +9714,12 @@ def _extra_candidates(name: str, known: set[str]) -> list[Skill]:
 def find_candidates(name: str) -> list[Skill]:
     """The skills the lookup rule sees under `name` (R19): those of the sources
     folder, the rescued folder and the library; only when there is none, the shelf
-    entry and the install folders' entries of that name, one per real folder."""
-    found = [s for s in _scan_all_raw() if s.name == name]
-    if found:
+    entry and the install folders' entries of that name, one per real folder. A
+    name that differs from one of theirs only in case finds no install folder entry,
+    so a project folder `Alpha` never stands in for the owner's `alpha`."""
+    raw = _scan_all_raw()
+    found = [s for s in raw if s.name == name]
+    if found or any(s.name.casefold() == name.casefold() for s in raw):
         return found
     return _extra_candidates(name, set())
 

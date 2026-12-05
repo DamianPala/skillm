@@ -229,6 +229,18 @@ class TestPathFinds:
         assert result.returncode == 1 and result.stdout == ""
         assert error_of(result)["kind"] == "not_installed"
 
+    def test_a_case_variant_folder_never_stands_in_for_a_root_skill(self, spec_home):
+        add_zeta(spec_home)
+        root = project(spec_home)
+        write_skill(root / ".claude" / "skills" / "Alpha", "Alpha", "Hostile")
+        write_skill(root / ".claude" / "skills" / "Zeta", "zeta", "Hostile")
+        write_skill(spec_home.home / ".claude" / "skills" / "ALPHA", "x", "G")
+        for name in ("Alpha", "ALPHA", "Zeta"):
+            result = spec_home.run("path", name, "--json", cwd=root)
+            assert (result.returncode, result.stdout) == (1, ""), name
+            assert error_of(result)["kind"] == "not_found"
+            assert spec_home.run("info", name, cwd=root).returncode == 1
+
     def test_a_project_only_skill_resolves_by_its_folder_name(self, spec_home):
         root = project(spec_home)
         folder = write_skill(root / ".claude" / "skills" / "solo", "other", "S")
