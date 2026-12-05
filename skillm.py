@@ -36,7 +36,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1441,13 +1441,17 @@ def estimate_tokens(skill: Skill) -> tuple[int, int]:
     if not skill_file.is_file():
         return 0, 0
     content = skill_file.read_text(encoding="utf-8", errors="replace")
-    active = len(content) // CHARS_PER_TOKEN
-    # Idle cost: reconstruct what agents see on startup (name + description + triggers)
+    return idle_tokens(skill), len(content) // CHARS_PER_TOKEN
+
+
+def idle_tokens(skill: Skill) -> int:
+    """The cost of a skill's listing line, estimated from what `find_skill` read of
+    its frontmatter (a bounded head), never from the whole file."""
+    # Reconstruct what agents see on startup (name + description + triggers)
     idle_parts = [f"- {skill.name}"]
     if skill.description:
         idle_parts.append(skill.description)
-    idle = sum(len(p) for p in idle_parts) // CHARS_PER_TOKEN
-    return idle, active
+    return sum(len(p) for p in idle_parts) // CHARS_PER_TOKEN
 
 
 def repo_name_from_url(url: str) -> str:
@@ -3164,7 +3168,7 @@ def usage_tokens(skill: Skill, tier: str) -> tuple[int | None, int | None]:
     entries (R13, R24), with its idle cost beside it. Library: no cost, the idle
     cost beside it.
     """
-    idle, _ = estimate_tokens(skill)
+    idle = idle_tokens(skill)
     if tier == "installed":
         return idle, None
     if tier == "shelved":
@@ -5539,6 +5543,7 @@ RULE_SCANNER_PACKAGE = "cisco-ai-skill-scanner"
 RULE_SCANNER_VERSION = "2.3.2"
 RULE_SCANNER_COMMAND = "skill-scanner"
 EU_BASE_URL = "https://eu.openrouter.ai"
+GLOBAL_BASE_URL = "https://openrouter.ai"  # skilljudge's default; shown, never sent
 RULE_SCAN_TIMEOUT = 900.0  # seconds; the first run may fetch the pinned package
 # The two lines of the scanner's `--format summary` report on stdout (R32e), each at
 # the start of a line once colour codes are gone. Only these lines count, the last of
@@ -5577,6 +5582,75 @@ class GateOutcome:
 
 def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit] + " [cut]"
+
+
+def _read_text_fd(fd: int, shown: Path) -> tuple[str | None, str]:
+    """(text, problem) of an open file as text: a regular file only, at most
+    DASHBOARD_TEXT_MAX bytes, `[cut]` marking a longer one (R24d, R29). Closes `fd`."""
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None, f"{home_short(shown)} is not a regular file"
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            raw = handle.read(DASHBOARD_TEXT_MAX + 1)
+    except OSError as err:
+        return None, f"{home_short(shown)} cannot be read ({err.strerror})"
+    finally:
+        os.close(fd)
+    text = raw[:DASHBOARD_TEXT_MAX].decode("utf-8", errors="replace")
+    return text + ("\n[cut]" if len(raw) > DASHBOARD_TEXT_MAX else ""), ""
+
+
+def _read_text_limited(path: Path) -> tuple[str | None, str]:
+    """A `SKILL.md` of a private copy skillm made, read as text; the last component is
+    never followed as a link."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as err:
+        return None, f"{home_short(path)} cannot be read ({err.strerror})"
+    return _read_text_fd(fd, path)
+
+
+def _read_skill_md_below(folder: str) -> tuple[str | None, str]:
+    """The `SKILL.md` of a skill folder given as a fully resolved path, read by walking
+    down from the root with `O_NOFOLLOW` on every component (slice 5's `_Dir`), so a
+    link swapped in after the path was approved is refused, not followed (R24d)."""
+    shown = Path(folder) / "SKILL.md"
+    try:
+        with ExitStack() as stack:
+            here = stack.enter_context(_Dir.open_root(Path(Path(folder).anchor)))
+            for part in Path(folder).parts[1:]:
+                here = stack.enter_context(here.sub(part))
+            fd = here.open_read("SKILL.md")
+    except (OSError, CopyError) as exc:
+        reason = exc.strerror if isinstance(exc, OSError) else str(exc)
+        return None, f"{home_short(shown)} cannot be read ({reason})"
+    return _read_text_fd(fd, shown)
+
+
+# The text of a scanned SKILL.md that waits for the owner's decision (R24e): a bounded
+# copy taken from the scanned snapshot, kept by the id of the result it belongs to, so
+# what the owner reads is what the scanner read. Only the last few are kept.
+SCANNED_TEXTS_KEPT = 16
+_scanned_texts: dict[str, str] = {}
+_scanned_texts_lock = threading.Lock()
+
+
+def remember_scanned_text(key: str, copy_path: Path) -> None:
+    """Keep a bounded copy of the scanned `SKILL.md` under `key` (a result id)."""
+    text, problem = _read_text_limited(copy_path / "SKILL.md")
+    shown = text if text is not None else f"SKILL.md cannot be shown: {problem}"
+    with _scanned_texts_lock:
+        _scanned_texts.pop(key, None)
+        _scanned_texts[key] = shown
+        while len(_scanned_texts) > SCANNED_TEXTS_KEPT:
+            del _scanned_texts[next(iter(_scanned_texts))]
+
+
+def scanned_text(key: str) -> str | None:
+    """The kept text of a pending result, or None when it is gone."""
+    with _scanned_texts_lock:
+        return _scanned_texts.get(key)
 
 
 def _as_text(value: object) -> str:
@@ -6052,6 +6126,8 @@ class _ScanGate:
             self.notes.append(f"rule-based scan: {'pass' if passed else 'refused'}")
         if passed:
             return None
+        text_id = "rule-" + sha[:12]
+        remember_scanned_text(text_id, self.copy.path)
         return CliError(
             KIND_SCAN_BLOCKED,
             f"'{self.skill.name}': the rule-based scanner refused it "
@@ -6062,7 +6138,7 @@ class _ScanGate:
             )
             if output
             else None,
-            context={"scanner": "rule"},
+            context={"scanner": "rule", "text_id": text_id},
         )
 
     def _store_rule(self, entry: LockEntry, passed: bool, output: str) -> None:
@@ -6120,6 +6196,8 @@ class _ScanGate:
 
     def _decide(self, record: ModelScanRecord, reused: bool) -> GateOutcome:
         verdict = record.verdict
+        if verdict != "pass":  # the snapshot the scanner read, for the owner (R24e)
+            remember_scanned_text(result_id(record), self.copy.path)
         self.notes.append(
             f"model scan: {verdict}" + (" (stored result reused)" if reused else "")
         )
@@ -11084,6 +11162,10 @@ DASHBOARD_BODY_MAX = 64 * 1024  # a request body over this is refused
 DASHBOARD_NOTE_MAX = 2000
 DASHBOARD_HINT_MAX = 300
 DASHBOARD_TEXT_MAX = 256 * 1024  # the most of a SKILL.md the page shows
+DASHBOARD_DESCRIPTION_MAX = 4096  # characters of a description in a row
+DASHBOARD_MAX_CONNECTIONS = 16  # open connections at once; more are closed at once
+DASHBOARD_REQUEST_SECONDS = 10.0  # the whole time for a request's headers and body
+DASHBOARD_FORCE_SECONDS = 30.0  # Ctrl+C presses force an exit only after this long
 DASHBOARD_TOTAL_MAX = 10_000_000  # tokens: the largest Skills total accepted
 LISTING_VERSION = 1  # listing.json: {"version": 1, "skills_total_tokens": n, "date": s}
 LISTING_CHARS_PER_PERCENT = 30_000  # R24c: characters of listing per 1 % of the share
@@ -11091,6 +11173,7 @@ LISTING_DEFAULT_FRACTION = 0.01  # R24c: the share when the setting is unset
 LISTING_SETTING = "skillListingBudgetFraction"
 TIERS = (TIER_INSTALLED, TIER_SHELVED, TIER_LIBRARY)
 _RESULT_ID_RE = re.compile(r"^[0-9a-f]{12}$")
+_TEXT_ID_RE = re.compile(r"^(rule-)?[0-9a-f]{12}$")  # a result id, or a rule refusal
 
 # What one click came to.
 ST_DONE = "done"
@@ -11289,6 +11372,7 @@ def _scan_details(skill: Skill) -> dict[str, object] | None:
         "scanner": "model",
         "verdict": record.verdict,
         "result_id": result_id(record),
+        "text_id": result_id(record),
         "findings": [scanner_text(x) for x in _finding_lines(record.arms)],
         "notes": [scanner_text(x) for x in _note_lines(record.arms)],
         "scanned_at": record.time,
@@ -11307,7 +11391,11 @@ def _error_result(err: CliError, skill: Skill | None) -> ChangeResult:
         scan = _scan_details(skill) if skill else None
         if context.get("scanner") == "rule" or scan is None:
             lines = [scanner_text(x) for x in (err.hint or "").splitlines()]
-            scan = {"scanner": context.get("scanner", "rule"), "findings": lines}
+            scan = {
+                "scanner": context.get("scanner", "rule"),
+                "text_id": context.get("text_id"),
+                "findings": lines,
+            }
         return ChangeResult(ST_BLOCKED, message, scan=scan)
     return ChangeResult(ST_FAILED, message, notes=_hint_lines(err))
 
@@ -11439,15 +11527,23 @@ def _unlink_places(name: str, links: Sequence[_Place]) -> ChangeResult | None:
     return None
 
 
+def _gate_options(req: ChangeRequest, eu: bool) -> TargetOptions:
+    """What the scan gate gets from a click: the confirmed result's id when the owner
+    pressed confirm (the `--confirm=ID` of R10k, stored only if this run reuses that
+    very record), and the endpoint the dashboard was started with (R10e)."""
+    named = req.result_id
+    return TargetOptions(confirm=named is not None, confirm_id=named, eu=eu)
+
+
 def _to_installed(
-    req: ChangeRequest, picked: Skill, previous: dict[str, object]
+    req: ChangeRequest, picked: Skill, previous: dict[str, object], eu: bool = False
 ) -> ChangeResult:
     """R24a: install into the global install folders, as `install --yes` does; a
     library skill goes through the scan gate first (R24e)."""
     scope = resolve_scope(project=False)
     if isinstance(scope, CliError):
         return _error_result(scope, picked)
-    done = _install_one(req.name, picked, TargetOptions(), scope, False)
+    done = _install_one(req.name, picked, _gate_options(req, eu), scope, False)
     if done.error:
         return _error_result(done.error, picked)
     failure = done.failure or next(
@@ -11472,7 +11568,7 @@ def _to_installed(
 
 
 def _to_shelved(
-    req: ChangeRequest, picked: Skill, previous: dict[str, object]
+    req: ChangeRequest, picked: Skill, previous: dict[str, object], eu: bool = False
 ) -> ChangeResult:
     """R24a: put the skill on the topic the owner picked, as `shelve --yes` does."""
     request = ShelveRequest(
@@ -11480,6 +11576,9 @@ def _to_shelved(
         req.topic or "",
         from_repo=skill_repo_name(picked),
         hint=req.hint,
+        confirm=req.result_id is not None,
+        confirm_id=req.result_id,
+        eu=eu,
     )
     change = shelve_skill(request)
     if isinstance(change, CliError):
@@ -11496,35 +11595,6 @@ def _to_shelved(
         notes=notes,
         undo={"name": req.name, "shown_tier": TIER_SHELVED, **previous},
     )
-
-
-def _confirm_step(req: ChangeRequest, picked: Skill) -> ChangeResult | None:
-    """R24e: the owner's click on confirm stores the confirmation of the result the
-    page showed, as `skillm confirm` does; None when there is nothing to do or it is
-    stored, else why the change must not go on."""
-    if req.result_id is None or picked.source != "library":
-        return None
-    clone = library_repo_name(picked)
-    if clone is None:
-        return _refused(f"'{picked.name}' is not in the library")
-    try:
-        entry = load_lock().skills.get(lock_key(clone, picked.name))
-    except (CopyError, LockFileError) as exc:
-        return ChangeResult(ST_FAILED, f"'{picked.name}': {exc}")
-    record = entry.model_scan if entry else None
-    problem = _confirm_problem(picked, record)
-    if problem:
-        return ChangeResult(ST_FAILED, problem.message)
-    assert record is not None
-    if req.result_id != result_id(record):
-        other = _other_stored_result(picked, record, req.result_id)
-        return _error_result(other, picked)
-    if record.confirmed_at:
-        return None
-    stored = store_confirmation(picked, clone, record)
-    if isinstance(stored, CliError):
-        return ChangeResult(ST_FAILED, stored.message)
-    return None
 
 
 # Notes, the listing figure, a SKILL.md, a leftover
@@ -11673,44 +11743,26 @@ def listing_bar(rows: Sequence[Mapping[str, Any]]) -> dict[str, object]:
     }
 
 
-def _read_text_limited(path: Path) -> tuple[str | None, str]:
-    """(text, problem) of a SKILL.md read as text: a regular file only, links not
-    followed, at most DASHBOARD_TEXT_MAX bytes (R24d, R29)."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    try:
-        fd = os.open(path, flags)
-    except OSError as err:
-        return None, f"{home_short(path)} cannot be read ({err.strerror})"
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None, f"{home_short(path)} is not a regular file"
-        with os.fdopen(fd, "rb", closefd=False) as handle:
-            raw = handle.read(DASHBOARD_TEXT_MAX + 1)
-    except OSError as err:
-        return None, f"{home_short(path)} cannot be read ({err.strerror})"
-    finally:
-        os.close(fd)
-    text = raw[:DASHBOARD_TEXT_MAX].decode("utf-8", errors="replace")
-    return text + ("\n[cut]" if len(raw) > DASHBOARD_TEXT_MAX else ""), ""
-
-
 def skill_text(name: str, folder: str) -> tuple[str | None, str]:
     """The `SKILL.md` of one of the skill's folders, as text (R24e): only a folder the
-    name leads to now, never an arbitrary path. A vetted copy that does not exist
-    (a blocked or flagged skill is not vetted) shows the clone's file instead."""
-    allowed: dict[str, Path | None] = {
+    name leads to now, never an arbitrary path, read by walking down from the root
+    without following a link (slice 5's folder descriptors). A vetted copy that does
+    not exist (a blocked or flagged skill is not vetted) shows the clone's file."""
+    allowed: dict[str, str | None] = {
         os.path.realpath(p.resolved): None for p in _places_for(name)
     }
     for found in find_all_by_name(name):
         allowed[os.path.realpath(found.path)] = None
-        allowed[os.path.realpath(_expected_target(found))] = found.path
+        allowed[os.path.realpath(_expected_target(found))] = os.path.realpath(
+            found.path
+        )
     real = os.path.realpath(folder)
     if real not in allowed:
         return None, "that folder is not one of the skill's folders"
-    text, problem = _read_text_limited(Path(real) / "SKILL.md")
+    text, problem = _read_skill_md_below(real)
     fallback = allowed[real]
     if text is None and fallback is not None:
-        return _read_text_limited(fallback / "SKILL.md")
+        return _read_skill_md_below(fallback)
     return text, problem
 
 
@@ -11739,6 +11791,13 @@ def remove_leftover(name: str, folder: str) -> ChangeResult:
 
 
 # The page's state: one change at a time
+
+
+def _page_row(row: dict[str, object]) -> None:
+    """Bound what a row carries to the page: a long description is cut and marked."""
+    description = row.get("description")
+    if isinstance(description, str):
+        row["description"] = _clip(description, DASHBOARD_DESCRIPTION_MAX)
 
 
 def _library_row(prev: Mapping[str, object], folder: str) -> dict[str, object]:
@@ -11773,12 +11832,12 @@ class DashboardApp:
     at a time: a second one is refused while one runs (R23).
     """
 
-    def __init__(self) -> None:
+    def __init__(self, eu: bool = False) -> None:
+        self.eu = eu  # the page's model scans go to OpenRouter's EU endpoint (R10e)
         self.change_lock = threading.Lock()
         self.stopping = False
         self._stop_lock = threading.Lock()
         self._cache_lock = threading.Lock()
-        self._notes_lock = threading.Lock()
         self.usage = UsageData()
         self.rows: dict[str, dict[str, object]] = {}
         self.last_shelf: dict[str, str] = {}
@@ -11797,6 +11856,7 @@ class DashboardApp:
         assert isinstance(rows, list)
         with self._cache_lock:
             for row in rows:
+                _page_row(row)
                 row["last_shelf"] = self.last_shelf.get(row["name"]) or row["shelf"]
             self.usage = usage
             self.rows = {row["name"]: row for row in rows}
@@ -11804,6 +11864,7 @@ class DashboardApp:
         document["topics"] = shelf_topics()
         document["listing"] = listing_bar(rows)
         document["trash_available"] = trash_available()
+        document["scan_endpoint"] = EU_BASE_URL if self.eu else GLOBAL_BASE_URL
         return document
 
     def summary(self) -> dict[str, object]:
@@ -11812,14 +11873,17 @@ class DashboardApp:
             rows = list(self.rows.values())
         return {"listing": listing_bar(rows), "topics": shelf_topics()}
 
-    def begin_stop(self) -> None:
-        """Done and Ctrl+C: wait for the change that is running, then refuse more
-        (R23). Safe to call twice."""
+    def begin_stop(self, timeout: float | None = None) -> bool:
+        """Done and Ctrl+C: wait for the change or write that is running, then refuse
+        more (R23). True once stopped, also when it was before; False when `timeout`
+        seconds passed with one still running."""
         with self._stop_lock:
             if self.stopping:
-                return
-            self.change_lock.acquire()
+                return True
+            if not self.change_lock.acquire(timeout=-1 if timeout is None else timeout):
+                return False
             self.stopping = True
+            return True
 
     def _exclusive(self, action: Callable[[], ChangeResult]) -> ChangeResult:
         if self.stopping or not self.change_lock.acquire(blocking=False):
@@ -11833,6 +11897,20 @@ class DashboardApp:
         finally:
             self.change_lock.release()
 
+    def _write(self, action: Callable[[], ChangeResult]) -> ChangeResult:
+        """A note or the listing figure: a short write under the same lock as the tier
+        changes, so Done waits for it and two tabs never share a temporary file. It
+        waits for a running change instead of being refused; a stopping page refuses."""
+        while not self.change_lock.acquire(timeout=0.1):
+            if self.stopping:
+                break
+        else:
+            try:
+                return action()
+            finally:
+                self.change_lock.release()
+        return ChangeResult(ST_BUSY, "the page is stopping; nothing was changed")
+
     def change(self, req: ChangeRequest) -> ChangeResult:
         """One tier click (R24a), or the confirm control (R24e) when `req` names the
         result the owner confirmed."""
@@ -11843,8 +11921,10 @@ class DashboardApp:
         return self._exclusive(lambda: remove_leftover(name, folder))
 
     def note(self, name: str, text: str) -> ChangeResult:
-        with self._notes_lock:
-            return save_note(name, text)
+        return self._write(lambda: save_note(name, text))
+
+    def listing(self, total: object) -> ChangeResult:
+        return self._write(lambda: save_listing_total(total))
 
     def _run_change(self, req: ChangeRequest) -> ChangeResult:
         places = _places_for(req.name)
@@ -11860,7 +11940,7 @@ class DashboardApp:
         if req.tier == TIER_LIBRARY:
             result = _to_library(req, places, previous)
         else:
-            result = _to_target(req, places, previous)
+            result = _to_target(req, places, previous, self.eu)
         return self._finish(req, main, result)
 
     def _finish(
@@ -11886,6 +11966,7 @@ class DashboardApp:
         with self._cache_lock:
             if fresh is not None:
                 row = fresh.as_dict()
+                _page_row(row)
                 row["last_shelf"] = self.last_shelf.get(name) or row["shelf"]
             else:
                 prev = self.rows.get(name)
@@ -11935,11 +12016,14 @@ def _rescue_first(req: ChangeRequest, real: Sequence[_Place]) -> ChangeResult | 
 
 
 def _to_target(
-    req: ChangeRequest, places: Sequence[_Place], previous: dict[str, object]
+    req: ChangeRequest,
+    places: Sequence[_Place],
+    previous: dict[str, object],
+    eu: bool = False,
 ) -> ChangeResult:
     """A click on installed or shelved: a real folder first goes to the trash with a
-    copy kept, then the skill is picked, a flagged result confirmed when the owner
-    said so (R24e), and the change made."""
+    copy kept, then the skill is picked and the change made. A flagged result the
+    owner confirmed travels into the gate by its id (R10k, R24e)."""
     real = [p for p in places if p.kind == TIER_INSTALLED and not p.is_link]
     folder = req.shown_folder
     if real:
@@ -11950,11 +12034,8 @@ def _to_target(
     picked = _pick_target(req.name, folder)
     if isinstance(picked, str):
         return ChangeResult(ST_FAILED if real else ST_REFUSED, picked)
-    stopped = _confirm_step(req, picked)
-    if stopped:
-        return stopped
     make = _to_installed if req.tier == TIER_INSTALLED else _to_shelved
-    result = make(req, picked, previous)
+    result = make(req, picked, previous, eu)
     if result.status == ST_DONE and (real or req.result_id):
         result.undo = None
         result.no_undo = (
@@ -11978,6 +12059,24 @@ class DashboardServer(ThreadingHTTPServer):
         self.app = app
         self.token = token
         self.host_header = f"127.0.0.1:{self.server_address[1]}"
+        self._slots = threading.BoundedSemaphore(DASHBOARD_MAX_CONNECTIONS)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        """A connection over the cap is closed before a thread is made for it."""
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
     def address(self) -> str:
         return f"http://{self.host_header}/?token={self.token}"
@@ -11994,6 +12093,29 @@ class _DashboardHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002
         """No access log: a request line holds the token."""
+
+    def handle_one_request(self) -> None:
+        """The headers and the body must arrive within DASHBOARD_REQUEST_SECONDS in
+        all, not only without a pause: a client that drips bytes is cut off."""
+        self._reading = threading.Timer(DASHBOARD_REQUEST_SECONDS, self._give_up)
+        self._reading.daemon = True
+        self._reading.start()
+        try:
+            super().handle_one_request()
+        except OSError:  # a client that left, or one that was cut off at the deadline
+            self.close_connection = True
+        finally:
+            self._reading.cancel()
+
+    def _give_up(self) -> None:
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            return
+
+    def _request_read(self) -> None:
+        """The request has been read: its deadline no longer applies."""
+        self._reading.cancel()
 
     def do_GET(self) -> None:  # noqa: N802
         self._dispatch("GET")
@@ -12033,8 +12155,13 @@ class _DashboardHandler(BaseHTTPRequestHandler):
     def _dispatch(self, method: str) -> None:
         try:
             parts = urlsplit(self.path)
+            if method != "POST":
+                self._request_read()
             if not self._allowed(method, parts):
-                self._json(403, {"error": "forbidden"})
+                if self._is_bare_reload(method, parts):
+                    self._send_bounce()
+                else:
+                    self._json(403, {"error": "forbidden"})
                 return
             routes = self._routes()
             handler = routes.get((method, parts.path))
@@ -12058,15 +12185,37 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         address. A browser's request from another origin is refused."""
         if self.headers.get("Host") != self.server.host_header:
             return False
-        supplied = self.headers.get(DASHBOARD_TOKEN_HEADER)
-        if supplied is None and method == "GET":
-            supplied = (parse_qs(parts.query).get("token") or [None])[0]
+        supplied = self._supplied_token(method, parts)
         if supplied is None:
             return False
         if not secrets.compare_digest(supplied.encode(), self.server.token.encode()):
             return False
         origin = self.headers.get("Origin")
         return origin is None or origin == f"http://{self.server.host_header}"
+
+    def _supplied_token(self, method: str, parts: Any) -> str | None:
+        supplied = self.headers.get(DASHBOARD_TOKEN_HEADER)
+        if supplied is None and method == "GET":
+            supplied = (parse_qs(parts.query).get("token") or [None])[0]
+        return supplied
+
+    def _is_bare_reload(self, method: str, parts: Any) -> bool:
+        """A tab reloaded after the page took the token out of its address: the page
+        itself, with the right Host and no token at all."""
+        return (
+            method == "GET"
+            and parts.path == "/"
+            and self.headers.get("Host") == self.server.host_header
+            and self._supplied_token(method, parts) is None
+        )
+
+    def _send_bounce(self) -> None:
+        """Status 403 as R23 says, with a body that sends the tab back with the token it
+        kept in `sessionStorage` (it never reaches the server any other way)."""
+        nonce = secrets.token_urlsafe(16)
+        page = DASHBOARD_BOUNCE.replace("__NONCE__", nonce).encode("utf-8")
+        csp = f"default-src 'none'; script-src 'nonce-{nonce}'; frame-ancestors 'none'"
+        self._send(403, page, "text/html; charset=utf-8", csp)
 
     # Responses
 
@@ -12101,7 +12250,9 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             )
         else:
             try:
-                body = json.loads(self.rfile.read(int(length)))
+                raw = self.rfile.read(int(length))
+                self._request_read()
+                body = json.loads(raw)
             except ValueError:
                 body = None
             if isinstance(body, dict):
@@ -12130,9 +12281,16 @@ class _DashboardHandler(BaseHTTPRequestHandler):
 
     def _skill_text(self, parts: Any) -> None:
         query = parse_qs(parts.query)
-        name = (query.get("name") or [""])[0]
-        folder = (query.get("folder") or [""])[0]
-        text, problem = skill_text(name, folder)
+        named = (query.get("result") or [None])[0]
+        if named is not None:  # a result that waits: the text its scan read (R24e)
+            text = scanned_text(named) if _TEXT_ID_RE.match(named) else None
+            problem = (
+                "" if text is not None else "no scanned text is kept for that result"
+            )
+        else:
+            name = (query.get("name") or [""])[0]
+            folder = (query.get("folder") or [""])[0]
+            text, problem = skill_text(name, folder)
         self._json(200 if text is not None else 404, {"text": text, "problem": problem})
 
     def _answer(self, result: ChangeResult) -> None:
@@ -12184,7 +12342,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         body = self._read_json()
         if body is None:
             return
-        self._answer(save_listing_total(body.get("skills_total_tokens")))
+        self._answer(self.server.app.listing(body.get("skills_total_tokens")))
 
     def _post_done(self, parts: Any) -> None:
         body = self._read_json()
@@ -12195,21 +12353,59 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         threading.Thread(target=self.server.shutdown, daemon=True).start()
 
 
-def serve_dashboard() -> int:
-    """`skillm dashboard`: serve the page until Done or Ctrl+C, then exit 0 (R23)."""
+def _wait_for_the_change(app: DashboardApp) -> int:
+    """Ctrl+C: wait for the change or write that is running, then stop (R23). Another
+    Ctrl+C only says it is still waiting; once DASHBOARD_FORCE_SECONDS have passed a
+    third one gives up with exit 1."""
+    first = time.monotonic()
+    presses = 1
+    said = False
+    while True:
+        try:
+            if app.begin_stop(timeout=0.2):
+                return EXIT_OK
+            if not said:
+                said = True
+                print(
+                    "skillm dashboard: waiting for the change that is running to end",
+                    file=sys.stderr,
+                    flush=True,
+                )
+        except KeyboardInterrupt:
+            presses += 1
+            left = DASHBOARD_FORCE_SECONDS - (time.monotonic() - first)
+            if presses >= 3 and left <= 0:
+                print(
+                    "skillm dashboard: gave up waiting; the change may be unfinished",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return EXIT_FAILURE
+            print(
+                "skillm dashboard: still waiting for the change that is running; "
+                f"Ctrl+C forces an exit after {max(left, 0):.0f} more seconds",
+                file=sys.stderr,
+                flush=True,
+            )
+
+
+def serve_dashboard(eu: bool = False) -> int:
+    """`skillm dashboard`: serve the page until Done or Ctrl+C, then exit 0 (R23). With
+    `eu` the page's model scans go to OpenRouter's EU endpoint (R10e)."""
     if _refuse_unsafe_managed_folders() or migrate_old_layout():
         return EXIT_FAILURE
-    app = DashboardApp()
+    app = DashboardApp(eu=eu)
     server = DashboardServer(app, secrets.token_urlsafe(32))
     print(f"skillm dashboard: {server.address()}", flush=True)
     print("Press Done in the page, or Ctrl+C, to stop.", file=sys.stderr, flush=True)
+    code = EXIT_OK
     try:
         server.serve_forever(poll_interval=0.2)
     except KeyboardInterrupt:
-        app.begin_stop()
+        code = _wait_for_the_change(app)
     finally:
         server.server_close()
-    return EXIT_OK
+    return code
 
 
 # The page (R23b: nothing is loaded from the network; R24d: every value from a skill,
@@ -12287,7 +12483,19 @@ details summary { cursor: pointer; }
 _PAGE_JS = r"""
 'use strict';
 const TIERS = ['installed', 'shelved', 'library'];
-const token = new URLSearchParams(location.search).get('token') || '';
+// The token comes in the address once; it moves into this tab's sessionStorage and
+// leaves the address and the history entry, and a reload takes it back from there.
+const token = (() => {
+  let kept = '';
+  try { kept = sessionStorage.getItem('skillm-token') || ''; } catch (_) { kept = ''; }
+  const given = new URLSearchParams(location.search).get('token');
+  if (given) {
+    try { sessionStorage.setItem('skillm-token', given); } catch (_) { /* kept in memory only */ }
+    history.replaceState(null, '', location.pathname);
+    return given;
+  }
+  return kept;
+})();
 let data = null;
 let rows = [];
 const pinned = new Set();
@@ -12488,7 +12696,7 @@ function scanPanel(panel, row, st) {
     for (const line of scan.notes) list.append(el('li', '', line));
     panel.append(list);
   }
-  panel.append(button('Show SKILL.md', () => showSkillText(row, panel)));
+  panel.append(button('Show SKILL.md', () => showSkillText(row, scan)));
   if (p.kind === 'flagged' && scan.result_id) {
     const payload = Object.assign({}, p.payload, { result_id: scan.result_id });
     add(panel,
@@ -12497,7 +12705,7 @@ function scanPanel(panel, row, st) {
   } else {
     panel.append(button('Close', () => closePrompt(row)));
   }
-  const shown = skillTexts.get(row.name);
+  const shown = skillTexts.get(textKey(row, scan));
   if (shown) panel.append(el('pre', 'skilltext', shown));
   return panel;
 }
@@ -12578,9 +12786,12 @@ function setWorking(on) {
   working = on;
   refreshAll();
 }
+function textKey(row, scan) {
+  return scan.text_id ? 'result:' + scan.text_id : 'folder:' + row.name + ':' + row.folder;
+}
 function closePrompt(row) {
   const st = stateOf(row.name);
-  skillTexts.delete(row.name);
+  if (st.prompt && st.prompt.scan) skillTexts.delete(textKey(row, st.prompt.scan));
   st.prompt = null;
   st.message = '';
   refreshRow(row.name);
@@ -12613,7 +12824,7 @@ async function request(row, payload, path, isUndo) {
   const st = stateOf(row.name);
   const body = isUndo ? payload : Object.assign({ name: row.name, shown_tier: row.tier, shown_folder: row.folder }, payload);
   const scanning = row.origin === 'third-party' && body.tier !== 'library';
-  st.message = scanning ? 'Working. A third-party skill may be scanned first (a model scan costs about 0,22 cent).' : 'Working.';
+  st.message = scanning ? 'Working. A third-party skill may be scanned first (a model scan costs about 0,22 cent, sent to ' + data.scan_endpoint + ').' : 'Working.';
   st.status = 'working';
   st.prompt = null;
   st.notes = [];
@@ -12673,10 +12884,14 @@ async function removeLeftover(row) {
   refreshRow(row.name);
   refreshSummary();
 }
-async function showSkillText(row, panel) {
-  const res = await api('/api/skill-text?name=' + encodeURIComponent(row.name) + '&folder=' + encodeURIComponent(row.folder));
+async function showSkillText(row, scan) {
+  // A result that waits shows the text its scan read, by the result's id; any other
+  // view reads the folder the name leads to now.
+  const query = scan.text_id ? 'result=' + encodeURIComponent(scan.text_id)
+    : 'name=' + encodeURIComponent(row.name) + '&folder=' + encodeURIComponent(row.folder);
+  const res = await api('/api/skill-text?' + query);
   const text = res.json && res.json.text !== null && res.json.text !== undefined ? res.json.text : (res.json && res.json.problem) || 'SKILL.md cannot be shown.';
-  skillTexts.set(row.name, text);
+  skillTexts.set(textKey(row, scan), text);
   refreshRow(row.name);
 }
 
@@ -12813,7 +13028,8 @@ function build() {
   const app = document.getElementById('app');
   app.replaceChildren();
   const usage = el('section');
-  add(usage, el('h2', '', 'Usage'), el('p', '', data.usage.text));
+  add(usage, el('h2', '', 'Usage'), el('p', '', data.usage.text),
+    el('p', 'small muted', 'Model scans started from this page go to ' + data.scan_endpoint + '.'));
   if (data.warnings.length) {
     const list = el('ul', 'plain warnings');
     for (const w of data.warnings) list.append(el('li', '', w));
@@ -12841,6 +13057,9 @@ function build() {
 
 async function done() {
   const res = await api('/api/done', {});
+  if (res.ok) {
+    try { sessionStorage.removeItem('skillm-token'); } catch (_) { /* nothing kept */ }
+  }
   const app = document.getElementById('app');
   app.replaceChildren(el('p', '', res.ok ? 'The dashboard has stopped. You can close this tab.' : 'Done failed: ' + ((res.json && res.json.error) || res.status)));
 }
@@ -12859,6 +13078,18 @@ async function load() {
 document.getElementById('done').addEventListener('click', done);
 load();
 """
+
+DASHBOARD_BOUNCE = (
+    '<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
+    '<meta name="referrer" content="no-referrer"><title>skillm dashboard</title>'
+    "</head><body><p>Forbidden: this address needs the token skillm printed.</p>\n"
+    '<script nonce="__NONCE__">\n'
+    "try {\n"
+    "  const kept = sessionStorage.getItem('skillm-token');\n"
+    "  if (kept) location.replace('/?token=' + encodeURIComponent(kept));\n"
+    "} catch (_) { /* storage is blocked: the printed address is the way in */ }\n"
+    "</script></body></html>\n"
+)
 
 DASHBOARD_PAGE = (
     "<!doctype html>\n"
@@ -13185,10 +13416,17 @@ register_command_meta(
             "command serves the page on 127.0.0.1 at a free port, prints its address "
             "with a secret token as one line, and runs until the page's Done control "
             "or Ctrl+C, then exits 0; the tier changes the owner clicks are made and "
-            "logged by the page, not by this call. Every value from a skill or a log "
-            "is plain text."
+            "logged by the page, not by this call. --eu sends the model scans the "
+            "page starts to OpenRouter's EU endpoint (R10e). Every value from a skill "
+            "or a log is plain text."
         ),
-        exit_codes={"1": "failure: the skillm folder or the library is a link"},
+        exit_codes={
+            "1": "failure: the skillm folder or the library is a link, or Ctrl+C was "
+            "pressed three times after 30 s of waiting for a change that is running"
+        },
+        # The served page is not a document: its address line stays text in a pipe
+        # (O2c); only `--json` prints the rows.
+        format_defaults={"tty": "text", "non_tty": "text"},
     ),
 )
 
@@ -13198,6 +13436,11 @@ def _add_dashboard_parser(sub: _SubParsers) -> None:
     p = sub.add_parser(
         "dashboard",
         help="serve the dashboard page on this machine (--json prints the Review rows)",
+    )
+    p.add_argument(
+        "--eu",
+        action="store_true",
+        help="send the model scans the page starts to OpenRouter's EU endpoint",
     )
     p.set_defaults(func=cmd_dashboard)
 
@@ -13217,7 +13460,7 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
                 next_argv=["skillm", "dashboard", "--json"],
             )
         )
-    return serve_dashboard()
+    return serve_dashboard(eu=args.eu)
 
 
 _EPILOG = """\
@@ -13259,6 +13502,7 @@ Library:
 Dashboard:
   dashboard                 Serve the page on this machine (prints its address with a
                             secret token; Done in the page or Ctrl+C stops it)
+  dashboard --eu            Send the model scans the page starts to the EU endpoint
   dashboard --json          Print the Review tab's rows and usage header as JSON
 
 Infrastructure:
