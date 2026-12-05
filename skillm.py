@@ -13428,7 +13428,7 @@ register_command_meta(
         },
         # The served page is not a document: its address line stays text in a pipe
         # (O2c); only `--json` prints the rows.
-        format_defaults={"tty": "text", "non_tty": "text"},
+        format_defaults=TEXT_FORMAT_DEFAULTS,
     ),
 )
 
