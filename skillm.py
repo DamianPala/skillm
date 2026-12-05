@@ -315,6 +315,7 @@ KIND_SCAN_FLAGGED = "scan_flagged"  # a warn or incomplete result waits for the 
 KIND_SCAN_FAILED = "scan_failed"  # a scan gave no result; retry, nothing was stored
 KIND_NOT_INSTALLED = "not_installed"  # a library skill has no vetted copy yet (R19b)
 KIND_VETTED_CHANGED = "vetted_changed"  # a vetted copy fails its hash check (R19b)
+KIND_VETTED_MISSING = "vetted_missing"  # a recorded vetted copy is gone (R19c)
 TOOL_KINDS = frozenset(
     {
         KIND_ISSUES_FOUND,
@@ -323,6 +324,7 @@ TOOL_KINDS = frozenset(
         KIND_SCAN_FAILED,
         KIND_NOT_INSTALLED,
         KIND_VETTED_CHANGED,
+        KIND_VETTED_MISSING,
     }
 )
 
@@ -9786,9 +9788,10 @@ def _not_vetted_error(skill: Skill, record: ModelScanRecord | None) -> CliError:
 
 def _changed_error(skill: Skill, state: str) -> CliError:
     argv = _install_command(skill)
-    what = "is missing" if state == "missing" else "no longer matches its recorded hash"
+    missing = state == "missing"
+    what = "is missing" if missing else "no longer matches its recorded hash"
     return CliError(
-        KIND_VETTED_CHANGED,
+        KIND_VETTED_MISSING if missing else KIND_VETTED_CHANGED,
         f"'{skill.name}': its vetted copy {what}, so nothing is handed out; the "
         f"owner reinstalls it with `{shlex.join(argv)}`",
         hint="It scans the clone's recorded commit again and needs the owner's yes",
@@ -9839,7 +9842,7 @@ def cmd_path(args: argparse.Namespace) -> int:
         return fail(found)
     skill, folder = found
     data = {"name": skill.name, "path": str(folder), "origin": skill.origin}
-    emit_result(data, str(folder))
+    emit_result(data, scanner_text(str(folder)))  # one line, whatever the folder (R20)
     return EXIT_OK
 
 
@@ -10474,7 +10477,8 @@ def _unknown_shelves(ctx: _ReportContext) -> list[DoctorItem]:
                         "shelves",
                         "unknown_shelf",
                         f"{_short(home_short(entry))} looks like a topic shelf, but the "
-                        "shelf state does not know it; agents still list it",
+                        "shelf state does not know it; agents still list it (an old "
+                        "experiment shelf can go to the trash with trash-put)",
                         skill=entry.name,
                         folder=str(entry),
                     )
@@ -10732,6 +10736,7 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
 _NULL_STR: dict[str, object] = {"type": ["string", "null"]}
 _VETTED_SCHEMA: dict[str, object] = {
     "type": ["object", "null"],
+    "required": ["state", "commit", "folder"],
     "properties": {
         "state": {"type": "string", "enum": ["ok", "changed", "missing", "none"]},
         "commit": _NULL_STR,
@@ -10740,6 +10745,16 @@ _VETTED_SCHEMA: dict[str, object] = {
 }
 _SCAN_SCHEMA: dict[str, object] = {
     "type": ["object", "null"],
+    "required": [
+        "verdict",
+        "time",
+        "confirmed_at",
+        "result_id",
+        "commit",
+        "findings",
+        "notes",
+        "incomplete_reason",
+    ],
     "properties": {
         "verdict": {"type": "string"},
         "time": {"type": "string"},
@@ -10753,12 +10768,25 @@ _SCAN_SCHEMA: dict[str, object] = {
 }
 _RULE_SCAN_SCHEMA: dict[str, object] = {
     "type": ["object", "null"],
+    "required": ["passed", "version", "time"],
     "properties": {
         "passed": {"type": "boolean"},
         "version": {"type": "string"},
         "time": {"type": "string"},
     },
 }
+# The fields every row has, of `list` and of `list --installed` alike (O4d).
+_ROW_REQUIRED = [
+    "name",
+    "origin",
+    "folder",
+    "tier",
+    "shelf",
+    "install_folders",
+    "description",
+    "idle_tokens",
+    "active_tokens",
+]
 _SKILL_ROW_PROPERTIES: dict[str, object] = {
     "name": {"type": "string"},
     "origin": {"type": "string", "enum": ["own", "third-party"]},
@@ -10792,7 +10820,7 @@ _LIST_SCHEMA: dict[str, object] = {
             "type": "array",
             "items": {
                 "type": "object",
-                "required": ["name", "origin", "folder", "tier"],
+                "required": _ROW_REQUIRED,
                 "properties": _SKILL_ROW_PROPERTIES,
             },
         },
@@ -10806,7 +10834,7 @@ _INFO_SCHEMA: dict[str, object] = {
         "name": {"type": "string"},
         "skill": {
             "type": "object",
-            "required": ["name", "origin", "folder", "tier"],
+            "required": _ROW_REQUIRED,
             "properties": {
                 **_SKILL_ROW_PROPERTIES,
                 "helpers": {"type": "array", "items": {"type": "string"}},
@@ -10887,7 +10915,8 @@ register_command_meta(
             "`kind` is not_found (unknown name), not_installed (a library skill with no "
             "vetted copy), scan_blocked, scan_flagged (a stored warn or incomplete "
             "result the owner has not confirmed), vetted_changed (the vetted copy fails "
-            "its hash check) or operation_failed (the lock file cannot be read). It "
+            "its hash check), vetted_missing (the recorded vetted copy is gone) or "
+            "operation_failed (the lock file cannot be read). It "
             "never runs a scan."
         ),
         exit_codes={"1": "failure: the error `kind` gives the cause"},

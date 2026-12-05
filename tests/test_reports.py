@@ -342,12 +342,22 @@ class TestPathVettedCopy:
         assert "no longer matches its recorded hash" in error["message"]
         assert error["next"] == ["skillm", "install", "zeta"]
 
-    def test_a_missing_copy_is_reported_as_changed(self, spec_home):
+    def test_a_missing_copy_has_its_own_kind(self, spec_home):
         vetted = install_zeta(spec_home)
         skillm._remove_tree(vetted)
-        error = error_of(spec_home.run("path", "zeta"))
-        assert error["kind"] == "vetted_changed"
+        result = spec_home.run("path", "zeta")
+        assert (result.returncode, result.stdout) == (1, "")
+        error = error_of(result)
+        assert error["kind"] == "vetted_missing"
+        assert error["kind"] in skillm.TOOL_KINDS
         assert "is missing" in error["message"]
+
+    def test_text_is_one_line_whatever_the_folder(self, spec_home):
+        folder = write_skill(spec_home.sources / "odd\nrepo" / "nl", "nl", "N")
+        result = spec_home.run("path", "nl")
+        assert result.returncode == 0 and result.stdout.count("\n") == 1
+        _, doc = run_json(spec_home, "path", "nl")
+        assert doc["path"] == str(folder)
 
     def test_a_writable_copy_counts_as_changed(self, spec_home):
         vetted = install_zeta(spec_home)
@@ -923,7 +933,7 @@ class TestDoctorShelves:
         note = next(i for i in items if i["code"] == "unknown_shelf")
         assert code == 0 and note["severity"] == "note"
         assert note["skill"] == "shelf-experiment" and note["folder"] == str(old)
-        assert note["fix"] is None
+        assert note["fix"] is None and "trash" in note["message"]
 
     def test_an_unreadable_shelf_state_is_one_problem(self, spec_home):
         spec_home.skillm_dir.mkdir(parents=True, exist_ok=True)
