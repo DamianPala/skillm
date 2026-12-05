@@ -113,6 +113,10 @@ class TestIndex:
         entries = {c["name"]: c for c in schema(spec_home)["commands"]}
         conforming = (
             "apply",
+            "path",
+            "list",
+            "info",
+            "doctor",
             "install",
             "uninstall",
             "confirm",
@@ -192,7 +196,7 @@ class TestGlobalFlags:
     def test_flags_work_before_and_after_the_command(self, spec_home):
         for argv in (("--json", "doctor"), ("doctor", "--json")):
             result = spec_home.run(*argv)
-            assert json.loads(result.stdout)["issues"] is not None
+            assert json.loads(result.stdout)["problems"] == 0
 
     def test_skills_dir_after_the_command_is_applied(self, spec_home, tmp_path):
         other = tmp_path / "other"
@@ -362,20 +366,26 @@ class TestDoctorJson:
         assert result.returncode == 0
         data = json.loads(result.stdout)
         conforms(data, self._schema())
-        assert data["issues"] == []
+        assert data["problems"] == 0
+        # `beta` is in the own repository and in the clone: a note, not a problem.
+        assert [(i["severity"], i["skill"]) for i in data["items"]] == [
+            ("note", "beta")
+        ]
 
-    def test_issues_exit_1_with_result_and_error(self, spec_home):
+    def test_problems_exit_1_with_result_and_error(self, spec_home):
         (skillm.get_paths().library / "empty-repo").mkdir(parents=True)
         result = spec_home.run("doctor", "--json")
         assert result.returncode == 1
         data = json.loads(result.stdout)
         conforms(data, self._schema())
-        assert any("empty library repo" in i for i in data["issues"])
+        assert [i["code"] for i in data["items"] if i["severity"] == "problem"] == [
+            "empty_clone"
+        ]
         error = last_stderr_object(result.stderr)["error"]
         assert error["kind"] == "issues_found"
         assert error["kind"] in skillm.TOOL_KINDS
 
-    def test_duplicates_are_notes(self, spec_home):
+    def test_shared_names_are_notes(self, spec_home):
         folder = spec_home.sources / "own2" / "alpha"
         skillm_text = "---\nname: alpha\ndescription: again\n---\n"
         folder.mkdir(parents=True)
@@ -383,13 +393,12 @@ class TestDoctorJson:
         result = spec_home.run("doctor", "--json")
         data = json.loads(result.stdout)
         conforms(data, self._schema())
-        assert "alpha" in [d["name"] for d in data["duplicates"]]
+        notes = {(i["severity"], i["code"], i["skill"]) for i in data["items"]}
+        assert notes == {
+            ("note", "shared_name", "alpha"),
+            ("note", "shared_name", "beta"),
+        }
         assert result.returncode == 0
-
-    def test_text_output_is_unchanged_without_json(self, spec_home):
-        result = spec_home.run("doctor")
-        assert "No issues found." in result.stdout
-        assert not result.stdout.lstrip().startswith("{")
 
 
 class TestHelp:

@@ -387,33 +387,6 @@ class TestScanAll:
         assert len(result) == 2
 
 
-class TestDetectAgents:
-    def test_detects_existing(self, tmp_path):
-        (tmp_path / ".claude").mkdir()
-        (tmp_path / ".codex").mkdir()
-
-        agents = skillm.detect_agents(tmp_path)
-        assert "claude-code" in agents
-        assert "codex" in agents
-        assert agents["claude-code"] == tmp_path / ".claude" / "skills"
-        assert agents["codex"] == tmp_path / ".codex" / "skills"
-
-    def test_ignores_missing(self, tmp_path):
-        assert skillm.detect_agents(tmp_path) == {}
-
-    def test_partial(self, tmp_path):
-        (tmp_path / ".claude").mkdir()
-        agents = skillm.detect_agents(tmp_path)
-        assert set(agents.keys()) == {"claude-code"}
-
-    def test_nested_config(self, tmp_path):
-        """opencode uses .config/opencode/skills (2-level nesting)."""
-        (tmp_path / ".config" / "opencode").mkdir(parents=True)
-        agents = skillm.detect_agents(tmp_path)
-        assert "opencode" in agents
-        assert agents["opencode"] == tmp_path / ".config" / "opencode" / "skills"
-
-
 class TestFindProjectRoot:
     def test_finds_git_dir(self, tmp_path, monkeypatch):
         project = tmp_path / "sub" / "deep"
@@ -538,7 +511,8 @@ class TestCmdList:
         skillm.cmd_list(args)
         out = capsys.readouterr().out
         assert "dupe" in out
-        assert "--from:" in out
+        assert "--from pack1" in out and "--from pack2" in out
+        assert "(shadowed)" in out
 
     def test_query_case_insensitive(self, skills_env, capsys):
         sd = skills_env["skills_dir"]
@@ -567,7 +541,7 @@ class TestCmdList:
         assert ret == 0
         out = capsys.readouterr().out
         assert "Global" in out
-        assert "claude-code" in out
+        assert ".claude/skills" in out
         assert "my-skill" in out
 
     def test_installed_shows_local_and_global(self, skills_env, tmp_path, capsys):
@@ -592,7 +566,7 @@ class TestCmdList:
         assert ret == 0
         out = capsys.readouterr().out
         assert "Project" in out
-        assert "claude-code" in out
+        assert ".claude/skills" in out
         assert "Global" in out
 
     def test_installed_broken_symlink(self, skills_env, tmp_path, capsys):
@@ -774,7 +748,7 @@ class TestCmdInfo:
         ret = skillm.cmd_info(args)
         assert ret == 0
         out = capsys.readouterr().out
-        assert "[repo-a]" in out
+        assert "repo-a" in out
         assert "version A" in out
         assert "repo-b" not in out
 
@@ -853,7 +827,7 @@ class TestCmdDoctor:
 
         ret = self._run_doctor(skills_env)
         assert ret == 0
-        assert "No issues found" in capsys.readouterr().out
+        assert "No problems found" in capsys.readouterr().out
 
     def test_missing_description(self, skills_env, capsys):
         sd = skills_env["skills_dir"]
@@ -885,9 +859,9 @@ class TestCmdDoctor:
         ret = self._run_doctor(skills_env)
         assert ret == 0
         out = capsys.readouterr().out
-        assert "Duplicates" in out
+        assert "[duplicates]" in out
         assert "dupe" in out
-        assert "No issues found" in out
+        assert "No problems found" in out
 
     def test_broken_global_symlink(self, skills_env, capsys):
         link_dir = skills_env["home"] / ".claude" / "skills"
@@ -936,4 +910,4 @@ class TestCmdDoctor:
         ret = self._run_doctor(skills_env)
         assert ret == 1
         out = capsys.readouterr().out
-        assert "2 issue(s)" in out
+        assert "2 problem(s)" in out

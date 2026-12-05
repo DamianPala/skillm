@@ -78,24 +78,21 @@ class TestGetPaths:
 
 
 class TestAgentDirsUsePaths:
-    def test_detect_agents_honours_claude_config_dir(self, tmp_path, monkeypatch):
+    def test_claude_folder_honours_claude_config_dir(self, tmp_path, monkeypatch):
         config = tmp_path / "cc"
         config.mkdir()
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
-        agents = skillm.detect_agents(skillm.get_paths().home)
-        assert agents["claude-code"] == config / "skills"
+        assert skillm._agent_global_dir("claude-code") == config / "skills"
 
-    def test_detect_agents_honours_codex_home(self, tmp_path, monkeypatch):
+    def test_codex_folder_honours_codex_home(self, tmp_path, monkeypatch):
         codex = tmp_path / "cx"
         codex.mkdir()
         monkeypatch.setenv("CODEX_HOME", str(codex))
-        agents = skillm.detect_agents(skillm.get_paths().home)
-        assert agents["codex"] == codex / "skills"
+        assert skillm._agent_global_dir("codex") == codex / "skills"
 
     def test_windsurf_follows_the_fake_home(self, bare_home):
-        (bare_home.home / ".codeium" / "windsurf").mkdir(parents=True)
-        agents = skillm.detect_agents(bare_home.home)
-        assert agents["windsurf"] == bare_home.home / ".codeium" / "windsurf" / "skills"
+        expected = bare_home.home / ".codeium" / "windsurf" / "skills"
+        assert skillm._agent_global_dir("windsurf") == expected
 
 
 class TestRealHomeUntouched:

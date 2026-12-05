@@ -140,7 +140,7 @@ class TestRunner:
 
 class TestParserRegistry:
     EXPECTED = {
-        "list", "info", "install", "uninstall", "confirm", "shelve", "unshelve", "add",
+        "path", "list", "info", "install", "uninstall", "confirm", "shelve", "unshelve", "add",
         "remove", "update", "apply", "doctor", "schema", "dashboard",
     }  # fmt: skip
 
