@@ -1191,6 +1191,8 @@ CLAUDE_TRANSCRIPT_GLOB = "projects/**/*.jsonl"  # under the Claude config folder
 CODEX_SESSION_GLOBS = ("sessions/**/*.jsonl", "sessions/**/*.jsonl.zst")  # Codex home
 EVENT_TIME_KEY = "timestamp"  # ISO 8601 on a line, both harnesses
 CC_LINE_TYPE_KEY = "type"  # "user" or "assistant"
+# The parent session's id, also on subagent transcripts (<session>/subagents/*.jsonl).
+CC_SESSION_ID_KEY = "sessionId"
 CC_MESSAGE_KEY = "message"  # a dict holding the content
 CC_CONTENT_KEY = "content"  # a string, or a list of blocks
 CC_BLOCK_TYPE_KEY = "type"  # "tool_use" or "text"
@@ -1380,19 +1382,31 @@ def _claude_line_names(obj: dict) -> list[str]:
     return names
 
 
+def _claude_session_id(obj: dict) -> str:
+    value = obj.get(CC_SESSION_ID_KEY)
+    return value if isinstance(value, str) else ""
+
+
 def _read_claude_transcript(path: Path, stats: UsageStats) -> list[SkillUse] | None:
-    """The uses in one transcript, one per skill, or None when it is unreadable."""
+    """The uses in one transcript, one per skill, or None when it is unreadable.
+
+    The session is the lines' `sessionId`, so a subagent's transcript folds into its
+    parent session; the file name stands in when no line carries one.
+    """
     found: dict[str, datetime] = {}
+    session = ""
     try:
         fallback = _file_mtime(path)
         with open(path, encoding="utf-8", errors="replace") as handle:
             for obj in _json_objects(handle, stats):
+                session = session or _claude_session_id(obj)
                 when = _line_time(obj, fallback)
                 for name in _claude_line_names(obj):
                     _note(found, name, when)
     except OSError:
         return None
-    return [SkillUse(n, "claude", path.stem, w) for n, w in found.items()]
+    session = session or path.stem
+    return [SkillUse(n, "claude", session, w) for n, w in found.items()]
 
 
 def iter_claude_uses(claude_config: Path, stats: UsageStats) -> Iterator[SkillUse]:

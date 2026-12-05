@@ -1,5 +1,6 @@
 """Usage readers: transcripts, sessions, counts, state and tokens (R25 to R25b, R24)."""
 
+import json
 import os
 import shutil
 from collections.abc import Iterator
@@ -66,6 +67,27 @@ class TestClaudeTranscripts:
             path.chmod(0o644)
         assert data.stats.skipped == 1
         assert data.stats.claude_read == 1
+        assert counts["alpha"].claude == 1
+
+    def test_subagent_transcripts_fold_into_the_parent_session(
+        self, bare_home: HomeEnv
+    ) -> None:
+        proj = bare_home.home / ".claude" / "projects" / "p"
+        call = {
+            "type": "assistant",
+            "sessionId": "sid-1",
+            "message": {
+                "content": [
+                    {"type": "tool_use", "name": "Skill", "input": {"skill": "alpha"}}
+                ]
+            },
+        }
+        sub = dict(call, isSidechain=True)
+        usage_fixtures.write_lines(proj / "sid-1.jsonl", [json.dumps(call)])
+        for rel in ("subagents/agent-a.jsonl", "subagents/workflows/w/agent-b.jsonl"):
+            usage_fixtures.write_lines(proj / "sid-1" / rel, [json.dumps(sub)])
+        data, counts = _count(bare_home, ["alpha"])
+        assert data.stats.claude_read == 3
         assert counts["alpha"].claude == 1
 
     def test_line_without_timestamp_takes_the_file_mtime(
@@ -144,6 +166,24 @@ class TestCodexSessions:
         data, _ = _count(usage_home)
         assert data.stats.skipped == 1
         assert data.stats.codex_read == 3
+
+    def test_item_completed_mirrors_are_not_read(self, bare_home: HomeEnv) -> None:
+        mirror = {
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "item": {
+                    "type": "CommandExecution",
+                    "command": "cat /p/alpha/SKILL.md",
+                },
+            },
+        }
+        usage_fixtures.write_lines(
+            bare_home.home / ".codex" / "sessions" / "s.jsonl", [json.dumps(mirror)]
+        )
+        data, counts = _count(bare_home, ["alpha"])
+        assert counts["alpha"].codex == 0
+        assert (data.stats.codex_read, data.stats.bad_lines) == (1, 0)
 
     def test_old_format_lines_without_payload_wrapper(self, bare_home: HomeEnv) -> None:
         usage_fixtures.write_lines(
