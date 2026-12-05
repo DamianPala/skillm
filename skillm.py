@@ -15,12 +15,15 @@ __version__ = "0.1.0"
 import argparse
 import hashlib
 import importlib
+import ipaddress
 import json
 import logging
 import os
 import re
 import shlex
 import shutil
+import socket
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -800,6 +803,9 @@ class Skill:
     helpers: list[str] = field(default_factory=list)
     frontmatter: dict[str, str] = field(default_factory=dict)
     shadowed: bool = False  # set by mark_shadowed(): another skill of this name wins
+    name_rejected: bool = (
+        False  # the frontmatter name was unsafe; the folder name is used
+    )
 
     @property
     def origin(self) -> str:
@@ -809,6 +815,12 @@ class Skill:
 
 # --- Core ---
 
+
+# F10: the frontmatter is read from at most this much of a SKILL.md, so a hostile
+# file cannot make the parser slow; a block that does not close inside it is no
+# frontmatter.
+FRONTMATTER_MAX_BYTES = 64 * 1024
+FRONTMATTER_MAX_LINES = 1000
 
 _BLOCK_HEADER = re.compile(r"^([|>])[+-]?[0-9]?[+-]?\s*(#.*)?$")
 
@@ -849,9 +861,13 @@ def _read_block_scalar(
     return "\n".join(" ".join(p) for p in paragraphs if p), i
 
 
-def _find_closing_quote(text: str, quote: str) -> int:
-    """Index of the quote that closes a quoted string starting at text[0], or -1."""
-    i = 1
+def _find_closing_quote(text: str, quote: str, start: int = 1) -> int:
+    """Index of the quote that closes a quoted string, scanning from `start`, or -1.
+
+    `text[0]` is the opening quote when start is 1; a continuation line is scanned
+    from 0.
+    """
+    i = start
     while i < len(text):
         ch = text[i]
         if quote == '"' and ch == "\\":
@@ -876,10 +892,10 @@ def _read_quoted(lines: list[str], i: int, first: str) -> tuple[str, int]:
     quote = first[0]
     parts = [first]
     for j in range(i, len(lines)):
-        parts.append(lines[j].strip())
-        joined = " ".join(p for p in parts if p)
-        if _find_closing_quote(joined, quote) != -1:
-            return joined, j + 1
+        part = lines[j].strip()
+        parts.append(part)
+        if _find_closing_quote(part, quote, 0) != -1:
+            return " ".join(p for p in parts if p), j + 1
     return first, i
 
 
@@ -891,6 +907,22 @@ def unquote(value: str) -> str:
     return value
 
 
+def _frontmatter_lines(content: str) -> list[str] | None:
+    """The lines between the opening `---` line and the next line that starts with
+    `---`, found in one pass over at most FRONTMATTER_MAX_BYTES and
+    FRONTMATTER_MAX_LINES; None when there is no such block inside both limits."""
+    pieces = content[:FRONTMATTER_MAX_BYTES].split("\n", FRONTMATTER_MAX_LINES + 1)
+    if not pieces or pieces[0].rstrip() != "---":
+        return None
+    body: list[str] = []
+    for piece in pieces[1 : FRONTMATTER_MAX_LINES + 1]:
+        line = piece.rstrip("\r")
+        if line.startswith("---"):
+            return body
+        body.append(line)
+    return None
+
+
 def parse_frontmatter(content: str) -> dict[str, str]:
     """Read `key: value` lines of the leading frontmatter block (spec R33).
 
@@ -898,10 +930,9 @@ def parse_frontmatter(content: str) -> dict[str, str]:
     over several lines, is read as its full text. A one-line value is returned
     as written, quotes included.
     """
-    match = re.match(r"^---\s*\n(.*?)\n---", content, re.DOTALL)
-    if not match:
+    lines = _frontmatter_lines(content)
+    if lines is None:
         return {}
-    lines = match.group(1).splitlines()
     fm: dict[str, str] = {}
     i = 0
     while i < len(lines):
@@ -924,18 +955,84 @@ def parse_frontmatter(content: str) -> dict[str, str]:
     return fm
 
 
+_WINDOWS_RESERVED = re.compile(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$", re.I)
+
+
+def safe_folder_name(name: str) -> bool:
+    """One safe path component, for a skill name and for a folder name alike (F9).
+
+    Not empty, hidden, over 255 characters or ending in a dot or a space; no
+    separator, `..`, `:` (drive and stream syntax) or control character; and not
+    a Windows reserved device name such as `CON` or `com1.txt`.
+    """
+    return (
+        bool(name)
+        and len(name) <= 255
+        and not name.startswith(".")
+        and not name.endswith((".", " "))
+        and ".." not in name
+        and not re.search(r"[/\\:\x00-\x1f\x7f]", name)
+        and not _WINDOWS_RESERVED.match(name)
+    )
+
+
+def _read_skill_head(skill_file: Path) -> str | None:
+    """The first bytes of SKILL.md as text; None when it cannot be read (F10)."""
+    try:
+        with skill_file.open("rb") as handle:
+            head = handle.read(FRONTMATTER_MAX_BYTES)
+    except OSError:
+        return None
+    return head.decode("utf-8", errors="replace")
+
+
+def _in_library(path: Path) -> bool:
+    """True for the library folder and anything below it, by its own path or by where
+    it resolves to (a source link into the library counts)."""
+    library = get_paths().library
+    if Path(os.path.abspath(path)).is_relative_to(os.path.abspath(library)):
+        return True
+    return path.resolve().is_relative_to(library.resolve())
+
+
+def library_chain_problem() -> str | None:
+    """Why the skillm folder or the library is a link, or has one above it (F11)."""
+    paths = get_paths()
+    return link_free_problem(paths.skillm, paths.home) or link_free_problem(
+        paths.library, paths.home
+    )
+
+
+def managed_folder_problems() -> list[str]:
+    """Why a writing command must not touch the library: the skillm folder or the
+    library is a link or sits below one, or a clone root in it is a link (F11, F12)."""
+    chain = library_chain_problem()
+    if chain:
+        return [chain]
+    library = get_paths().library
+    if not library.is_dir():
+        return []
+    return [f"{e} is a link" for e in sorted(library.iterdir()) if e.is_symlink()]
+
+
 def find_skill(dir_path: Path) -> Skill | None:
     skill_file = dir_path / "SKILL.md"
+    in_library = _in_library(dir_path)
+    if in_library and (skill_file.is_symlink() or library_chain_problem()):
+        return None
     if not skill_file.is_file():
         return None
-    fm = parse_frontmatter(skill_file.read_text(encoding="utf-8"))
-    name = unquote(fm.get("name", "")) or dir_path.name
+    head = _read_skill_head(skill_file)
+    if head is None:
+        return None
+    fm = parse_frontmatter(head)
+    declared = unquote(fm.get("name", ""))
+    rejected = bool(declared) and not safe_folder_name(declared)
+    name = declared if declared and not rejected else dir_path.name
+    if not safe_folder_name(name):
+        return None  # neither the declared name nor the folder name can be an identity
     desc = unquote(fm["description"]) if fm.get("description") else None
-    try:
-        dir_path.resolve().relative_to(get_paths().library.resolve())
-        source = "library"
-    except ValueError:
-        source = "local"
+    source = "library" if in_library else "local"
     helpers = sorted(h for h in HELPER_DIRS if (dir_path / h).is_dir())
     return Skill(
         name=name,
@@ -944,15 +1041,24 @@ def find_skill(dir_path: Path) -> Skill | None:
         source=source,
         helpers=helpers,
         frontmatter=fm,
+        name_rejected=rejected,
     )
 
 
 def scan_tree(base: Path, depth: int = 0, max_depth: int = 3) -> list[Skill]:
+    """Find skills under `base`. Inside the library a folder link is not a skill and
+    is not descended into, so a clone cannot pass an outside folder off as one of
+    its skills (F11); elsewhere, links are followed."""
     if depth > max_depth or not base.is_dir():
+        return []
+    skip_links = _in_library(base)
+    if skip_links and library_chain_problem():
         return []
     skills: list[Skill] = []
     for item in sorted(base.iterdir()):
         if not item.is_dir() or item.name in IGNORED_DIRS or item.name.startswith("."):
+            continue
+        if skip_links and item.is_symlink():
             continue
         skill = find_skill(item)
         if skill:
@@ -1183,8 +1289,16 @@ def _link(p: Path) -> str:
     return f"\033]8;;file://{full}\033\\{display}\033]8;;\033\\"
 
 
+# `git@host:owner/repo.git`, the scp-like form of an ssh git URL.
+_SCP_LIKE = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.-]*:[^\s-][^\s]*$"
+)
+
+
 def classify_source(source: str) -> tuple[str, str]:
     """Classify add source as git URL, GitHub shorthand, local path, or raw URL."""
+    if _SCP_LIKE.match(source):
+        return "git", source
     if "://" in source:
         if source.endswith(".md"):
             return "url", source
@@ -1210,7 +1324,7 @@ def estimate_tokens(skill: Skill) -> tuple[int, int]:
     skill_file = skill.path / "SKILL.md"
     if not skill_file.is_file():
         return 0, 0
-    content = skill_file.read_text(encoding="utf-8")
+    content = skill_file.read_text(encoding="utf-8", errors="replace")
     active = len(content) // CHARS_PER_TOKEN
     # Idle cost: reconstruct what agents see on startup (name + description + triggers)
     idle_parts = [f"- {skill.name}"]
@@ -1641,11 +1755,6 @@ def cmd_add(args: argparse.Namespace) -> int:
 # --- Trash and folder names ---
 
 
-def safe_folder_name(name: str) -> bool:
-    """A name usable as one folder under a root: no separator, not hidden or empty."""
-    return bool(name) and not name.startswith(".") and not re.search(r"[/\\\x00]", name)
-
-
 def trash_available() -> bool:
     return shutil.which("trash-put") is not None
 
@@ -1670,46 +1779,210 @@ def trash_path(path: Path) -> bool:
     return True
 
 
-def make_writable(path: Path) -> None:
+def link_free_problem(path: Path, home: Path) -> str | None:
+    """Why `path` is not a real folder reached without a link, else None.
+
+    Every component from the home folder down to `path` is looked at with `lstat`;
+    a missing component ends the check with None, since nothing is there to follow.
+    A path outside the home folder (a `CLAUDE_CONFIG_DIR`, say) is judged by every
+    component from the filesystem root down.
+    """
+    try:
+        parts = path.relative_to(home).parts
+        chain = [home.joinpath(*parts[:i]) for i in range(1, len(parts) + 1)]
+    except ValueError:
+        chain = [p for p in reversed(path.parents) if p != Path(p.anchor)] + [path]
+    for part in chain:
+        try:
+            mode = os.lstat(part).st_mode
+        except FileNotFoundError:
+            return None
+        except OSError as err:
+            return f"{part}: {err.strerror or err}"
+        if stat.S_ISLNK(mode):
+            return f"{part} is a link"
+        if not stat.S_ISDIR(mode):
+            return f"{part} is not a folder"
+    return None
+
+
+def _add_owner_write(fd: int) -> None:
+    """Give an open directory or regular file the owner write bit; skip the rest."""
+    mode = os.fstat(fd).st_mode
+    if stat.S_ISDIR(mode) or stat.S_ISREG(mode):
+        os.fchmod(fd, mode | 0o200)
+
+
+def make_writable(path: Path) -> bool:
     """Give a read-only tree (a vetted copy) the owner write bit so it can be trashed.
 
-    Links are skipped, never followed.
+    Refuses (False, logged) when `path` or any folder above it below the home
+    folder is a link. Modes are changed through descriptors opened without
+    following links, so nothing outside the tree can be touched (F6).
     """
-    if path.is_symlink():
-        return
-    for dirpath, dirnames, filenames in os.walk(path):
-        for name in [".", *dirnames, *filenames]:
-            entry = os.path.join(dirpath, name)
-            if not os.path.islink(entry):
-                os.chmod(entry, os.stat(entry).st_mode | 0o200)
+    problem = link_free_problem(path, get_paths().home)
+    if problem:
+        log.error(f"Refusing to change the modes of {home_short(path)}: {problem}")
+        return False
+    if hasattr(os, "fwalk"):
+        _make_writable_fd(path)
+    else:
+        _make_writable_walk(path)
+    return True
+
+
+def _make_writable_fd(path: Path) -> None:
+    """POSIX: change modes through descriptors opened without following links."""
+    for _top, _dirs, files, dirfd in os.fwalk(path, follow_symlinks=False):
+        _add_owner_write(dirfd)
+        for name in files:
+            try:
+                fd = os.open(
+                    name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dirfd
+                )
+            except OSError:  # a link (ELOOP) or an unreadable file: leave it
+                continue
+            try:
+                _add_owner_write(fd)
+            finally:
+                os.close(fd)
+
+
+def _make_writable_walk(path: Path) -> None:
+    """Where `os.fwalk` is missing: walk without following links, `lstat` each entry
+    and change only real directories and regular files (R41, F13)."""
+    for top, dirs, files in os.walk(path, followlinks=False):
+        for name in [".", *dirs, *files]:
+            entry = os.path.join(top, name)
+            mode = os.lstat(entry).st_mode
+            if stat.S_ISDIR(mode) or stat.S_ISREG(mode):
+                os.chmod(entry, mode | 0o200)
 
 
 # --- Network (tests replace these two functions with local fixtures) ---
 
+_GIT_ENV = {
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_TERMINAL_PROMPT": "0",
+}
+# Git settings that can arrive through the environment and rewrite the clone's
+# transport rules or URLs (`url.*.insteadOf`).
+_GIT_CONFIG_ENV = re.compile(r"^GIT_CONFIG_(COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)$")
+
+
+def _git_clone_env() -> dict[str, str]:
+    """The environment for the clone: the caller's, minus every injected git setting."""
+    kept = {k: v for k, v in os.environ.items() if not _GIT_CONFIG_ENV.match(k)}
+    return {**kept, **_GIT_ENV}
+
 
 def fetch_git_clone(url: str, target: Path) -> tuple[bool, str]:
-    """Clone `url` with depth 1 into `target`. Returns (ok, error text)."""
+    """Clone `url` with depth 1 into `target`. Returns (ok, error text).
+
+    The clone never uses the local or file transport, never takes the caller's git
+    configuration, runs no hooks and fetches no submodules (F8).
+    """
     result = subprocess.run(
-        ["git", "-c", "protocol.ext.allow=never", "clone", "--depth", "1", "--"]
-        + [url, str(target)],
+        ["git", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always"]
+        + ["-c", "protocol.ssh.allow=always", "-c", "protocol.file.allow=never"]
+        + ["-c", "protocol.ext.allow=never", "-c", f"core.hooksPath={os.devnull}"]
+        + ["clone", "--depth", "1"]
+        + ["--no-local", "--no-recurse-submodules", "--", url, str(target)],
         capture_output=True,
         text=True,
-        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        env=_git_clone_env(),
         check=False,
     )
     return result.returncode == 0, result.stderr.strip()
 
 
+def check_download_host(url: str) -> tuple[list[str], str]:
+    """Resolve the URL's host; (addresses, "") when all are public, else ([], why).
+
+    Every `getaddrinfo` result must be a global unicast address: loopback,
+    link-local, private, shared, unspecified and multicast ones are refused (F7).
+    """
+    parsed = urlparse(url)
+    try:
+        host, port = (
+            parsed.hostname,
+            parsed.port or (443 if parsed.scheme == "https" else 80),
+        )
+    except ValueError:
+        return [], "the URL has an invalid port"
+    if not host:
+        return [], "the URL has no host"
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as err:
+        return [], f"cannot resolve {host}: {err}"
+    addresses: list[str] = []
+    for info in infos:
+        raw = str(info[4][0]).split("%")[0]
+        ip = ipaddress.ip_address(raw)
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        if not ip.is_global or ip.is_multicast:
+            return [], f"{host} resolves to {raw}, which is not a public address"
+        if raw not in addresses:
+            addresses.append(raw)
+    return addresses, ""
+
+
+_STATUS_MARK = "SKILLM-STATUS"
+
+
+def _curl_resolve_arg(url: str, addresses: list[str]) -> str:
+    """`--resolve` value that pins curl to the addresses that passed the check."""
+    parsed = urlparse(url)
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    listed = ",".join(f"[{a}]" if ":" in a else a for a in addresses)
+    return f"{parsed.hostname}:{port}:{listed}"
+
+
+def _proxy_variables() -> list[str]:
+    """Names of the proxy environment variables that are set (not their values)."""
+    names = ("https_proxy", "http_proxy", "all_proxy")
+    return [n for n in names if os.environ.get(n) or os.environ.get(n.upper())]
+
+
 def fetch_url_text(url: str) -> tuple[str | None, str]:
-    """Download a small text file over http or https. Returns (text, error text)."""
+    """Download a small text file over http or https. Returns (text, error text).
+
+    A redirect is not followed: it fails and names where it led, so the owner can
+    add that URL directly. The host must resolve to public addresses only, and
+    curl is pinned to those (F7).
+    """
+    addresses, problem = check_download_host(url)
+    if problem:
+        return None, problem
+    proxies = _proxy_variables()
+    if proxies:
+        log.debug(
+            f"A proxy is set ({', '.join(proxies)}): the proxy resolves the host, "
+            "so the address check and pinning do not apply to this download"
+        )
     result = subprocess.run(
-        ["curl", "-fsSL", "--proto", "=http,https", "--proto-redir", "=http,https"]
-        + ["--max-time", "60", "--max-filesize", "1048576", "--url", url],
+        ["curl", "-q", "--globoff", "-sS", "--proto", "=http,https"]
+        + ["--max-redirs", "0"]
+        + ["--max-time", "60", "--max-filesize", "1048576"]
+        + (["--resolve", _curl_resolve_arg(url, addresses)] if addresses else [])
+        + ["-w", f"%{{stderr}}\n{_STATUS_MARK} %{{http_code}} %{{redirect_url}}\n"]
+        + ["--url", url],
         capture_output=True,
         check=False,
     )
-    if result.returncode != 0:
-        return None, result.stderr.decode("utf-8", errors="replace").strip()
+    err_lines = result.stderr.decode("utf-8", errors="replace").splitlines()
+    status = [ln for ln in err_lines if ln.startswith(_STATUS_MARK)]
+    if result.returncode != 0 or not status:
+        text = " ".join(ln for ln in err_lines if ln and ln not in status)
+        return None, escape_controls(text.strip() or "curl failed")
+    _, code, location = (status[-1].split(" ", 2) + [""])[:3]
+    if code.startswith("3"):
+        where = escape_controls(location.strip()) or "another address"
+        return None, f"redirected (HTTP {code}) to {where}; add that URL directly"
+    if not code.startswith("2"):
+        return None, f"HTTP {code}"
     try:
         return result.stdout.decode("utf-8"), ""
     except UnicodeDecodeError:
@@ -1747,7 +2020,28 @@ def _replace_existing(target: Path, name: str, force: bool, where: str) -> bool:
     return trash_path(target)
 
 
+def allowed_git_url(url: str) -> bool:
+    """Only https and ssh remotes: `https://`, `ssh://` and `git@host:path` (F8)."""
+    if re.search(r"[\x00-\x20\x7f]", url):
+        return False
+    if url.startswith(("https://", "ssh://")):
+        try:
+            host = urlparse(url).hostname
+        except ValueError:
+            return False
+        return bool(host) and not host.startswith("-")
+    return bool(_SCP_LIKE.match(url))
+
+
 def _add_git(url: str, force: bool = False) -> int:
+    if not allowed_git_url(url):
+        return fail(
+            CliError(
+                KIND_INVALID_INPUT,
+                f"git URL not allowed: {url}",
+                hint="Use https://..., ssh://..., git@host:path or owner/repo.",
+            )
+        )
     name = repo_name_from_url(url)
     if not safe_folder_name(name):
         log.error(f"Cannot make a library folder name from '{url}'")
@@ -1794,15 +2088,17 @@ def _add_local(path_str: str, force: bool = False) -> int:
 
 
 def _skill_folder_name(url: str, content: str) -> str:
-    """Folder for the downloaded SKILL.md: the frontmatter name, else the URL's file."""
-    name = parse_frontmatter(content).get("name")
-    if name:
-        name = unquote(name)
-    else:
-        name = url.rstrip("/").rsplit("/", 1)[-1].removesuffix(".md")
-        log.warning(f"No 'name' in frontmatter, using '{name}' from URL")
-    # Keep the name from reaching outside the download's folder.
-    return re.sub(r"[/\\]", "-", name).strip(".-")
+    """Folder for the downloaded SKILL.md: the frontmatter name when it is one safe
+    component, else the URL's file name (F9)."""
+    declared = unquote(parse_frontmatter(content).get("name", ""))
+    # Slashes are flattened first, so a path-like name still gives one component.
+    flattened = re.sub(r"[/\\]", "-", declared).strip(".-")
+    if safe_folder_name(flattened):
+        return flattened
+    stem = urlparse(url).path.rstrip("/").rsplit("/", 1)[-1].removesuffix(".md")
+    reason = "unsafe" if declared else "missing"
+    log.warning(f"The frontmatter name is {reason}, using '{stem}' from the URL")
+    return stem
 
 
 def _add_url(url: str, force: bool = False) -> int:
@@ -1845,24 +2141,79 @@ def _add_url(url: str, force: bool = False) -> int:
 # --- Commands: remove ---
 
 
-def _install_folders_to_check() -> list[Path]:
-    """The install folders of both scopes (Terms), for the in-use check."""
+def _logged_install_folders() -> tuple[list[Path], list[str]]:
+    """Install folders the action log recorded (R26a), project ones included (F4).
+
+    A missing log is fine; one that exists but cannot be read is reported, since
+    the check would otherwise miss the projects it names.
+    """
+    log_file = get_paths().action_log
+    try:
+        text = log_file.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return [], []
+    except OSError as err:
+        return [], [
+            f"  cannot read the action log {home_short(log_file)}: {err.strerror}"
+        ]
+    folders: list[Path] = []
+    for line in text.splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or record.get("action") != "install":
+            continue
+        folder = record.get("folder")
+        if isinstance(folder, str) and os.path.isabs(folder):
+            folders.append(Path(os.path.normpath(folder)))
+    return folders, []
+
+
+def _install_folders_to_check() -> tuple[list[Path], list[str]]:
+    """Every folder whose links can reach a skill, and the problems met finding them:
+    the global install folders, the shelf link folder, the current project's install
+    folders and every project install folder in the action log (F3, F4). A folder
+    that does not exist is still returned; reading it decides."""
     paths = get_paths()
-    folders = [paths.claude_skills, paths.shared_skills]
+    found = [paths.claude_skills, paths.shared_skills, paths.shelf_links]
     root = find_project_root()
     if root:
-        folders += [root / ".claude" / "skills", root / ".agents" / "skills"]
-    return folders
+        found += [root / ".claude" / "skills", root / ".agents" / "skills"]
+    logged, problems = _logged_install_folders()
+    unique = dict.fromkeys(Path(os.path.normpath(f)) for f in found + logged)
+    return list(unique), problems
 
 
-def _link_points_to(entry: Path, skill: Skill, vetted_clone: Path | None) -> bool:
-    """True when `entry` is a link to the skill's folder or into its clone's vetted copies."""
-    if not _is_link(entry):
-        return False
-    resolved = entry.resolve()
-    if resolved == skill.path.resolve():
-        return True
-    return vetted_clone is not None and resolved.is_relative_to(vetted_clone.resolve())
+def _is_link_entry(entry: Path) -> bool:
+    """A symlink, or on Windows a junction."""
+    return entry.is_symlink() or os.path.isjunction(entry)
+
+
+def _link_target(entry: Path) -> Path:
+    """Where a link points by its own text, from its folder; nothing is followed."""
+    text = os.readlink(entry)
+    base = os.path.realpath(entry.parent)
+    return Path(os.path.normpath(os.path.join(base, text)))
+
+
+def _normalized_roots(roots: Iterable[Path]) -> list[Path]:
+    seen: dict[Path, None] = {}
+    for root in roots:
+        seen[Path(os.path.normpath(root))] = None
+        seen[Path(os.path.realpath(root))] = None
+    return list(seen)
+
+
+def _removal_roots(entry: Path, vetted: Path | None) -> list[Path]:
+    """The places a link must not point into when `entry` is removed: the clone or
+    source, where a source link leads, and the clone's vetted copies."""
+    roots = [entry]
+    if entry.is_symlink():
+        roots.append(_link_target(entry))
+    if vetted is not None:
+        roots.append(vetted)
+    return _normalized_roots(roots)
 
 
 def _state_strings(value: object) -> set[str]:
@@ -1890,25 +2241,56 @@ def _shelf_state_strings() -> set[str] | None:
         return None
 
 
-def _remove_blockers(
-    skills: list[Skill], vetted_clone: Path | None, shelf_strings: set[str]
-) -> list[str]:
-    """One line per skill of the source that is installed or shelved."""
-    shelf_links = get_paths().shelf_links
+def _is_inside(target: Path, roots: list[Path]) -> bool:
+    return any(target.is_relative_to(root) for root in roots)
+
+
+def _entry_leads_into(entry: Path, roots: list[Path]) -> bool:
+    """True when the link `entry` leads into `roots`: by its own target text (also
+    when it dangles), or, when it resolves, by its real path (F14)."""
+    if _is_inside(_link_target(entry), roots):
+        return True
+    return os.path.exists(entry) and _is_inside(Path(os.path.realpath(entry)), roots)
+
+
+def _folder_blockers(folder: Path, roots: list[Path], kind: str) -> list[str]:
+    """Links in `folder` that lead into `roots`; a folder that cannot be read blocks."""
+    try:
+        entries = sorted(folder.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError as err:
+        return [f"  cannot read {home_short(folder)}: {err.strerror}"]
     blockers: list[str] = []
-    for skill in skills:
-        places = [
-            f"installed in {home_short(folder)}"
-            for folder in _install_folders_to_check()
-            if _link_points_to(folder / skill.name, skill, vetted_clone)
-        ]
-        in_state = str(skill.path) in shelf_strings or str(skill.path.resolve()) in (
-            shelf_strings
-        )
-        if in_state or _link_points_to(shelf_links / skill.name, skill, vetted_clone):
-            places.append("shelved")
-        if places:
-            blockers.append(f"  '{skill.name}' is {' and '.join(places)}")
+    for entry in entries:
+        try:
+            leads_in = _is_link_entry(entry) and _entry_leads_into(entry, roots)
+        except OSError as err:
+            blockers.append(
+                f"  cannot read the link {home_short(entry)}: {err.strerror}"
+            )
+            continue
+        if leads_in:
+            name = escape_controls(entry.name)
+            blockers.append(f"  '{name}' is {kind} ({home_short(folder)})")
+    return blockers
+
+
+def _remove_blockers(roots: list[Path], shelf_strings: set[str]) -> list[str]:
+    """One line per link, or shelf state entry, that leads into `roots`, and per
+    folder that could not be checked.
+
+    Links are judged by where they lead, never by a skill's frontmatter name (F3):
+    every link directly inside the folders of `_install_folders_to_check`.
+    """
+    shelf_links = get_paths().shelf_links
+    folders, blockers = _install_folders_to_check()
+    for folder in folders:
+        kind = "shelved" if folder == shelf_links else "installed"
+        blockers += _folder_blockers(folder, roots, kind)
+    for text in sorted(shelf_strings):
+        if os.path.isabs(text) and _is_inside(Path(os.path.normpath(text)), roots):
+            blockers.append(f"  {escape_controls(text)} is on a shelf (shelf state)")
     return blockers
 
 
@@ -1924,38 +2306,35 @@ def _load_lock() -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def _drop_lock_entries(lock: dict, clone: str, names: list[str]) -> bool:
-    """Delete the clone's skills from the lock dict; True when anything went.
+def _drop_lock_entries(lock: dict, clone: str) -> bool:
+    """Delete the clone's keys, `<clone>/<skill>`, from `lock["skills"]` (R32, F5).
 
-    Entries sit in the top-level object or under its `skills` member, keyed by
-    skill name or `<clone>/<skill>` (the shape slice 5 writes; see report).
+    `clone` is one validated folder name; the match is its exact prefix, never a
+    name read from a frontmatter. True when anything went.
     """
-    wanted = {*names, *(f"{clone}/{n}" for n in names)}
-    changed = False
-    for container in (lock, lock.get("skills")):
-        if not isinstance(container, dict):
-            continue
-        for key in [
-            k
-            for k, v in container.items()
-            if k in wanted or (isinstance(v, dict) and v.get("clone") == clone)
-        ]:
-            del container[key]
-            changed = True
-    return changed
+    skills = lock.get("skills")
+    if not isinstance(skills, dict):
+        return False
+    doomed = [k for k in skills if isinstance(k, str) and k.startswith(f"{clone}/")]
+    for key in doomed:
+        del skills[key]
+    return bool(doomed)
 
 
 def _write_lock(lock: dict) -> None:
+    """Write the lock file atomically with mode 0600 (temp file, then replace)."""
     lock_file = get_paths().lock_file
     tmp = lock_file.with_name(lock_file.name + ".tmp")
-    tmp.write_text(
-        json.dumps(lock, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
-    tmp.replace(lock_file)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(tmp, flags, 0o600), "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(lock, indent=2, ensure_ascii=False) + "\n")
+    os.replace(tmp, lock_file)
 
 
 def skills_in_folder(folder: Path) -> list[Skill]:
     """The skills inside one top-level entry of a root: itself, or those below it (R1)."""
+    if folder.is_symlink() and _in_library(folder):
+        return []
     own = find_skill(folder)
     return [own] if own else scan_tree(folder, max_depth=2)
 
@@ -1970,14 +2349,14 @@ def _find_removable(name: str) -> tuple[Path, Path, bool] | None:
     return None
 
 
-def _in_use(name: str, skills: list[Skill], vetted: Path | None) -> bool | None:
-    """True, after logging why, when a skill is installed or shelved; None when the
-    shelf state cannot be read (also logged)."""
+def _in_use(name: str, roots: list[Path]) -> bool | None:
+    """True, after logging why, when a link or shelf entry leads into `roots`; None
+    when the shelf state cannot be read (also logged)."""
     shelf_strings = _shelf_state_strings()
     if shelf_strings is None:
         log.error("remove: the shelf state cannot be read; nothing changed")
         return None
-    blockers = _remove_blockers(skills, vetted, shelf_strings)
+    blockers = _remove_blockers(roots, shelf_strings)
     if blockers:
         log.error(f"Refusing to remove '{name}' while its skills are in use:")
         for line in blockers:
@@ -1985,13 +2364,12 @@ def _in_use(name: str, skills: list[Skill], vetted: Path | None) -> bool | None:
     return bool(blockers)
 
 
-def _drop_clone_extras(name: str, names: list[str], vetted: Path, lock: dict) -> bool:
+def _drop_clone_extras(name: str, vetted: Path, lock: dict) -> bool:
     """Trash the clone's vetted copies and drop its lock entries (R50)."""
     if vetted.exists() or vetted.is_symlink():
-        make_writable(vetted)
-        if not trash_path(vetted):
+        if not make_writable(vetted) or not trash_path(vetted):
             return False
-    if _drop_lock_entries(lock, name, names):
+    if _drop_lock_entries(lock, name):
         _write_lock(lock)
     return True
 
@@ -2013,11 +2391,11 @@ def cmd_remove(args: argparse.Namespace) -> int:
         log.error("remove: the lock file cannot be read; nothing changed")
         return 1
     skills = skills_in_folder(entry)
-    if _in_use(name, skills, vetted) is not False:
+    if _in_use(name, _removal_roots(entry, vetted)) is not False:
         return 1
     names = [s.name for s in skills] or [name]
     # Extras first: a failure then leaves the clone in place, so a rerun finds it.
-    if vetted is not None and not _drop_clone_extras(name, names, vetted, lock):
+    if vetted is not None and not _drop_clone_extras(name, vetted, lock):
         return 1
     if not trash_path(entry):
         return 1
@@ -2580,9 +2958,11 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
                         f"  fix: skillm uninstall{flag} {link.name}"
                     )
 
-    # 4. Library dirs with no skills
+    # 4. Library dirs with no skills (not read when a managed folder is a link)
     library = get_paths().library
-    if library.is_dir():
+    unsafe = managed_folder_problems()
+    issues += [f"unsafe library: {problem}" for problem in unsafe]
+    if library.is_dir() and not unsafe:
         for d in sorted(library.iterdir()):
             if not d.is_dir():
                 continue
@@ -2656,73 +3036,149 @@ def _swap_link(entry: Path, new_target: Path) -> None:
     os.replace(tmp, entry)
 
 
-def _repoint_links(folder: Path, base: Path, moves: list[tuple[Path, Path]]) -> int:
-    """Repoint the links directly in `folder` whose target lies in a moved old folder.
+def _link_folders(paths: Paths) -> tuple[tuple[Path, Path], ...]:
+    """(folder, base) pairs whose links may point into an old folder; `base` is
+    where a relative link in `folder` was written from."""
+    return (
+        (paths.claude_skills, paths.claude_skills),
+        (paths.shared_skills, paths.shared_skills),
+        (paths.shelf_links, paths.old_shelf),  # its relative links were written there
+    )
 
-    A link is judged by its own target text, a relative one from `base`, the
-    folder it was written in; no link is followed, so nothing outside is touched.
+
+def _split_link_folders(
+    paths: Paths,
+) -> tuple[list[tuple[Path, Path]], list[str]]:
+    """Split the link folders into those safe to list and the reasons for the rest.
+
+    Every component of a folder's path is looked at with `lstat` before the folder
+    is read, a `CLAUDE_CONFIG_DIR` outside home included (F1).
     """
-    if not folder.is_dir():
-        return 0
-    count = 0
-    for entry in sorted(folder.iterdir()):
-        if not entry.is_symlink():
+    safe: list[tuple[Path, Path]] = []
+    problems: list[str] = []
+    for folder, base in _link_folders(paths):
+        problem = link_free_problem(folder, paths.home)
+        if problem:
+            problems.append(problem)
+        else:
+            safe.append((folder, base))
+    return safe, problems
+
+
+def _repoint_plan(
+    moves: list[tuple[Path, Path]], folders: list[tuple[Path, Path]]
+) -> list[tuple[Path, Path]]:
+    """(link, new target) for the links directly in `folders` whose target lies in a
+    moved old folder and whose new target exists, a link counting as existing (F2). Read-only: a link is judged
+    by its own target text and nothing is followed."""
+    plan: list[tuple[Path, Path]] = []
+    for folder, base in folders:
+        if not folder.is_dir():
             continue
-        text = os.readlink(entry)
-        target = Path(os.path.normpath(os.path.join(os.path.realpath(base), text)))
-        for old, new in moves:
-            rest = _below(target, old)
-            if rest is not None:
-                _swap_link(entry, new / rest)
-                count += 1
-                break
-    return count
+        for entry in sorted(folder.iterdir()):
+            if not entry.is_symlink():
+                continue
+            text = os.readlink(entry)
+            target = Path(os.path.normpath(os.path.join(os.path.realpath(base), text)))
+            for old, new in moves:
+                rest = _below(target, old)
+                if rest is not None:
+                    if os.path.lexists(new / rest):
+                        plan.append((entry, new / rest))
+                    break
+    return plan
+
+
+def _apply_repoints(plan: list[tuple[Path, Path]]) -> None:
+    for entry, new_target in plan:
+        _swap_link(entry, new_target)
+
+
+def _unsafe_migration_paths(
+    paths: Paths, renames: list[tuple[Path, Path]], link_problems: list[str]
+) -> list[str]:
+    """Why a path the migration would write through is not a real folder (F1).
+
+    Looked at with `lstat`: each old folder to move and the skillm folder, plus,
+    when folders are about to be renamed, the install and shelf link folders.
+    """
+    problems = [link_free_problem(old, paths.home) for old, _ in renames]
+    problems.append(link_free_problem(paths.skillm, paths.home))
+    found = [p for p in problems if p] + (link_problems if renames else [])
+    return list(dict.fromkeys(found))
 
 
 def migrate_old_layout() -> int:
     """Move `~/.agents/_library` and `~/.agents/shelf` into the skillm folder (R48).
 
     Runs before every command that writes. When an old folder and its new place
-    both exist, it changes nothing, names both and returns 1. Moves are plain
-    renames inside `~/.agents`, so a move happens whole or not at all. Then the
-    links in the global install folders and the shelf link folder that point into
-    an old folder are repointed; this also runs when nothing moved, so an
-    interrupted run is finished by the next one. The shelves themselves are
-    regenerated by the shelf code (TODO(s7)).
+    both exist it changes nothing at all, names both and returns 1. Nothing is
+    renamed or repointed unless the folders it would write through are real
+    folders with no link in any component of their path, and a folder that is a
+    link is not even listed; otherwise it names the path and returns 1 (F1). After
+    the renames, links in the global install folders and the shelf link folder that
+    point into a moved old folder are repointed, only where the new target exists;
+    this also runs when nothing moved, so an interrupted run is finished by the
+    next one (F2). Moves are plain renames inside `~/.agents`. The shelves
+    themselves are regenerated by the shelf code (TODO(s7)).
     """
     paths = get_paths()
     moves = [(paths.old_library, paths.library), (paths.old_shelf, paths.shelf_links)]
-    pairs = [(old, new) for old, new in moves if _is_present(old)]
-    problems = [
+    pending = [m for m in moves if _is_present(m[0])]
+    conflicts = [
         f"{home_short(old)} and {home_short(new)} both exist"
+        for old, new in pending
         if _is_present(new)
-        else f"{home_short(old)} is not a folder"
-        for old, new in pairs
-        if _is_present(new) or not old.is_dir()
     ]
-    if problems:
-        for problem in problems:
-            log.error(
-                f"Layout migration refused, nothing moved: {problem}. Resolve by hand."
-            )
+    for problem in conflicts:
+        log.error(
+            f"Layout migration refused, nothing changed: {problem}. Resolve by hand."
+        )
+    if conflicts:
         return 1
-    link_folders = (
-        (paths.claude_skills, paths.claude_skills),
-        (paths.shared_skills, paths.shared_skills),
-        (paths.shelf_links, paths.old_shelf),  # its relative links were written there
-    )
+    finished = [m for m in moves if m not in pending]
+    folders, link_problems = _split_link_folders(paths)
+    plan = _repoint_plan(finished, folders)
+    unsafe = _unsafe_migration_paths(paths, pending, link_problems)
+    if (pending or plan) and unsafe:
+        for problem in unsafe:
+            log.error(f"Layout migration refused, nothing changed: {problem}.")
+        return 1
+    if not _rename_old_folders(paths, pending):
+        done = [m for m in moves if not _is_present(m[0])]
+        return _finish_repoints(done, folders, 1)
+    return _finish_repoints(moves, folders, 0)
+
+
+def _rename_old_folders(paths: Paths, renames: list[tuple[Path, Path]]) -> bool:
+    """Rename each old folder to its new place; False (logged) at the first failure."""
     try:
-        for old, new in pairs:
+        if renames:
             paths.skillm.mkdir(parents=True, exist_ok=True)
+        for old, new in renames:
             old.rename(new)
             log.info(f"Moved {home_short(old)} -> {home_short(new)}")
-        count = sum(_repoint_links(f, base, moves) for f, base in link_folders)
     except OSError as err:
         log.error(f"Layout migration stopped: {err}. Run the command again to finish.")
+        return False
+    return True
+
+
+def _finish_repoints(
+    moves: list[tuple[Path, Path]], folders: list[tuple[Path, Path]], code: int
+) -> int:
+    """Repoint the links of the moves that are done; `code` is the exit code to keep."""
+    try:
+        plan = _repoint_plan(moves, folders)
+        _apply_repoints(plan)
+    except OSError as err:
+        log.error(f"Layout migration could not repoint a link: {err}. Run it again.")
         return 1
-    if count:
-        log.info(f"Repointed {count} link(s) from the old folders into the new ones")
-    return 0
+    if plan:
+        log.info(
+            f"Repointed {len(plan)} link(s) from the old folders into the new ones"
+        )
+    return code
 
 
 # --- Main ---
@@ -2910,6 +3366,14 @@ def _json_requested(argv: Sequence[str]) -> bool:
     return "--json" in before
 
 
+def _refuse_unsafe_managed_folders() -> bool:
+    """Log and return True when the skillm folder, the library or a clone is a link."""
+    problems = managed_folder_problems()
+    for problem in problems:
+        log.error(f"Refusing to write: {problem}. Resolve it by hand.")
+    return bool(problems)
+
+
 def _run(argv: Sequence[str]) -> int:
     parser = build_parser()
     if argcomplete:
@@ -2938,8 +3402,13 @@ def _run(argv: Sequence[str]) -> int:
         format="%(levelname)s: %(message)s",
     )
 
+    writes = getattr(args, "writes", False)
+    if writes and _refuse_unsafe_managed_folders():
+        return 1
+    if args.command == "remove" and not require_trash("remove"):
+        return 1  # R27b: before the migration moves anything
     # R48: only a command that writes (set_defaults(writes=True)) moves old folders.
-    if getattr(args, "writes", False) and migrate_old_layout():
+    if writes and migrate_old_layout():
         return 1
     return args.func(args)
 

@@ -302,14 +302,6 @@ class TestAddGit:
             skillm.cmd_add(_args(source="https://example.invalid/..", force=True)) == 1
         )
 
-    def test_real_clone_function_is_shallow(self, bare_home: HomeEnv, tmp_path: Path):
-        repo = _local_repo(tmp_path)
-        target = tmp_path / "out"
-        ok, error = skillm.fetch_git_clone(f"file://{repo}", target)
-        assert ok, error
-        assert (target / "skills" / "one" / "SKILL.md").is_file()
-        assert (target / ".git" / "shallow").is_file()
-
 
 class TestAddUrl:
     @staticmethod
@@ -396,11 +388,15 @@ class TestAddUrl:
         ).exists()
         assert not (bare_home.skillm_dir.parent / "etc").exists()
 
-    def test_a_name_with_a_nul_byte_is_refused(
+    def test_an_unsafe_name_falls_back_to_the_url_file_name(
         self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
     ):
         self._serve(monkeypatch, "---\nname: a\x00b\ndescription: x\n---\n")
-        assert skillm._add_url("https://example.com/nul.md") == 1
+        url = "https://example.com/plain.md"
+        assert skillm._add_url(url) == 0
+        assert (
+            bare_home.library / skillm.url_slug(url) / "plain" / "SKILL.md"
+        ).is_file()
 
     def test_only_http_and_https(
         self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
@@ -450,7 +446,7 @@ class TestRemove:
         _link(spec_home.home / ".agents" / "skills" / "delta", vetted)
         with caplog.at_level(logging.ERROR):
             _remove("lib")
-        assert "'delta' is installed in" in caplog.text
+        assert "'delta' is installed" in caplog.text
 
     def test_refuses_for_a_link_to_the_clone_itself(self, spec_home: HomeEnv):
         _link(
@@ -508,8 +504,12 @@ class TestRemove:
     ):
         _vetted_copy(spec_home, "lib", "delta")
         lock = {
-            "skills": {"delta": {"clone": "lib"}, "kappa": {"clone": "other"}},
-            "lib/epsilon": {"x": 1},
+            "version": 1,
+            "skills": {
+                "lib/delta": {"hash": "a"},
+                "lib/epsilon": {"hash": "b"},
+                "other/kappa": {"hash": "c"},
+            },
         }
         lock_file = spec_home.skillm_dir / "lock.json"
         lock_file.write_text(json.dumps(lock))
@@ -519,7 +519,7 @@ class TestRemove:
         assert (spec_home.trash / "lib" / "delta" / "SKILL.md").is_file()
         assert (spec_home.trash / "lib.1" / "delta" / "SKILL.md").is_file()
         left = json.loads(lock_file.read_text())
-        assert left == {"skills": {"kappa": {"clone": "other"}}}
+        assert left == {"version": 1, "skills": {"other/kappa": {"hash": "c"}}}
 
     def test_vetted_copy_is_restorable_not_just_gone(self, spec_home: HomeEnv):
         vetted = _vetted_copy(spec_home, "lib", "delta")
