@@ -135,11 +135,11 @@ class TestRunner:
 
 class TestParserRegistry:
     EXPECTED = {
-        "list", "ls", "info", "install", "i", "uninstall", "un", "status", "st",
-        "add", "remove", "rm", "update", "scan", "doctor",
+        "list", "info", "install", "uninstall", "add", "remove", "update",
+        "doctor",
     }  # fmt: skip
 
-    def test_every_command_and_alias_is_registered(self):
+    def test_every_command_is_registered(self):
         parser = skillm.build_parser()
         sub = next(
             a
@@ -151,7 +151,7 @@ class TestParserRegistry:
     def test_one_builder_per_command(self):
         names = [fn.__name__ for fn in skillm._PARSER_BUILDERS]  # noqa: SLF001
         assert all(n.startswith("_add_") and n.endswith("_parser") for n in names)
-        assert len(names) == len(set(names)) == 10
+        assert len(names) == len(set(names)) == 8
 
     def test_each_command_has_a_handler(self):
         parser = skillm.build_parser()
@@ -177,3 +177,13 @@ class TestRouterRemoved:
     def test_main_takes_an_argv_in_process(self, spec_home, capsys):
         assert skillm.main(["list", "gamma"]) == 0
         assert "gamma" in capsys.readouterr().out
+
+
+class TestDroppedCommands:
+    """R51: `status`, `scan` and the aliases are gone and give a usage error."""
+
+    @pytest.mark.parametrize("name", ["status", "st", "scan", "ls", "i", "un", "rm"])
+    def test_dropped_name_is_a_usage_error(self, spec_home, name):
+        result = spec_home.run(name)
+        assert result.returncode == 2
+        assert "invalid choice" in result.stderr

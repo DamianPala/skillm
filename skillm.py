@@ -4,9 +4,8 @@
 Manages per-project and global skill installation and the skill library.
 
 Discovery:    list, info
-Install:      install [-g], uninstall [-g], status
+Install:      install [-g], uninstall [-g]
 Library:      add, remove, update
-Security:     scan
 Infra:        doctor
 """
 # PYTHON_ARGCOMPLETE_OK
@@ -877,10 +876,7 @@ def cmd_install(args: argparse.Namespace) -> int:
                 log.warning(f"  {name}: security scan found issues (MEDIUM+):")
                 for line in output.splitlines():
                     log.warning(f"    {line}")
-                log.warning(
-                    f"  Skipping '{name}'. Use --force to install anyway, "
-                    f"or 'skillm scan {name}' for full report."
-                )
+                log.warning(f"  Skipping '{name}'. Use --force to install anyway.")
                 errors += 1
                 continue
             log.info(f"  {name}: security scan passed")
@@ -929,11 +925,6 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
     else:
         log.warning("Nothing to uninstall")
     return 0
-
-
-def cmd_status(_args: argparse.Namespace) -> int:
-    """Alias for 'list --installed'."""
-    return _list_installed()
 
 
 # --- Commands: Library ---
@@ -1634,47 +1625,6 @@ SCANNER_PKG = "cisco-ai-skill-scanner"
 SCANNER_BIN = "skill-scanner"
 
 
-def cmd_scan(args: argparse.Namespace) -> int:
-    if not shutil.which("uvx"):
-        log.error("uvx not found. Install uv: https://docs.astral.sh/uv/")
-        return 1
-
-    if not args.all and not args.skill:
-        log.error("Provide a skill name or use --all")
-        return 1
-
-    if args.all:
-        cmd = [
-            "uvx",
-            "--from",
-            SCANNER_PKG,
-            SCANNER_BIN,
-            "scan-all",
-            str(get_paths().sources),
-            "--recursive",
-        ]
-    else:
-        skill_map = {s.name: s for s in scan_all()}
-        if args.skill not in skill_map:
-            log.error(f"'{args.skill}' not found. Run 'skillm list' to see available.")
-            return 1
-        cmd = [
-            "uvx",
-            "--from",
-            SCANNER_PKG,
-            SCANNER_BIN,
-            "scan",
-            str(skill_map[args.skill].path),
-        ]
-
-    fmt = args.format or "markdown"
-    cmd.extend(["--format", fmt])
-    if args.verbose:
-        cmd.append("--verbose")
-
-    return subprocess.run(cmd, check=False).returncode
-
-
 # --- Commands: Infra ---
 
 
@@ -1766,7 +1716,7 @@ def _parser_builder(
 
 @_parser_builder
 def _add_list_parser(sub: _SubParsers) -> None:
-    p = sub.add_parser("list", aliases=["ls"], help="list available skills")
+    p = sub.add_parser("list", help="list available skills")
     p.add_argument("query", nargs="?", help="filter by name or description")
     p.add_argument(
         "--installed", action="store_true", help="show only installed skills"
@@ -1786,7 +1736,7 @@ def _add_info_parser(sub: _SubParsers) -> None:
 
 @_parser_builder
 def _add_install_parser(sub: _SubParsers) -> None:
-    p = sub.add_parser("install", aliases=["i"], help="install skills")
+    p = sub.add_parser("install", help="install skills")
     p.add_argument(
         "-g",
         "--global",
@@ -1806,7 +1756,7 @@ def _add_install_parser(sub: _SubParsers) -> None:
 
 @_parser_builder
 def _add_uninstall_parser(sub: _SubParsers) -> None:
-    p = sub.add_parser("uninstall", aliases=["un"], help="uninstall skills")
+    p = sub.add_parser("uninstall", help="uninstall skills")
     p.add_argument(
         "-g",
         "--global",
@@ -1816,12 +1766,6 @@ def _add_uninstall_parser(sub: _SubParsers) -> None:
     )
     p.add_argument("skills", nargs="+", help="skill name(s)")
     p.set_defaults(func=cmd_uninstall)
-
-
-@_parser_builder
-def _add_status_parser(sub: _SubParsers) -> None:
-    p = sub.add_parser("status", aliases=["st"], help="alias for 'list --installed'")
-    p.set_defaults(func=cmd_status)
 
 
 @_parser_builder
@@ -1838,7 +1782,7 @@ def _add_add_parser(sub: _SubParsers) -> None:
 
 @_parser_builder
 def _add_remove_parser(sub: _SubParsers) -> None:
-    p = sub.add_parser("remove", aliases=["rm"], help="remove from library")
+    p = sub.add_parser("remove", help="remove from library")
     p.add_argument("name", help="repo/folder name in library/")
     p.set_defaults(func=cmd_remove)
 
@@ -1848,17 +1792,6 @@ def _add_update_parser(sub: _SubParsers) -> None:
     p = sub.add_parser("update", help="update library repos")
     p.add_argument("name", nargs="?", help="specific repo (default: all)")
     p.set_defaults(func=cmd_update)
-
-
-@_parser_builder
-def _add_scan_parser(sub: _SubParsers) -> None:
-    p = sub.add_parser("scan", help="scan skill for security issues")
-    p.add_argument("skill", nargs="?", help="skill name")
-    p.add_argument("--all", action="store_true", help="scan all skills")
-    p.add_argument(
-        "--format", choices=["markdown", "json", "sarif"], default="markdown"
-    )
-    p.set_defaults(func=cmd_scan)
 
 
 @_parser_builder
@@ -1882,10 +1815,6 @@ Library:
   add SOURCE [--npx]        Add skill repo to library (git URL, owner/repo, local path)
   remove NAME               Remove repo from library
   update [NAME]             Update git-based library repos
-
-Security:
-  scan SKILL [--format FMT] Scan skill for security issues
-  scan --all [--format FMT] Scan all skills
 
 Infrastructure:
   doctor                    Diagnose issues"""
