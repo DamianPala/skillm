@@ -5764,13 +5764,20 @@ def _single_line(text: str) -> str:
     return " ".join(text.split())
 
 
+# Claude Code expands `$ARGUMENTS`, `$0` and `` !`command` `` in a skill body, so the
+# owner's hint and lead text must not carry either character into a shelf.
+_SHELF_ACTIVE_CHARS = re.compile(r"[`$]")
+
+
 def _text_problem(text: object) -> bool:
-    """True unless `text` is a non-empty single line without control characters."""
+    """True unless `text` is a non-empty single line without control characters or
+    a character a harness expands (`_SHELF_ACTIVE_CHARS`)."""
     return (
         not isinstance(text, str)
         or not text
         or text != _single_line(text)
         or bool(_CONTROL_CHARS.search(text))
+        or bool(_SHELF_ACTIVE_CHARS.search(text))
     )
 
 
@@ -6156,6 +6163,14 @@ def _check_request(req: ShelveRequest) -> CliError | None:
     for label, text in (("--hint", req.hint), ("--about", req.about)):
         if text and _CONTROL_CHARS.search(_single_line(text)):
             return CliError(KIND_INVALID_INPUT, f"{label} holds a control character")
+        active = _SHELF_ACTIVE_CHARS.search(text or "")
+        if active:
+            return CliError(
+                KIND_INVALID_INPUT,
+                f"{label} holds the character '{active.group()}', which Claude Code "
+                "expands in a skill body",
+                hint="Leave out backticks and dollar signs",
+            )
     return None
 
 

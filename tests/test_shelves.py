@@ -147,6 +147,26 @@ class TestShelve:
         assert result.returncode == 2
         assert not _state_file(spec_home).exists()
 
+    @pytest.mark.parametrize(
+        ("flag", "text", "char"),
+        [("--hint", "run !`id`", "`"), ("--about", "Use $ARGUMENTS.", "$")],
+    )
+    def test_a_character_claude_code_expands_is_refused(
+        self, spec_home: HomeEnv, flag: str, text: str, char: str
+    ):
+        result = _shelve(spec_home, "gamma", "misc", flag, text)
+        assert result.returncode == 2
+        assert f"'{char}'" in result.stderr and flag in result.stderr
+        assert not _state_file(spec_home).exists()
+
+    def test_a_state_hint_with_a_dollar_is_refused(self, spec_home: HomeEnv):
+        _shelve(spec_home, "gamma", "misc", "--hint", "plain")
+        state = _state(spec_home)
+        state["entries"]["gamma"]["hint"] = "$0"
+        _state_file(spec_home).write_text(json.dumps(state))
+        assert _shelve(spec_home, "alpha", "misc").returncode == 1
+        assert "$0" not in _shared(spec_home, "misc").read_text()
+
     def test_a_hint_with_a_quote_or_a_colon_reads_back_whole(self, spec_home: HomeEnv):
         _shelve(spec_home, "gamma", "misc", "--hint", 'it\'s: odd\n"q"')
         assert 'gamma (it\'s: odd "q")' in _description(_shared(spec_home, "misc"))
