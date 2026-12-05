@@ -1445,11 +1445,15 @@ def _repo_url(skill: Skill) -> str | None:
     repo_dir = get_paths().library / repo_name
     if not (repo_dir / ".git").is_dir():
         return None
-    result = subprocess.run(
-        ["git", "-C", str(repo_dir), "config", "--get", "remote.origin.url"],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        result = subprocess.run(
+            _git_args(repo_dir, "config", "--get", "remote.origin.url"),
+            capture_output=True,
+            text=True,
+            env=_git_env(),
+        )
+    except (CopyError, OSError):
+        return None
     if result.returncode != 0:
         return None
     url = result.stdout.strip()
@@ -2186,8 +2190,11 @@ def fetch_git_clone(url: str, target: Path) -> tuple[bool, str]:
     The clone never uses the local or file transport, never takes the caller's git
     configuration, runs no hooks and fetches no submodules (F8).
     """
+    git = find_tool("git")  # never one in the current directory
+    if git is None:
+        return False, "git was not found in PATH"
     result = subprocess.run(
-        ["git", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always"]
+        [git, "-c", "protocol.allow=never", "-c", "protocol.https.allow=always"]
         + ["-c", "protocol.ssh.allow=always", "-c", "protocol.file.allow=never"]
         + ["-c", "protocol.ext.allow=never", "-c", f"core.hooksPath={os.devnull}"]
         + ["-c", "core.fsmonitor=false"]
@@ -3806,9 +3813,17 @@ def _git_env() -> dict[str, str]:
     return env
 
 
+def _git_exe() -> str:
+    """The absolute path of `git`, found in the absolute directories of PATH only."""
+    exe = find_tool("git")
+    if exe is None:
+        raise CopyError("git was not found in PATH")
+    return exe
+
+
 def _git_args(root: Path, *args: str) -> list[str]:
     return [
-        "git",
+        _git_exe(),
         "-c",
         "protocol.allow=never",
         "-c",
