@@ -111,7 +111,7 @@ arm = {{"findings": [], "notes": [], "incomplete_reason": None}}
 if verdict == "block":
     arm["findings"] = ["stub finding for " + name]
 if verdict == "incomplete":
-    arm["incomplete_reason"] = "stub: the reading was cut short"
+    arm["incomplete_reason"] = "oversize"
 if verdict == "pass":
     arm["notes"] = ["stub note for " + name]
 print(json.dumps({{
