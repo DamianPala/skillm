@@ -229,14 +229,15 @@ class TestOneTier:
         assert real.is_dir() and not real.is_symlink()
         assert not _state_file(spec_home).exists()
 
-    def test_a_link_to_another_folder_blocks_the_shelving(self, spec_home: HomeEnv):
+    def test_a_link_to_another_folder_is_uninstalled_too(self, spec_home: HomeEnv):
         other = write_skill(spec_home.scratch / "elsewhere" / "alpha", "alpha", "d")
         folder = spec_home.home / ".agents" / "skills"
         folder.mkdir(parents=True)
         (folder / "alpha").symlink_to(other)
-        assert _shelve(spec_home, "alpha", "misc").returncode == 1
-        assert (folder / "alpha").is_symlink()
-        assert not _state_file(spec_home).exists()
+        assert _shelve(spec_home, "alpha", "misc").returncode == 0
+        assert not os.path.lexists(folder / "alpha")
+        assert other.is_dir()
+        assert "alpha" in _state(spec_home)["entries"]
 
     def test_a_global_install_takes_the_skill_off_its_shelf(self, spec_home: HomeEnv):
         _shelve(spec_home, "gamma", "misc")

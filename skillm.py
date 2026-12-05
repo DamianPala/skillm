@@ -6200,9 +6200,10 @@ def _folder_clash(
     )
 
 
-def _global_install_folders(name: str, target: Path) -> list[Path] | CliError:
-    """The global install folders holding `name` as a link to `target` (R11c); an
-    error when something else holds that name, since it cannot be shelved over."""
+def _global_install_folders(name: str) -> list[Path] | CliError:
+    """The global install folders holding `name` as a link, wherever it leads, to be
+    uninstalled as `uninstall` would (R11c, R9; R8 replaces such a link too); an
+    error for a real folder or file, which `uninstall` leaves in place."""
     scope = resolve_scope(project=False, for_install=False)
     if isinstance(scope, CliError):
         return scope
@@ -6211,14 +6212,13 @@ def _global_install_folders(name: str, target: Path) -> list[Path] | CliError:
         link = folder / name
         if not os.path.lexists(link):
             continue
-        if _is_link(link) and _same_folder(link, target):
+        if _is_link(link):
             found.append(folder)
             continue
-        what = "a link to another folder" if _is_link(link) else "not a link"
         return CliError(
             KIND_CONFLICT,
-            f"{home_short(link)} is {what}, so '{name}' is installed from elsewhere "
-            "and cannot be shelved",
+            f"{home_short(link)} is not a link, so '{name}' is installed from "
+            "elsewhere and cannot be shelved",
             hint=f"Run `skillm uninstall {name}` or move it away, then shelve",
         )
     return found
@@ -6300,7 +6300,7 @@ def _plan_shelve(
     problem = _folder_clash(existing, name, target)
     if problem:
         return problem
-    installed = _global_install_folders(name, target)
+    installed = _global_install_folders(name)
     if isinstance(installed, CliError):
         return installed
     new_state = _with_entry(state, name, str(target), req)
