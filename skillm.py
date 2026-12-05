@@ -808,7 +808,6 @@ for _name, _effects in (
     ("info", "read_only"),
     ("add", "non_idempotent"),
     ("remove", "non_idempotent"),
-    ("update", "non_idempotent"),
 ):
     register_command_meta(
         _name,
@@ -2973,61 +2972,6 @@ def cmd_remove(args: argparse.Namespace) -> int:
         append_action_log("remove", skill_name, root, entry)
     kind = "the library" if is_clone else "the sources folder"
     log.info(f"Removed '{name}' from {kind}")
-    return 0
-
-
-def cmd_update(args: argparse.Namespace) -> int:
-    library = get_paths().library
-    if args.name:
-        target = library / args.name
-        if not target.is_dir():
-            log.error(f"'{args.name}' not found in library/")
-            return 1
-        if not (target / ".git").is_dir():
-            log.error(f"'{args.name}' is not a git repo")
-            return 1
-        dirs = [target]
-    else:
-        if not library.is_dir():
-            log.info("Library is empty")
-            return 0
-        dirs = sorted(
-            d
-            for d in library.iterdir()
-            if d.is_dir() and not d.is_symlink() and (d / ".git").is_dir()
-        )
-        if not dirs:
-            log.info("No git-based skills in library")
-            return 0
-
-    for d in dirs:
-        before = scan_tree(d, max_depth=2)
-        before_names = {s.name for s in before}
-
-        log.info(f"Updating {d.name}...")
-        result = subprocess.run(
-            ["git", "-C", str(d), "pull"],
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode != 0:
-            log.error(f"  {d.name}: {result.stderr.strip()}")
-            continue
-        if "Already up to date" in result.stdout:
-            log.info(f"  {d.name}: up to date")
-            continue
-
-        after = scan_tree(d, max_depth=2)
-        after_names = {s.name for s in after}
-
-        added = after_names - before_names
-        removed = before_names - after_names
-        log.info(f"  {d.name}: updated")
-        if added:
-            log.info(f"    new: {', '.join(sorted(added))}")
-        if removed:
-            log.info(f"    removed: {', '.join(sorted(removed))}")
-
     return 0
 
 
@@ -6180,7 +6124,14 @@ def _note_lines(arms: dict[str, dict[str, Any]]) -> list[str]:
 def repeat_argv(skill: Skill, opts: TargetOptions, record_id: str) -> list[str]:
     """The argument list that repeats the run with the shown result confirmed (R10j,
     R10k): options first, then `--from=<top folder>` when the name is shared (R3a),
-    then `--` and the name, so a name such as `--help` still selects the skill."""
+    then `--` and the name, so a name such as `--help` still selects the skill.
+    `update` has no confirm flag: its list is `confirm`, after which `update` goes
+    on (R31)."""
+    if opts.command == "update":
+        argv = ["skillm", "confirm", "--yes"]
+        if len(find_all_by_name(skill.name)) > 1:
+            argv.append(f"--from={skill_repo_name(skill)}")
+        return [*argv, "--", skill.name, record_id]
     argv = ["skillm", opts.command, *opts.repeat_flags]
     argv += [f"--confirm={record_id}", "--yes"]
     if len(find_all_by_name(skill.name)) > 1:
@@ -8187,13 +8138,14 @@ def strip_jsonc(text: str) -> str:
 
 
 def read_untrusted_json(
-    path: Path, *, jsonc: bool = False
+    path: Path, *, jsonc: bool = False, no_duplicate_keys: bool = False
 ) -> tuple[object, str | None]:
     """(data, problem) of a JSON or JSONC file another tool wrote.
 
     A missing file is `(None, None)`. A file that is not a regular file, is over
     RECORD_MAX_BYTES, cannot be read or is not JSON is `(None, <why>)`, so a caller
-    reports it and goes on.
+    reports it and goes on. With `no_duplicate_keys` an object that repeats a key is
+    not valid either, so no entry is read as another one.
     """
     where = home_short(path)
     try:
@@ -8214,8 +8166,11 @@ def read_untrusted_json(
     if len(raw) > RECORD_MAX_BYTES:
         return None, f"{where} is over {RECORD_MAX_BYTES} bytes, skipped"
     text = raw.decode("utf-8", errors="replace").lstrip("\ufeff")
+    hook = _no_duplicate_keys if no_duplicate_keys else None
     try:
-        return json.loads(strip_jsonc(text) if jsonc else text), None
+        return json.loads(
+            strip_jsonc(text) if jsonc else text, object_pairs_hook=hook
+        ), None
     except (ValueError, RecursionError):
         return None, f"{where} is not valid JSON"
 
@@ -8739,6 +8694,1319 @@ def dashboard_document(
     }
 
 
+# --- Update (R31 to R31c) ---
+# `update_libraries` and the pieces under it take no argparse namespace, so a page or
+# a script can call them. A fetch moves only the clone's remote refs; the clone's own
+# branch moves (`reset --hard`) only after the owner's yes, and a vetted copy changes
+# only through the scan gate, so what an agent loads never changes before a scan.
+
+FETCH_TIMEOUT_SECONDS = 600.0
+_FILES_SHOWN = 20
+# Settings in a clone's own git config that could run a program or send git to
+# another place during `fetch` or `reset --hard`; such a clone is refused.
+_UPDATE_CONFIG_PREFIXES = ("filter.", "submodule.", "credential.", "url.")
+_UPDATE_CONFIG_KEYS = frozenset(
+    {"core.sshcommand", "core.gitproxy", "core.askpass", "core.pager", "http.proxy"}
+)
+_UPDATE_CONFIG_SUFFIXES = (".proxy", ".uploadpack", ".receivepack", ".vcs")
+
+SKILL_UNCHANGED = "unchanged"
+SKILL_CHANGED = "changed"
+SKILL_UNKNOWN = "unknown"  # not comparable with the upstream files yet
+SKILL_REPLACED = "replaced"
+SKILL_KEPT = "kept"  # the old vetted copy stays: the new files did not pass
+SKILL_GONE = "gone"
+SKILL_FAILED = "failed"
+
+CLONE_UP_TO_DATE = "up_to_date"
+CLONE_MOVED = "moved"
+CLONE_WOULD_MOVE = "would_move"
+CLONE_FAILED = "failed"
+
+
+@dataclass
+class SkillUpdate:
+    """What `update` found or did for one installed or shelved skill of a clone."""
+
+    skill: str
+    status: str
+    files: list[str] = field(default_factory=list)  # changed files, from the survey
+    notes: list[str] = field(default_factory=list)
+    error: CliError | None = None
+
+    def as_dict(self) -> dict[str, object]:
+        data: dict[str, object] = {
+            "skill": self.skill,
+            "status": self.status,
+            "changed_files": self.files,
+            "notes": self.notes,
+        }
+        if self.error:
+            data["error"] = {"kind": self.error.kind, "message": self.error.message}
+        return data
+
+
+@dataclass
+class CloneUpdate:
+    """What `update` found or did for one library clone."""
+
+    name: str
+    path: Path
+    status: str = CLONE_UP_TO_DATE
+    head: str = ""  # the commit the clone is at
+    upstream: str = ""  # the commit the fetch brought it to
+    error: CliError | None = None
+    skills: list[SkillUpdate] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, object]:
+        data: dict[str, object] = {
+            "clone": self.name,
+            "status": self.status,
+            "from": self.head,
+            "to": self.upstream,
+            "skills": [s.as_dict() for s in self.skills],
+        }
+        if self.error:
+            data["error"] = {"kind": self.error.kind, "message": self.error.message}
+        return data
+
+    def to_move(self) -> bool:
+        return bool(self.head and self.upstream and self.head != self.upstream)
+
+
+def _tree_digest(root: Path) -> dict[str, str]:
+    """Every file and link below `root` by relative path, with a digest of its bytes
+    or its link text; nothing is followed."""
+    found: dict[str, str] = {}
+    for top, dirs, files in os.walk(root, followlinks=False):
+        dirs.sort()
+        links = [d for d in dirs if os.path.islink(os.path.join(top, d))]
+        for name in sorted(files + links):
+            path = os.path.join(top, name)
+            rel = os.path.relpath(path, root)
+            if os.path.islink(path):
+                found[rel] = "link:" + os.readlink(path)
+                continue
+            digest = hashlib.sha256()
+            with open(path, "rb") as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(chunk)
+            found[rel] = digest.hexdigest()
+    return found
+
+
+def changed_files(old: Path, new: Path) -> list[str]:
+    """The files that differ between two folders, added, removed or changed."""
+    before, after = _tree_digest(old), _tree_digest(new)
+    return [rel for rel in sorted(before | after) if before.get(rel) != after.get(rel)]
+
+
+def _update_config_problem(key: str) -> str | None:
+    if key.startswith(_UPDATE_CONFIG_PREFIXES) or key in _UPDATE_CONFIG_KEYS:
+        return key
+    if key.startswith("remote.") and key.endswith(_UPDATE_CONFIG_SUFFIXES):
+        return key
+    return None
+
+
+def _check_update_config(clone: Path, deadline: _Deadline) -> None:
+    """Refuse a clone whose own git config sets a program or a transport detail that
+    `fetch` or `reset --hard` would act on (R31)."""
+    listing = _git_out(
+        clone, ("config", "--local", "--list", "-z", "--no-includes"), deadline
+    )
+    for record in listing.split(b"\0"):
+        key = record.split(b"\n", 1)[0].decode("utf-8", "replace").lower()
+        if _update_config_problem(key):
+            raise CopyError(f"{clone / '.git' / 'config'} sets {key}, which is refused")
+
+
+def _fetch_env() -> dict[str, str]:
+    """The git environment of every call, plus the owner's own ssh command."""
+    env = _git_env()
+    for key in ("GIT_SSH", "GIT_SSH_COMMAND"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    return env
+
+
+def fetch_git_update(clone: Path) -> tuple[bool, str]:
+    """Fetch the clone's remote (R31): returns (ok, error text). Tests replace it.
+
+    https and ssh only, no hook, no submodule, no tag, no prompt, and a time limit that
+    kills the whole process group. A shallow clone stays shallow.
+    """
+    args = ["git", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always"]
+    args += ["-c", "protocol.ssh.allow=always", "-c", "protocol.file.allow=never"]
+    args += ["-c", "protocol.ext.allow=never", "-c", f"core.hooksPath={os.devnull}"]
+    args += ["-c", "core.fsmonitor=false", "-c", "gc.auto=0"]
+    args += ["-c", "maintenance.auto=false", "-C", str(clone)]
+    args += ["fetch", "--no-tags", "--no-recurse-submodules"]
+    if os.path.lexists(clone / ".git" / "shallow"):
+        args.append("--depth=1")
+    deadline = _Deadline(FETCH_TIMEOUT_SECONDS)
+    try:
+        proc = subprocess.Popen(
+            args,
+            env=_fetch_env(),
+            start_new_session=os.name == "posix",
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except OSError as exc:
+        deadline.cancel()
+        return False, f"cannot run git: {exc}"
+    deadline.watch(proc)
+    try:
+        _, err = proc.communicate()
+    finally:
+        deadline.cancel()
+    if deadline.expired:
+        return (
+            False,
+            f"git fetch did not finish within {FETCH_TIMEOUT_SECONDS:g} seconds",
+        )
+    return proc.returncode == 0, err.decode("utf-8", "replace").strip()[:300]
+
+
+def _clone_problem(name: str) -> CliError | None:
+    """Why the library folder `name` is no clone `update` may work on, else None."""
+    if not safe_folder_name(name) or _is_git_name(name):
+        return CliError(KIND_INVALID_INPUT, f"'{name}' is not a library folder name")
+    path = get_paths().library / name
+    if not os.path.lexists(path):
+        return CliError(
+            KIND_NOT_FOUND,
+            f"'{name}' not found in the library",
+            hint="`skillm list` shows the skills and their clones",
+        )
+    if path.is_symlink() or not path.is_dir() or not (path / ".git").is_dir():
+        return CliError(
+            KIND_PRECONDITION_FAILED,
+            f"'{name}' is not a git clone, so it has no upstream to update from",
+        )
+    return None
+
+
+def update_targets(repo: str | None) -> list[str] | CliError:
+    """The clones one `update` works on: the named one, else every git clone."""
+    if repo is not None:
+        return _clone_problem(repo) or [repo]
+    library = get_paths().library
+    try:
+        names = sorted(e.name for e in library.iterdir()) if library.is_dir() else []
+    except OSError as err:
+        return CliError(KIND_OPERATION_FAILED, f"cannot read the library: {err}")
+    return [n for n in names if _clone_problem(n) is None]
+
+
+def _inspect_clone(name: str) -> CloneUpdate:
+    """Fetch one clone and find the commit it would move to; a failure is named and
+    leaves the clone as it was (R31a)."""
+    clone = CloneUpdate(name, get_paths().library / name)
+
+    def fail_with(text: str) -> CloneUpdate:
+        clone.status = CLONE_FAILED
+        clone.error = CliError(
+            KIND_OPERATION_FAILED, f"{name}: {scanner_text(text)}; it was not changed"
+        )
+        return clone
+
+    deadline = _Deadline(GIT_DEADLINE_SECONDS)
+    try:
+        _check_git_metadata(clone.path, deadline)
+        _check_update_config(clone.path, deadline)
+        clone.head = _resolve_commit(clone.path, None, deadline)
+    except (CopyError, OSError) as exc:
+        return fail_with(f"cannot read the clone: {exc}")
+    finally:
+        deadline.cancel()
+    ok, error = fetch_git_update(clone.path)
+    if not ok:
+        return fail_with(f"git fetch failed: {error}")
+    deadline = _Deadline(GIT_DEADLINE_SECONDS)
+    try:
+        clone.upstream = _upstream_commit(clone.path, deadline)
+    except CopyError as exc:
+        return fail_with(str(exc))
+    finally:
+        deadline.cancel()
+    return clone
+
+
+def _upstream_commit(clone: Path, deadline: _Deadline) -> str:
+    """The commit the clone's branch follows, else the remote's default branch."""
+    try:
+        return _resolve_commit(clone, "@{upstream}", deadline)
+    except CopyError:
+        pass
+    try:
+        return _resolve_commit(clone, "refs/remotes/origin/HEAD", deadline)
+    except CopyError:
+        raise CopyError("the clone has no upstream branch to move to") from None
+
+
+def _skill_in_clone(clone: Path, name: str) -> Skill | None:
+    found = [s for s in skills_in_folder(clone) if s.name == name]
+    return min(found, key=_skill_priority) if found else None
+
+
+def _differs(record: VettedRecord, copy: ScannedCopy) -> bool:
+    """The hash rule (R32b): the vetted copy and a scanned copy differ when their
+    `skilljudge hash` differs; a copy made with `--force` has no such hash, so skillm's
+    own folder hash decides."""
+    if record.skill_sha256 is None:
+        return copy.tree_hash != record.sha256
+    return skill_hash(copy.path).skill_sha256 != record.skill_sha256
+
+
+def _compare_vetted(
+    clone: str, skill: Skill, record: VettedRecord, commit: str | None
+) -> tuple[bool, list[str]]:
+    """(changed, changed files) of a vetted copy against the clone's files at `commit`
+    (the checked-out one when None)."""
+    with make_scanned_copy(skill.path, commit=commit) as copy:
+        if not _differs(record, copy):
+            return False, []
+        return True, changed_files(vetted_path(clone, skill.name), copy.path)
+
+
+def _survey_skill(clone: CloneUpdate, name: str, record: VettedRecord) -> SkillUpdate:
+    """Compare one vetted skill with the upstream files, without moving anything."""
+    skill = _skill_in_clone(clone.path, name)
+    if skill is None:
+        return SkillUpdate(name, SKILL_GONE, notes=["not in the clone's files"])
+    try:
+        changed, files = _compare_vetted(clone.name, skill, record, clone.upstream)
+    except (CopyError, SkillHashError, OSError) as exc:
+        note = f"cannot compare with the upstream files yet: {scanner_text(str(exc))}"
+        return SkillUpdate(name, SKILL_UNKNOWN, notes=[note])
+    return SkillUpdate(name, SKILL_CHANGED if changed else SKILL_UNCHANGED, files)
+
+
+def _vetted_records(clone: str) -> list[tuple[str, VettedRecord]]:
+    """The installed or shelved skills of a clone: those with a vetted copy (D78)."""
+    return [
+        (key.partition("/")[2], entry.vetted)
+        for key, entry in sorted(load_lock().skills.items())
+        if key.partition("/")[0] == clone and entry.vetted is not None
+    ]
+
+
+def survey_clone(clone: CloneUpdate) -> None:
+    """Fill `clone.skills` with the comparison of every vetted copy (R31, R31a)."""
+    try:
+        records = _vetted_records(clone.name)
+    except LockFileError as exc:
+        clone.status = CLONE_FAILED
+        clone.error = CliError(KIND_OPERATION_FAILED, f"{clone.name}: {exc}")
+        return
+    clone.skills = [_survey_skill(clone, name, rec) for name, rec in records]
+
+
+def _move_clone(clone: CloneUpdate) -> CliError | None:
+    """Move the clone's branch and files to the upstream commit (R31)."""
+    deadline = _Deadline(GIT_DEADLINE_SECONDS)
+    try:
+        _git_out(clone.path, ("reset", "--hard", "--quiet", clone.upstream), deadline)
+    except CopyError as exc:
+        return CliError(
+            KIND_OPERATION_FAILED,
+            f"{clone.name}: cannot move to {clone.upstream[:12]}: {scanner_text(str(exc))}",
+        )
+    finally:
+        deadline.cancel()
+    problem = _log_change(
+        "update", clone.name, get_paths().library, f"{clone.head} {clone.upstream}"
+    )
+    if problem:
+        log.warning(problem)
+    return None
+
+
+def _refresh_skill(clone: CloneUpdate, item: SkillUpdate, opts: TargetOptions) -> None:
+    """After the move: compare the vetted copy with the clone's files and, when they
+    differ, take the new files through the scan gate; the old copy stays unless the
+    gate publishes (R31)."""
+    skill = _skill_in_clone(clone.path, item.skill)
+    if skill is None:
+        item.status = SKILL_GONE
+        item.notes.append("no longer in the clone; its old vetted copy stays")
+        return
+    try:
+        record = load_lock().skills[lock_key(clone.name, skill.name)].vetted
+        if record is None:
+            raise KeyError(skill.name)
+        changed, files = _compare_vetted(clone.name, skill, record, None)
+    except (CopyError, SkillHashError, LockFileError, OSError, KeyError) as exc:
+        item.status = SKILL_FAILED
+        item.error = CliError(
+            KIND_OPERATION_FAILED,
+            f"{clone.name}/{item.skill}: cannot compare: {scanner_text(str(exc))}",
+        )
+        return
+    item.files = files
+    if not changed:
+        item.status = SKILL_UNCHANGED
+        return
+    outcome = scan_gate(skill, opts)
+    item.notes += list(outcome.notes)
+    if outcome.error or outcome.target is None:
+        item.status = SKILL_KEPT
+        item.error = outcome.error or CliError(
+            KIND_OPERATION_FAILED, f"'{item.skill}' could not be scanned"
+        )
+        return
+    item.status = SKILL_REPLACED
+    problem = _log_change("update", item.skill, outcome.target.parent, outcome.target)
+    if problem:
+        item.notes.append(problem)
+
+
+def _update_yes(clones: list[CloneUpdate], opts: TargetOptions) -> None:
+    """R46 for `update`: the skills whose files changed are scanned, which is a paid
+    call; without `--yes` nothing moves (raises `confirmation_required`)."""
+    items = [
+        f"{s.skill} (from {c.name}): {len(s.files)} file(s) changed"
+        for c in clones
+        for s in c.skills
+        if s.status in (SKILL_CHANGED, SKILL_UNKNOWN)
+    ]
+    if not items:
+        return
+    note = (
+        f"{len(items)} skill(s) would be scanned again (OpenRouter, the owner's key)"
+        if not opts.force
+        else "--force: no scan, the new files are taken as they are"
+    )
+    require_yes("update", note, items)
+
+
+def update_libraries(
+    names: Sequence[str], opts: TargetOptions, *, dry_run: bool
+) -> list[CloneUpdate]:
+    """Fetch every named clone, compare its vetted copies with the upstream files and,
+    unless `dry_run`, move it and take changed skills through the scan gate (R31 to
+    R31c). A clone whose fetch fails is named and left as it was."""
+    clones = [_inspect_clone(name) for name in names]
+    for clone in clones:
+        if clone.error is None:
+            survey_clone(clone)
+    live = [c for c in clones if c.error is None]
+    for clone in live:
+        if dry_run and clone.to_move():
+            clone.status = CLONE_WOULD_MOVE
+    if dry_run:
+        return clones
+    _update_yes(live, opts)
+    for clone in live:
+        _finish_clone(clone, opts)
+    return clones
+
+
+def _finish_clone(clone: CloneUpdate, opts: TargetOptions) -> None:
+    if clone.to_move():
+        problem = _move_clone(clone)
+        if problem:
+            clone.status, clone.error = CLONE_FAILED, problem
+            return
+        clone.status = CLONE_MOVED
+    for item in clone.skills:
+        if item.status in (SKILL_CHANGED, SKILL_UNKNOWN):
+            _refresh_skill(clone, item, opts)
+
+
+def _clone_lines(clone: CloneUpdate) -> list[str]:
+    short = f"{clone.head[:12]} -> {clone.upstream[:12]}"
+    head = {
+        CLONE_UP_TO_DATE: f"{clone.name}: up to date ({clone.head[:12]})",
+        CLONE_MOVED: f"{clone.name}: moved {short}",
+        CLONE_WOULD_MOVE: f"{clone.name}: would move {short}",
+        CLONE_FAILED: f"{clone.name}: failed",
+    }[clone.status]
+    lines = [head]
+    for item in clone.skills:
+        if item.status == SKILL_UNCHANGED:
+            continue
+        shown = ", ".join(item.files[:_FILES_SHOWN])
+        more = len(item.files) - _FILES_SHOWN
+        if more > 0:
+            shown += f", and {more} more"
+        detail = f" ({shown})" if shown else ""
+        lines.append(f"  {item.skill}: {item.status}{detail}")
+        lines += [f"    {note}" for note in item.notes]
+        if item.error and item.error.hint:
+            lines += [f"    {line}" for line in item.error.hint.splitlines()]
+    return lines
+
+
+def _update_failures(clones: list[CloneUpdate]) -> list[SkillResult]:
+    results: list[SkillResult] = []
+    for clone in clones:
+        if clone.error:
+            results.append(SkillResult(clone.name, error=clone.error))
+        for item in clone.skills:
+            results.append(SkillResult(f"{clone.name}/{item.skill}", error=item.error))
+    return results
+
+
+def cmd_update(args: argparse.Namespace) -> int:
+    """`update [repo]`: fetch, compare, and re-scan only what changed (R31 to R31c)."""
+    targets = update_targets(args.repo)
+    if isinstance(targets, CliError):
+        return fail(targets)
+    opts = TargetOptions(force=args.force, eu=args.eu, command="update")
+    dry_run = run_context().dry_run
+    clones = update_libraries(targets, opts, dry_run=dry_run)
+    lines = [line for clone in clones for line in _clone_lines(clone)]
+    if any(i.status == SKILL_KEPT for c in clones for i in c.skills):
+        lines.append(
+            "After the owner confirms a flagged result, `skillm update` goes on."
+        )
+    emit_result(
+        {"dry_run": dry_run, "clones": [c.as_dict() for c in clones]},
+        "\n".join(lines) or "No git clones in the library",
+    )
+    failure = _failure_error("update", _update_failures(clones))
+    return fail(failure) if failure else EXIT_OK
+
+
+_UPDATE_ERROR_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "required": ["kind", "message"],
+    "properties": {"kind": {"type": "string"}, "message": {"type": "string"}},
+}
+register_command_meta(
+    "update",
+    CommandMeta(
+        effects="idempotent",
+        confirm=True,
+        output={
+            "type": "object",
+            "required": ["dry_run", "clones"],
+            "properties": {
+                "dry_run": {"type": "boolean"},
+                "clones": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["clone", "status", "from", "to", "skills"],
+                        "properties": {
+                            "clone": {"type": "string"},
+                            "status": {
+                                "type": "string",
+                                "enum": ["up_to_date", "moved", "would_move", "failed"],
+                            },
+                            "from": {"type": "string"},
+                            "to": {"type": "string"},
+                            "error": _UPDATE_ERROR_SCHEMA,
+                            "skills": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "required": ["skill", "status", "changed_files"],
+                                    "properties": {
+                                        "skill": {"type": "string"},
+                                        "status": {
+                                            "type": "string",
+                                            "enum": [
+                                                "unchanged",
+                                                "changed",
+                                                "unknown",
+                                                "replaced",
+                                                "kept",
+                                                "gone",
+                                                "failed",
+                                            ],
+                                        },
+                                        "changed_files": {
+                                            "type": "array",
+                                            "items": {"type": "string"},
+                                        },
+                                        "notes": {
+                                            "type": "array",
+                                            "items": {"type": "string"},
+                                        },
+                                        "error": _UPDATE_ERROR_SCHEMA,
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+        output_description=(
+            "One entry per library clone: where it was and where it went, and per "
+            "installed or shelved skill whether its files changed (`changed_files`), "
+            "were taken in (`replaced`) or stayed on the old vetted copy (`kept`)."
+        ),
+        exit_codes={
+            "1": "failure: a fetch failed, a changed skill did not pass the scans, "
+            "or the scans need the owner's yes (R46)"
+        },
+    ),
+)
+
+
+# --- Apply (R27 to R27d) ---
+# `build_apply_plan` and `run_apply` take no argparse namespace, so the page's undo and
+# scripts can call them. The plan comes from the install folders and the shelf state
+# as they are now, never from the action log (R27c): a rerun after success plans
+# nothing, and a rerun after a stop plans what is left.
+
+DECISION_TIERS = (TIER_INSTALLED, TIER_SHELVED, TIER_LIBRARY)
+_BAD_ENTRIES_SHOWN = 50
+
+ACT_INSTALL = "install"
+ACT_UNINSTALL = "uninstall"
+ACT_SHELVE = "shelve"
+ACT_UNSHELVE = "unshelve"
+ACT_RESCUE = "rescue"
+ACT_TRASH = "trash"
+ACT_LEFTOVER = "remove_leftover"
+
+
+@dataclass(frozen=True)
+class Decision:
+    """One entry of the decisions file."""
+
+    name: str
+    tier: str
+    topic: str | None = None
+    folder: str | None = None
+
+
+@dataclass(frozen=True)
+class BadEntry:
+    """An entry `apply` refuses, with the folders of a shared name (R27d)."""
+
+    name: str
+    problem: str
+    folders: tuple[str, ...] = ()
+
+    def line(self) -> str:
+        more = f" ({', '.join(self.folders)})" if self.folders else ""
+        return f"{self.name}: {self.problem}{more}"
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "name": self.name,
+            "problem": self.problem,
+            "folders": list(self.folders),
+        }
+
+
+@dataclass(frozen=True)
+class PlannedChange:
+    action: str
+    folder: str
+    text: str
+
+    def as_dict(self) -> dict[str, str]:
+        return {"action": self.action, "folder": self.folder, "text": self.text}
+
+
+@dataclass
+class ApplyItem:
+    """One decision with its skill and the changes it needs now."""
+
+    decision: Decision
+    skill: Skill | None  # the skill the name resolves to, None for a copy-only one
+    copy_only: bool  # no source behind it: a real folder is rescued first (R27b)
+    changes: list[PlannedChange] = field(default_factory=list)
+    leftovers: list[Leftover] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, object]:
+        data: dict[str, object] = {
+            "skill": self.decision.name,
+            "decision": self.decision.tier,
+            "changes": [c.as_dict() for c in self.changes],
+            "notes": self.notes,
+        }
+        if self.decision.topic:
+            data["shelf"] = self.decision.topic
+        return data
+
+    def needs(self, *actions: str) -> bool:
+        return any(c.action in actions for c in self.changes)
+
+
+@dataclass(frozen=True)
+class ApplyOptions:
+    """What `apply --go` passes on to the scan gate."""
+
+    eu: bool = False
+    confirm: bool = False
+
+
+def _bad_file(path: Path, why: str) -> CliError:
+    return CliError(
+        KIND_INVALID_INPUT,
+        f"the decisions file {home_short(path)} {why}; nothing was changed",
+        hint='It is a JSON object: {"skills": {"<name>": {"decision": "installed"}}}',
+    )
+
+
+def _decision_of(name: str, raw: object) -> Decision | BadEntry:
+    """One entry of `skills`: a decision, a topic for `shelved`, an optional folder;
+    any other member is ignored."""
+    if not isinstance(raw, dict):
+        return BadEntry(name, "the entry is not an object")
+    tier = raw.get("decision")
+    if tier not in DECISION_TIERS:
+        return BadEntry(name, f"decision must be one of {', '.join(DECISION_TIERS)}")
+    topic = raw.get("shelf") if tier == TIER_SHELVED else None
+    if tier == TIER_SHELVED and not (isinstance(topic, str) and _TOPIC_RE.match(topic)):
+        return BadEntry(name, "a shelved entry needs a valid `shelf` topic")
+    folder = raw.get("folder")
+    if folder is not None and not (isinstance(folder, str) and os.path.isabs(folder)):
+        return BadEntry(name, "`folder` must be an absolute path")
+    return Decision(name, str(tier), topic, folder)
+
+
+@dataclass
+class _World:
+    """What the machine holds right now, read once per `apply`."""
+
+    skills: dict[str, list[Skill]]
+    shelf: ShelfState
+    leftovers: dict[str, list[Leftover]]
+    folders: list[Path]  # the global install folders, both always
+    install_folders: list[Path]  # where an install writes
+
+
+def _load_world() -> _World | CliError:
+    state = load_shelf_state()
+    if isinstance(state, CliError):
+        return state
+    reading = resolve_scope(project=False, for_install=False)
+    writing = resolve_scope(project=False)
+    if isinstance(reading, CliError):
+        return reading
+    if isinstance(writing, CliError):
+        return writing
+    leftovers: dict[str, list[Leftover]] = {}
+    for left in find_leftovers():
+        leftovers.setdefault(left.name, []).append(left)
+    return _World(
+        _group_by_name(_scan_all_raw()),
+        state,
+        leftovers,
+        reading.folders,
+        writing.folders,
+    )
+
+
+def _entry_kind(entry: Path) -> str:
+    """`absent`, `link` (also a broken one), `real` (a folder) or `other` (a file)."""
+    if _is_link(entry):
+        return "link"
+    if not os.path.lexists(entry):
+        return "absent"
+    return "real" if entry.is_dir() else "other"
+
+
+def _skill_of(name: str, world: _World) -> Skill | None:
+    found = world.skills.get(name)
+    return found[0] if found else None
+
+
+def _known_folders(name: str, world: _World) -> set[str]:
+    """Every folder the name resolves to now (for the saved `folder`, D53)."""
+    found = {os.path.realpath(s.path) for s in world.skills.get(name, [])}
+    for skill in world.skills.get(name, []):
+        if skill.source == "library":
+            found.add(os.path.realpath(_expected_target(skill)))
+    for folder in world.folders:
+        if _entry_kind(folder / name) != "absent":
+            found.add(os.path.realpath(folder / name))
+    shelved = world.shelf.entries.get(name)
+    if shelved:
+        found.add(os.path.realpath(shelved.folder))
+    found |= {os.path.realpath(left.resolved) for left in world.leftovers.get(name, [])}
+    return found
+
+
+def _is_known(name: str, world: _World) -> bool:
+    return bool(
+        name in world.skills
+        or name in world.shelf.entries
+        or name in world.leftovers
+        or any(_entry_kind(f / name) != "absent" for f in world.folders)
+    )
+
+
+def _entry_problem(decision: Decision, world: _World) -> BadEntry | None:
+    """Why this decision cannot be applied now (R27d), else None."""
+    name = decision.name
+    if not safe_folder_name(name) or _is_git_name(name):
+        return BadEntry(name, "is not a skill folder name")
+    if name.startswith(SHELF_PREFIX) and name[len(SHELF_PREFIX) :] in (
+        world.shelf.topics()
+    ):
+        return BadEntry(name, "is a generated shelf, not a skill")
+    if not _is_known(name, world):
+        return BadEntry(
+            name,
+            "is no skill, no entry in an install folder, no shelf entry, no leftover",
+        )
+    sharing = world.skills.get(name, [])
+    if len(sharing) > 1:
+        folders = tuple(sorted(str(s.path) for s in sharing))
+        return BadEntry(name, "is shared by several skills", folders)
+    if decision.topic:
+        clash = check_topic_name(decision.topic, world.shelf)
+        if clash:
+            return BadEntry(name, clash.message)
+    return _folder_problem(decision, world)
+
+
+def _folder_problem(decision: Decision, world: _World) -> BadEntry | None:
+    """A saved `folder` that the name no longer resolves to (D53)."""
+    if decision.folder is None:
+        return None
+    known = _known_folders(decision.name, world)
+    if os.path.realpath(decision.folder) in known:
+        return None
+    return BadEntry(
+        decision.name,
+        "now resolves to another folder than the saved one",
+        (decision.folder, *sorted(known)),
+    )
+
+
+def read_decisions(path: Path) -> tuple[list[Decision], list[BadEntry]] | CliError:
+    """The entries of the decisions file, read as untrusted JSON (R27d): a file the
+    reader refuses is an error, an entry `apply` cannot use is a `BadEntry`."""
+    data, problem = read_untrusted_json(path, no_duplicate_keys=True)
+    if problem:
+        return _bad_file(path, f"cannot be used ({problem})")
+    if data is None:
+        return _bad_file(path, "does not exist")
+    skills = data.get("skills") if isinstance(data, dict) else None
+    if not isinstance(skills, dict):
+        return _bad_file(path, "has no `skills` object")
+    decisions: list[Decision] = []
+    bad: list[BadEntry] = []
+    for name, raw in sorted(skills.items()):
+        entry = _decision_of(str(name), raw)
+        (bad if isinstance(entry, BadEntry) else decisions).append(entry)  # type: ignore[arg-type]
+    return decisions, bad
+
+
+def _bad_entries_error(path: Path, bad: list[BadEntry]) -> CliError:
+    shown = [b.line() for b in bad[:_BAD_ENTRIES_SHOWN]]
+    if len(bad) > _BAD_ENTRIES_SHOWN:
+        shown.append(f"... and {len(bad) - _BAD_ENTRIES_SHOWN} more")
+    count = f"{len(bad)} entr{'y' if len(bad) == 1 else 'ies'}"
+    return CliError(
+        KIND_INVALID_INPUT,
+        f"the decisions file {home_short(path)} has {count} apply refuses; "
+        "nothing was changed",
+        hint="\n".join(shown),
+        context={"bad_entries": [b.as_dict() for b in bad]},
+    )
+
+
+# The plan (R27a, R27c)
+
+
+def _folders_with(name: str, world: _World, kind: str) -> list[Path]:
+    return [f for f in world.folders if _entry_kind(f / name) == kind]
+
+
+def _plan_installed(item: ApplyItem, world: _World) -> None:
+    name = item.decision.name
+    skill = item.skill
+    if skill is not None:
+        target = _expected_target(skill)
+        for folder in world.install_folders:
+            link = folder / name
+            kind = _entry_kind(link)
+            if kind == "absent" or (kind == "link" and not _same_folder(link, target)):
+                item.changes.append(
+                    PlannedChange(
+                        ACT_INSTALL, str(folder), f"install into {home_short(folder)}"
+                    )
+                )
+    on_shelf = world.shelf.entries.get(name)
+    if on_shelf is not None:
+        text = f"take off the shelf {SHELF_PREFIX}{on_shelf.topic}"
+        item.changes.append(PlannedChange(ACT_UNSHELVE, str(on_shelf.folder), text))
+
+
+def _plan_clear(item: ApplyItem, world: _World) -> None:
+    """Links to uninstall and real folders to rescue and trash (R27b), for a decision
+    that wants the name out of the install folders."""
+    name = item.decision.name
+    for folder in _folders_with(name, world, "link"):
+        text = f"uninstall from {home_short(folder)}"
+        item.changes.append(PlannedChange(ACT_UNINSTALL, str(folder), text))
+    for folder in _folders_with(name, world, "real"):
+        entry = folder / name
+        if item.copy_only:
+            text = f"copy {home_short(entry)} to the rescued folder"
+            item.changes.append(PlannedChange(ACT_RESCUE, str(entry), text))
+        text = f"send {home_short(entry)} to the trash"
+        item.changes.append(PlannedChange(ACT_TRASH, str(entry), text))
+
+
+def _plan_shelved(item: ApplyItem, world: _World) -> None:
+    name, topic = item.decision.name, item.decision.topic
+    _plan_clear(item, world)
+    entry = world.shelf.entries.get(name)
+    if item.skill is None:
+        right = entry is not None and entry.topic == topic
+        has_real = any(c.action == ACT_TRASH for c in item.changes)
+        if not right and not has_real:
+            item.notes.append("no skill folder to shelve")
+        needs_shelve = not right
+    else:
+        target = _expected_target(item.skill)
+        needs_shelve = (
+            entry is None
+            or entry.topic != topic
+            or not _same_folder(entry.folder, target)
+        )
+    if needs_shelve:
+        text = f"shelve on {SHELF_PREFIX}{topic}"
+        if item.skill is not None and item.skill.source == "library":
+            text += ", after the scans"
+        item.changes.append(PlannedChange(ACT_SHELVE, str(topic), text))
+
+
+def _plan_library(item: ApplyItem, world: _World) -> None:
+    name = item.decision.name
+    entry = world.shelf.entries.get(name)
+    if entry is not None:
+        text = f"take off the shelf {SHELF_PREFIX}{entry.topic}"
+        item.changes.append(PlannedChange(ACT_UNSHELVE, str(entry.folder), text))
+    _plan_clear(item, world)
+    only_leftover = (
+        item.copy_only
+        and entry is None
+        and not any(_entry_kind(f / name) != "absent" for f in world.folders)
+    )
+    if only_leftover:
+        item.leftovers = world.leftovers.get(name, [])
+        for left in item.leftovers:
+            text = f"send the leftover {home_short(left.entry)} to the trash"
+            item.changes.append(PlannedChange(ACT_LEFTOVER, str(left.entry), text))
+
+
+_PLANNERS = {
+    TIER_INSTALLED: _plan_installed,
+    TIER_SHELVED: _plan_shelved,
+    TIER_LIBRARY: _plan_library,
+}
+
+
+def _copy_only(name: str, world: _World) -> bool:
+    """No source behind the name: no skill of it outside the rescued folder, whose
+    copy an interrupted run may already have made (R27b)."""
+    rescued = get_paths().rescued
+    return all(
+        _is_inside(Path(os.path.abspath(s.path)), [Path(os.path.abspath(rescued))])
+        for s in world.skills.get(name, [])
+    )
+
+
+def _plan_for(decision: Decision, world: _World) -> ApplyItem:
+    skill = _skill_of(decision.name, world)
+    item = ApplyItem(decision, skill, copy_only=_copy_only(decision.name, world))
+    _PLANNERS[decision.tier](item, world)
+    return item
+
+
+def build_apply_plan(path: Path) -> list[ApplyItem] | CliError:
+    """The decisions file checked whole, then one item per decision that has a change
+    to make (R27, R27c, R27d). Nothing is written."""
+    read = read_decisions(path)
+    if isinstance(read, CliError):
+        return read
+    decisions, bad = read
+    world = _load_world()
+    if isinstance(world, CliError):
+        return world
+    bad += [p for d in decisions if (p := _entry_problem(d, world))]
+    if bad:
+        return _bad_entries_error(path, sorted(bad, key=lambda b: b.name))
+    items = [_plan_for(d, world) for d in decisions]
+    return [i for i in items if i.changes or i.notes]
+
+
+# Making the changes (R27a, R27b)
+
+
+def _rescue_copy(name: str, entry: Path) -> tuple[Path | None, CliError | None]:
+    """Copy a real folder to `rescued/<name>`, links kept as links; a copy that is
+    already there and equal is kept (an interrupted run). R27b."""
+    paths = get_paths()
+    problem = link_free_problem(paths.rescued, paths.home)
+    if problem:
+        return None, CliError(
+            KIND_PRECONDITION_FAILED, f"the rescued folder is unusable: {problem}"
+        )
+    dest = paths.rescued / name
+    if os.path.lexists(dest):
+        if _tree_digest(dest) == _tree_digest(entry):
+            return dest, None
+        return None, CliError(
+            KIND_CONFLICT,
+            f"'{name}': {home_short(dest)} already holds a different copy, so "
+            f"{home_short(entry)} was left in place",
+            hint="Move the old copy away, then run apply again",
+        )
+    tmp = paths.rescued / f".{name}.skillm-{os.getpid()}"
+    try:
+        paths.rescued.mkdir(parents=True, exist_ok=True)
+        if os.path.lexists(tmp):
+            _remove_tree(tmp, ignore_errors=True)
+        shutil.copytree(entry, tmp, symlinks=True)
+        os.rename(tmp, dest)
+    except (OSError, shutil.Error) as err:
+        _remove_tree(tmp, ignore_errors=True)
+        return None, CliError(
+            KIND_OPERATION_FAILED, f"'{name}': cannot copy {home_short(entry)}: {err}"
+        )
+    return dest, None
+
+
+def _trash_entry(
+    name: str, entry: Path, *, action: str, notes: list[str]
+) -> CliError | None:
+    """Send a folder or link to the trash and log it (R26a)."""
+    if not trash_path(entry):
+        return CliError(
+            KIND_OPERATION_FAILED, f"'{name}': trash-put failed for {home_short(entry)}"
+        )
+    notes.append(f"sent {home_short(entry)} to the trash")
+    problem = _log_change(action, name, entry.parent, entry)
+    if problem:
+        notes.append(problem)
+    return None
+
+
+def _rescue_and_trash(
+    item: ApplyItem, entry: Path, result: SkillResult, *, need_skill: bool
+) -> CliError | None:
+    name = item.decision.name
+    if item.copy_only:
+        dest, err = _rescue_copy(name, entry)
+        if err or dest is None:
+            return err
+        result.notes.append(f"kept a copy of {home_short(entry)} in {home_short(dest)}")
+        problem = _log_change("apply", name, get_paths().rescued, dest)
+        if problem:
+            result.notes.append(problem)
+        found = find_skill(dest)
+        if need_skill and (found is None or found.name != name):
+            return CliError(
+                KIND_PRECONDITION_FAILED,
+                f"'{name}': the copy in {home_short(dest)} is no skill of that name, "
+                f"so {home_short(entry)} was left in place",
+            )
+    return _trash_entry(name, entry, action="apply", notes=result.notes)
+
+
+def _clear_real_folders(
+    item: ApplyItem,
+    world_folders: Sequence[Path],
+    result: SkillResult,
+    *,
+    need_skill: bool,
+) -> CliError | None:
+    for folder in world_folders:
+        entry = folder / item.decision.name
+        if _entry_kind(entry) == "real":
+            err = _rescue_and_trash(item, entry, result, need_skill=need_skill)
+            if err:
+                return err
+    return None
+
+
+def _run_installed(item: ApplyItem, options: ApplyOptions) -> SkillResult:
+    name = item.decision.name
+    if item.needs(ACT_INSTALL):
+        scope = resolve_scope(project=False)
+        if isinstance(scope, CliError):
+            return SkillResult(name, error=scope)
+        opts = TargetOptions(
+            eu=options.eu,
+            confirm=options.confirm,
+            command="install",
+            repeat_flags=("--eu",) if options.eu else (),
+        )
+        return _install_one(
+            name, item.skill or CliError(KIND_NOT_FOUND, name), opts, scope, False
+        )
+    result = SkillResult(name)
+    change = unshelve_skill(name)
+    if isinstance(change, CliError):
+        result.error = change
+    else:
+        result.unshelved_from = change.topic
+        result.notes += change.notes
+    return result
+
+
+def _run_shelved(item: ApplyItem, options: ApplyOptions) -> SkillResult:
+    name, topic = item.decision.name, str(item.decision.topic)
+    result = SkillResult(name)
+    scope = resolve_scope(project=False, for_install=False)
+    if isinstance(scope, CliError):
+        result.error = scope
+        return result
+    result.error = _clear_real_folders(item, scope.folders, result, need_skill=True)
+    if result.error:
+        return result
+    flags = (f"--shelf={topic}",) + (("--eu",) if options.eu else ())
+    req = ShelveRequest(
+        name,
+        topic,
+        eu=options.eu,
+        confirm=options.confirm,
+        repeat_flags=flags,
+    )
+    change = shelve_skill(req)
+    if isinstance(change, CliError):
+        result.error = change
+        return result
+    result.links = (
+        [change.shelf_link] if change.shelf_link else []
+    ) + change.uninstalled
+    result.notes += change.notes
+    return result
+
+
+def _remove_leftovers(item: ApplyItem, result: SkillResult) -> CliError | None:
+    """The leftover entries of a name nothing else holds: links go to the trash, a real
+    folder is rescued first when no source skill stands behind it (R24g, R27b)."""
+    name = item.decision.name
+    for left in item.leftovers:
+        if not left.is_link and item.copy_only:
+            dest, err = _rescue_copy(name, left.entry)
+            if err or dest is None:
+                return err
+            result.notes.append(
+                f"kept a copy of {home_short(left.entry)} in {home_short(dest)}"
+            )
+        err = _trash_entry(
+            name, left.entry, action="leftover_remove", notes=result.notes
+        )
+        if err:
+            return err
+    return None
+
+
+def _run_library(item: ApplyItem, options: ApplyOptions) -> SkillResult:
+    name = item.decision.name
+    result = SkillResult(name)
+    scope = resolve_scope(project=False, for_install=False)
+    if isinstance(scope, CliError):
+        result.error = scope
+        return result
+    if item.needs(ACT_UNSHELVE):
+        change = unshelve_skill(name, release=False)
+        if isinstance(change, CliError):
+            result.error = change
+            return result
+        result.unshelved_from = change.topic
+    result.links = uninstall_from_folders(
+        name, [f for f in scope.folders if _entry_kind(f / name) == "link"]
+    )
+    result.error = result.failure or _clear_real_folders(
+        item, scope.folders, result, need_skill=False
+    )
+    if result.error:
+        return result
+    result.error = _remove_leftovers(item, result)
+    result.notes += release_vetted_copies(name)
+    return result
+
+
+_RUNNERS = {
+    TIER_INSTALLED: _run_installed,
+    TIER_SHELVED: _run_shelved,
+    TIER_LIBRARY: _run_library,
+}
+
+
+def _run_item(item: ApplyItem, options: ApplyOptions) -> SkillResult:
+    try:
+        return _RUNNERS[item.decision.tier](item, options)
+    except OSError as err:
+        return SkillResult(
+            item.decision.name, error=_interrupted("apply", item.decision.name, err)
+        )
+
+
+def _library_scans(items: list[ApplyItem]) -> list[Skill]:
+    """The library skills the plan installs or shelves: each goes through the gate."""
+    return [
+        i.skill
+        for i in items
+        if i.skill is not None
+        and i.skill.source == "library"
+        and i.needs(ACT_INSTALL, ACT_SHELVE)
+    ]
+
+
+def run_apply(
+    items: list[ApplyItem], options: ApplyOptions
+) -> list[SkillResult] | CliError:
+    """Make the planned changes, one decision after another; a decision that fails
+    does not stop the others (R27). Before any change: the trash command (R27b), the
+    managed folders, and the owner's yes for the library skills it scans (R46)."""
+    if not trash_available():
+        return CliError(
+            KIND_PRECONDITION_FAILED,
+            "apply --go needs the 'trash-put' command, so nothing was changed",
+            hint="Install trash-cli: it keeps removed folders restorable",
+        )
+    problems = managed_folder_problems()
+    if problems:
+        return CliError(KIND_PRECONDITION_FAILED, f"{problems[0]}; nothing was changed")
+    library = _library_scans(items)
+    if library:
+        gate = TargetOptions(eu=options.eu, confirm=options.confirm, command="install")
+        require_library_yes("apply", library, gate)
+    return [_run_item(item, options) for item in items]
+
+
+# The command
+
+
+def _plan_text(items: list[ApplyItem]) -> str:
+    lines = [f"{i.decision.name}: {c.text}" for i in items for c in i.changes]
+    lines += [f"{i.decision.name}: {n}" for i in items for n in i.notes]
+    return "\n".join(lines)
+
+
+def _result_text(results: list[SkillResult]) -> str:
+    lines = [line for r in results for line in _link_lines(r)]
+    lines += [f"{r.skill}: {note}" for r in results for note in r.notes]
+    for r in results:
+        if r.unshelved_from:
+            lines.append(
+                f"{r.skill}: taken off the shelf {SHELF_PREFIX}{r.unshelved_from}"
+            )
+    return "\n".join(lines)
+
+
+def cmd_apply(args: argparse.Namespace) -> int:
+    """`apply <file> [--go]`: print the plan, and with `--go` make it (R27)."""
+    items = build_apply_plan(Path(args.file))
+    if isinstance(items, CliError):
+        return fail(items)
+    go = args.go and not run_context().dry_run
+    data: dict[str, object] = {
+        "go": go,
+        "dry_run": run_context().dry_run,
+        "plan": [i.as_dict() for i in items],
+        "results": [],
+        "failed": 0,
+    }
+    if not go:
+        text = _plan_text(items) or "Nothing to change"
+        if items:
+            text += "\nNothing was changed; run again with --go to make these changes"
+        emit_result(data, text)
+        return EXIT_OK
+    results = run_apply(items, ApplyOptions(eu=args.eu, confirm=args.confirm))
+    if isinstance(results, CliError):
+        return fail(results)
+    data["results"] = [r.as_dict() for r in results]
+    data["failed"] = sum(1 for r in results if r.failure)
+    emit_result(data, _result_text(results) or "Nothing to change")
+    failure = _failure_error("apply", results)
+    return fail(failure) if failure else EXIT_OK
+
+
+register_command_meta(
+    "apply",
+    CommandMeta(
+        effects="idempotent",
+        confirm=True,
+        output={
+            "type": "object",
+            "required": ["go", "dry_run", "plan", "results", "failed"],
+            "properties": {
+                "go": {"type": "boolean"},
+                "dry_run": {"type": "boolean"},
+                "failed": {"type": "integer"},
+                "plan": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["skill", "decision", "changes", "notes"],
+                        "properties": {
+                            "skill": {"type": "string"},
+                            "decision": {
+                                "type": "string",
+                                "enum": list(DECISION_TIERS),
+                            },
+                            "shelf": {"type": "string"},
+                            "notes": {"type": "array", "items": {"type": "string"}},
+                            "changes": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "required": ["action", "folder", "text"],
+                                    "properties": {
+                                        "action": {"type": "string"},
+                                        "folder": {"type": "string"},
+                                        "text": {"type": "string"},
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+                "results": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["skill", "ok", "links"],
+                        "properties": {
+                            "skill": {"type": "string"},
+                            "ok": {"type": "boolean"},
+                            "target": {"type": "string"},
+                            "unshelved_from": {"type": "string"},
+                            "notes": {"type": "array", "items": {"type": "string"}},
+                            "links": {"type": "array", "items": _LINK_RESULT_SCHEMA},
+                            "error": {
+                                "type": "object",
+                                "required": ["kind", "message"],
+                                "properties": {
+                                    "kind": {"type": "string"},
+                                    "message": {"type": "string"},
+                                    "hint": {"type": "string"},
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+        output_description=(
+            "The plan, one entry per decision that has changes left (R27c), and with "
+            "--go the result per skill as `install` gives it. Written also when a "
+            "skill failed."
+        ),
+        exit_codes={
+            "1": "failure: a change failed, no trash command, or a library skill "
+            "needs the owner's yes (R46)",
+            "2": "usage error: the decisions file or one of its entries is refused "
+            "(R27d); nothing was changed",
+        },
+    ),
+)
+
+
 # --- Main ---
 
 # One _add_<cmd>_parser(sub) function per command, registered by the decorator
@@ -8895,9 +10163,50 @@ def _add_remove_parser(sub: _SubParsers) -> None:
 
 @_parser_builder
 def _add_update_parser(sub: _SubParsers) -> None:
-    p = sub.add_parser("update", help="update library repos")
-    p.add_argument("name", nargs="?", help="specific repo (default: all)")
+    p = sub.add_parser(
+        "update", help="fetch library clones and re-scan the skills that changed"
+    )
+    p.add_argument("repo", nargs="?", help="specific clone (default: every git clone)")
+    p.add_argument(
+        "--force",
+        action="store_true",
+        help="skip both scans: changed skills are taken in as they are",
+    )
+    p.add_argument(
+        "--eu",
+        action="store_true",
+        help="send the model scan to OpenRouter's EU endpoint",
+    )
     p.set_defaults(func=cmd_update, writes=True)
+
+
+@_parser_builder
+def _add_apply_parser(sub: _SubParsers) -> None:
+    p = sub.add_parser(
+        "apply",
+        help="show, or with --go make, the tier changes of a decisions file",
+        description=(
+            "Read a decisions file and print one line per change it needs now. "
+            "With --go make the changes: real folders go to the trash, a copy of a "
+            "copy-only skill stays in the rescued folder, and library skills go "
+            "through the scans (they need --yes)."
+        ),
+    )
+    p.add_argument("file", help="the decisions file (JSON)")
+    p.add_argument(
+        "--go", action="store_true", help="make the changes instead of printing them"
+    )
+    p.add_argument(
+        "--confirm",
+        action="store_true",
+        help="confirm stored warn or incomplete results this run reuses",
+    )
+    p.add_argument(
+        "--eu",
+        action="store_true",
+        help="send the model scan to OpenRouter's EU endpoint",
+    )
+    p.set_defaults(func=cmd_apply, writes=True)
 
 
 @_parser_builder
@@ -9132,11 +10441,16 @@ def _run(argv: Sequence[str]) -> int:
         format="%(levelname)s: %(message)s",
     )
 
-    writes = getattr(args, "writes", False)
+    # `apply` without --go only prints its plan (R27), so it writes nothing.
+    writes = getattr(args, "writes", False) and not (
+        args.command == "apply" and not (args.go and not args.dry_run)
+    )
     if writes and _refuse_unsafe_managed_folders():
         return 1
     if args.command == "remove" and not require_trash("remove"):
         return 1  # R27b: before the migration moves anything
+    if writes and args.command == "apply" and not require_trash("apply"):
+        return 1  # R27b, R41: before the migration moves anything
     # R48: only a command that writes (set_defaults(writes=True)) moves old folders.
     # A preview (--dry-run) writes nothing, the migration included.
     if writes and not run_context().dry_run and migrate_old_layout():
