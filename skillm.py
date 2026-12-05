@@ -7,6 +7,7 @@ Discovery:    path, list, info
 Install:      install, uninstall, confirm
 Shelves:      shelve, unshelve
 Library:      add, remove, update
+Dashboard:    dashboard
 Infra:        doctor, schema
 """
 # PYTHON_ARGCOMPLETE_OK
@@ -22,6 +23,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -37,12 +39,13 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 if sys.platform != "win32":
     import fcntl
 from pathlib import Path
 from typing import Any, NoReturn
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse, urlsplit
 
 try:
     import argcomplete  # pyright: ignore[reportMissingImports]  # optional
@@ -127,6 +130,11 @@ class Paths:
     def old_shelf(self) -> Path:
         """Pre-0.2 shelf place, only read by the layout migration."""
         return self.agents / "shelf"
+
+    @property
+    def listing(self) -> Path:
+        """The last Skills total typed into the dashboard, with its date (R24c)."""
+        return self.skillm / "listing.json"
 
 
 def get_paths() -> Paths:
@@ -1805,7 +1813,11 @@ def _link_text(link: Path) -> str:
 
 
 def _unlink_one(
-    name: str, folder: Path, dry_run: bool, action: str = "uninstall"
+    name: str,
+    folder: Path,
+    dry_run: bool,
+    action: str = "uninstall",
+    log_it: bool = True,
 ) -> LinkResult:
     link = folder / name
     if not os.path.lexists(link):
@@ -1822,7 +1834,7 @@ def _unlink_one(
         detail = getattr(err, "strerror", None) or err
         message = f"cannot remove {home_short(link)}: {detail}"
         return LinkResult(folder, link, LINK_FAILED, message)
-    problem = _log_change(action, name, folder, target)
+    problem = _log_change(action, name, folder, target) if log_it else None
     if problem:
         return LinkResult(folder, link, LINK_FAILED, problem)
     return LinkResult(folder, link, LINK_REMOVED)
@@ -1834,14 +1846,16 @@ def uninstall_from_folders(
     *,
     dry_run: bool = False,
     action: str = "uninstall",
+    log_it: bool = True,
 ) -> list[LinkResult]:
     """Remove the links named `name` from every folder; one result per folder (R9).
 
     A real folder or file with that name is left alone (`not_a_link`); a folder
     without the name is `absent`. Every link removed is logged (R26a) under `action`
-    (`unshelve` for the shelf link folder).
+    (`unshelve` for the shelf link folder), unless `log_it` is False: a caller that
+    writes one line for the whole change (the dashboard) logs it itself.
     """
-    return [_unlink_one(name, folder, dry_run, action) for folder in folders]
+    return [_unlink_one(name, folder, dry_run, action, log_it) for folder in folders]
 
 
 def _failure_error(command: str, results: list[SkillResult]) -> CliError | None:
@@ -6398,7 +6412,12 @@ def _other_stored_result(skill: Skill, record: ModelScanRecord, named: str) -> C
     )
 
 
-def _confirm_store(skill: Skill, clone: str, seen: ModelScanRecord) -> int:
+def store_confirmation(
+    skill: Skill, clone: str, seen: ModelScanRecord
+) -> ModelScanRecord | CliError:
+    """Store the owner's confirmation of the result `seen` and log it (R10j, R26a);
+    the error when the stored result changed meanwhile or the lock cannot be written.
+    `confirm` and the dashboard's confirm control share it."""
     stamp = _now()
     try:
         with locked_lock() as lock:
@@ -6412,7 +6431,7 @@ def _confirm_store(skill: Skill, clone: str, seen: ModelScanRecord) -> int:
             confirm_model_scan(entry, stamp)  # type: ignore[arg-type]
             record = now
     except (CopyError, LockFileError, ValueError, OSError) as exc:
-        return fail(CliError(KIND_OPERATION_FAILED, f"'{skill.name}': {exc}"))
+        return CliError(KIND_OPERATION_FAILED, f"'{skill.name}': {exc}")
     problem = _log_change(
         "confirm",
         skill.name,
@@ -6421,6 +6440,13 @@ def _confirm_store(skill: Skill, clone: str, seen: ModelScanRecord) -> int:
     )
     if problem:
         log.warning(problem)
+    return record
+
+
+def _confirm_store(skill: Skill, clone: str, seen: ModelScanRecord) -> int:
+    record = store_confirmation(skill, clone, seen)
+    if isinstance(record, CliError):
+        return fail(record)
     return _confirm_report(skill, record, changed=True)
 
 
@@ -11051,6 +11077,1827 @@ register_command_meta(
 )
 
 
+# --- Dashboard ---
+# The page server (R23, R23b) and every change the Review tab can make (R24 to R24h,
+# R45). The logic is here and in the install, shelf and scan-gate functions it calls;
+# the page (further down) only shows what these return and posts the owner's clicks, so
+# the tests cover the behavior without a browser. A click counts as the owner's yes
+# (R46): it runs the same gate as `install --yes`, and a refusal comes back as data.
+
+DASHBOARD_TOKEN_HEADER = "X-Skillm-Token"
+DASHBOARD_JSON_CSP = "default-src 'none'; frame-ancestors 'none'"
+DASHBOARD_BODY_MAX = 64 * 1024  # a request body over this is refused
+DASHBOARD_NOTE_MAX = 2000
+DASHBOARD_HINT_MAX = 300
+DASHBOARD_TEXT_MAX = 256 * 1024  # the most of a SKILL.md the page shows
+DASHBOARD_TOTAL_MAX = 10_000_000  # tokens: the largest Skills total accepted
+LISTING_VERSION = 1  # listing.json: {"version": 1, "skills_total_tokens": n, "date": s}
+LISTING_CHARS_PER_PERCENT = 30_000  # R24c: characters of listing per 1 % of the share
+LISTING_DEFAULT_FRACTION = 0.01  # R24c: the share when the setting is unset
+LISTING_SETTING = "skillListingBudgetFraction"
+TIERS = (TIER_INSTALLED, TIER_SHELVED, TIER_LIBRARY)
+_RESULT_ID_RE = re.compile(r"^[0-9a-f]{12}$")
+
+# What one click came to.
+ST_DONE = "done"
+ST_UNCHANGED = "unchanged"  # the click named the current tier
+ST_REFUSED = "refused"  # nothing was changed; the reason is in `message`
+ST_CONFIRM_TRASH = "confirm_trash"  # a real folder: ask first (R24a, R27b)
+ST_FLAGGED = "flagged"  # an unconfirmed warn or incomplete: confirm or cancel (R24e)
+ST_BLOCKED = "blocked"  # a scanner refused the skill (R24e)
+ST_FAILED = "failed"
+ST_BUSY = "busy"  # another change is running, or the page is stopping
+
+
+@dataclass(frozen=True)
+class ChangeRequest:
+    """One tier click: the row as the page shows it, and the tier asked for."""
+
+    name: str
+    shown_tier: str
+    shown_folder: str
+    tier: str
+    topic: str | None = None
+    hint: str | None = None
+    trash_ok: bool = False  # the owner answered the trash prompt (R24a)
+    result_id: str | None = None  # the stored result the owner confirmed (R24e)
+
+
+@dataclass
+class ChangeResult:
+    status: str
+    message: str = ""
+    notes: list[str] = field(default_factory=list)
+    scan: dict[str, object] | None = None
+    undo: dict[str, object] | None = None
+    no_undo: str | None = None  # why there is no undo, shown instead (R24f)
+    row: dict[str, object] | None = None
+    removed: bool = False  # a leftover that is gone (R24g)
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "status": self.status,
+            "message": self.message,
+            "notes": self.notes,
+            "scan": self.scan,
+            "undo": self.undo,
+            "no_undo": self.no_undo,
+            "row": self.row,
+            "removed": self.removed,
+        }
+
+
+def _refused(message: str, status: str = ST_REFUSED) -> ChangeResult:
+    return ChangeResult(status, message)
+
+
+def _optional_text(body: Mapping[str, object], key: str, limit: int) -> str | None:
+    value = body.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or len(value) > limit:
+        raise ValueError(f"'{key}' must be text of at most {limit} characters")
+    return value
+
+
+def parse_change_request(body: Mapping[str, object]) -> ChangeRequest | str:
+    """A change request from a page's JSON body, or why it is not one."""
+    name, tier = body.get("name"), body.get("tier")
+    shown_tier, folder = body.get("shown_tier"), body.get("shown_folder")
+    if not isinstance(name, str) or not safe_folder_name(name):
+        return "'name' is not a skill name"
+    if tier not in TIERS or shown_tier not in TIERS:
+        return "'tier' and 'shown_tier' must be installed, shelved or library"
+    if not isinstance(folder, str) or not folder or len(folder) > 4096:
+        return "'shown_folder' must be the folder the row shows"
+    try:
+        topic = _optional_text(body, "topic", 64)
+        hint = _optional_text(body, "hint", DASHBOARD_HINT_MAX)
+        result_id_text = _optional_text(body, "result_id", 12)
+    except ValueError as err:
+        return str(err)
+    if tier == TIER_SHELVED and (topic is None or not _TOPIC_RE.match(topic)):
+        return "a click on shelved needs a topic: lowercase letters, digits, hyphens"
+    if result_id_text is not None and not _RESULT_ID_RE.match(result_id_text):
+        return "'result_id' is not a result id"
+    return ChangeRequest(
+        name,
+        str(shown_tier),
+        folder,
+        str(tier),
+        topic if tier == TIER_SHELVED else None,
+        hint if tier == TIER_SHELVED else None,
+        body.get("trash_ok") is True,
+        result_id_text,
+    )
+
+
+@contextmanager
+def _click_is_yes() -> Iterator[None]:
+    """The owner's click is the `--yes` the gate asks for (R46, D58): the context says
+    so for the length of one change, then goes back."""
+    before = run_context()
+    set_run_context(
+        RunContext(json_output=before.json_output, yes=True, argv=before.argv)
+    )
+    try:
+        yield
+    finally:
+        set_run_context(before)
+
+
+# Where a name is now
+
+
+def _places_for(name: str) -> list[_Place]:
+    """Every place `name` is found as a Review row sees it: install folders, the
+    shelf, leftover folders (R24)."""
+    state = load_shelf_state()
+    if isinstance(state, CliError):
+        state = ShelfState()
+    shelf_names = {f"{SHELF_PREFIX}{t}" for t in state.topics()}
+    places = _install_places(shelf_names) + _shelf_places(state) + _leftover_places()
+    return [p for p in places if p.name == name]
+
+
+def _main_place(places: Sequence[_Place]) -> _Place | None:
+    """The place the row of these places shows: installed, then shelved, then
+    leftover, and the shared-name rule (R3) within the group (see `_row_for`)."""
+    for kind in (TIER_INSTALLED, TIER_SHELVED, TIER_LEFTOVER):
+        group = [p for p in places if p.kind == kind]
+        if group:
+            return min(group, key=_place_priority)
+    return None
+
+
+def _row_is_stale(req: ChangeRequest, main: _Place | None) -> str | None:
+    """R24a: why the row no longer matches the disk, else None."""
+    if main is None:
+        if req.shown_tier == TIER_LIBRARY:
+            return None
+        return f"'{req.name}' is no longer in an install folder or on a shelf"
+    if main.kind == TIER_LEFTOVER:
+        return f"'{req.name}' is a leftover row: it has no tier control"
+    if main.kind != req.shown_tier or not _same_folder(main.resolved, req.shown_folder):
+        return (
+            f"'{req.name}' is now {main.kind} from {home_short(main.resolved)}, but "
+            f"the row shows {req.shown_tier} from {home_short(Path(req.shown_folder))}"
+        )
+    return None
+
+
+def _pick_target(name: str, shown_folder: str) -> Skill | str:
+    """The skill a click on a row installs or shelves: the one the shared-name rule
+    (R3) picks, refused when its folder is not the one the row shows (R24a)."""
+    found = find_all_by_name(name)
+    if not found:
+        return f"'{name}' is in no source, rescued folder or library any more"
+    picked = min(found, key=_skill_priority)
+    expected = _expected_target(picked)
+    if not _same_folder(expected, shown_folder):
+        return (
+            f"'{name}' now resolves to {home_short(expected)}, but the row shows "
+            f"{home_short(Path(shown_folder))}"
+        )
+    return picked
+
+
+def _previous_choice(main: _Place | None, state: ShelfState) -> dict[str, object]:
+    """The tier a change leaves, in the form an undo asks for (R24f)."""
+    if main is not None and main.kind == TIER_SHELVED:
+        entry = state.entries.get(main.name)
+        return {
+            "tier": TIER_SHELVED,
+            "topic": main.topic,
+            "hint": entry.hint if entry else None,
+        }
+    if main is not None and main.kind == TIER_INSTALLED:
+        return {"tier": TIER_INSTALLED}
+    return {"tier": TIER_LIBRARY}
+
+
+# Errors from the gate and the install and shelf functions
+
+
+def _scan_details(skill: Skill) -> dict[str, object] | None:
+    """The stored model-scan result of a library skill, for the page (R24e)."""
+    clone = library_repo_name(skill)
+    if clone is None:
+        return None
+    try:
+        entry = load_lock().skills.get(lock_key(clone, skill.name))
+    except (CopyError, LockFileError):
+        return None
+    record = entry.model_scan if entry else None
+    if record is None:
+        return None
+    return {
+        "scanner": "model",
+        "verdict": record.verdict,
+        "result_id": result_id(record),
+        "findings": [scanner_text(x) for x in _finding_lines(record.arms)],
+        "notes": [scanner_text(x) for x in _note_lines(record.arms)],
+        "scanned_at": record.time,
+        "confirmed_at": record.confirmed_at,
+    }
+
+
+def _error_result(err: CliError, skill: Skill | None) -> ChangeResult:
+    """What a CliError from the gate or a command function means on the page."""
+    message = scanner_text(err.message)
+    context = err.context or {}
+    if err.kind in (KIND_SCAN_FLAGGED, KIND_CONFLICT) and "result_id" in context:
+        scan = _scan_details(skill) if skill else None
+        return ChangeResult(ST_FLAGGED, message, scan=scan)
+    if err.kind == KIND_SCAN_BLOCKED:
+        scan = _scan_details(skill) if skill else None
+        if context.get("scanner") == "rule" or scan is None:
+            lines = [scanner_text(x) for x in (err.hint or "").splitlines()]
+            scan = {"scanner": context.get("scanner", "rule"), "findings": lines}
+        return ChangeResult(ST_BLOCKED, message, scan=scan)
+    return ChangeResult(ST_FAILED, message, notes=_hint_lines(err))
+
+
+def _hint_lines(err: CliError) -> list[str]:
+    return [scanner_text(x) for x in (err.hint or "").splitlines() if x.strip()]
+
+
+def _log_click(
+    action: str, name: str, folders: Sequence[Path], target: str
+) -> str | None:
+    """One action-log line for the whole click (R26a); the problem text when it
+    cannot be written. `folder` holds every folder the click changed, joined by the
+    path separator."""
+    folder = os.pathsep.join(os.path.abspath(f) for f in folders)
+    try:
+        append_action_log(action, name, folder, target)
+    except OSError as err:
+        return f"the action log cannot be written: {err.strerror or err}"
+    return None
+
+
+# Real folders (R24a, R27b)
+
+
+def _trash_gate(req: ChangeRequest, real: Sequence[_Place]) -> ChangeResult | None:
+    """Before a real folder in an install folder leaves it: the refusal, or the
+    question the page asks first, or None when the owner has answered yes."""
+    found = find_all_by_name(req.name)
+    if found:
+        where = home_short(min(found, key=_skill_priority).path)
+        return _refused(
+            f"'{req.name}' also resolves to {where}, not to the real folder"
+        )
+    skill = find_skill(real[0].resolved)
+    if skill is None or skill.name != req.name:
+        return _refused(
+            f"the SKILL.md in {home_short(real[0].entry)} names the skill "
+            f"'{skill.name if skill else '?'}', not '{req.name}': move it by hand"
+        )
+    if not trash_available():
+        return _refused(
+            "no 'trash-put' command found, so nothing was changed (install trash-cli)"
+        )
+    dest = get_paths().rescued / req.name
+    if os.path.lexists(dest) and _tree_digest(dest) != _tree_digest(real[0].resolved):
+        return _refused(
+            f"{home_short(dest)} already holds a different copy; nothing was changed"
+        )
+    if not req.trash_ok:
+        folders = ", ".join(home_short(p.entry) for p in real)
+        return ChangeResult(
+            ST_CONFIRM_TRASH,
+            f"{folders} is a real folder: it goes to the trash, and a copy stays in "
+            f"{home_short(dest)}",
+        )
+    return None
+
+
+def rescue_real_folders(name: str, real: Sequence[_Place]) -> CliError | None:
+    """R27b: copy a real folder to `rescued/<name>` (slice 10's `_rescue_copy`), where
+    it counts as the owner's own skill, then send every real folder of that name in
+    the install folders to the trash. The copy is in place before the first goes."""
+    dest, err = _rescue_copy(name, real[0].resolved)
+    if err or dest is None:
+        return err
+    for place in real:
+        if not trash_path(place.entry):
+            return CliError(
+                KIND_OPERATION_FAILED,
+                f"{home_short(place.entry)} could not go to the trash; the copy is "
+                f"in {home_short(dest)}",
+            )
+    return None
+
+
+# The three directions of a click
+
+
+_REAL_FOLDER_NO_UNDO = (
+    "a real folder went to the trash: it comes back only from the trash or from the "
+    "copy kept in the rescued folder"
+)
+
+
+def _leave_places(
+    req: ChangeRequest, places: Sequence[_Place], notes: list[str]
+) -> ChangeResult | None:
+    """Take `req.name` off the shelf and out of the install folders; the failure, or
+    None when it is out. Real folders are rescued last (R27b), links first."""
+    installed = [p for p in places if p.kind == TIER_INSTALLED]
+    links = [p for p in installed if p.is_link]
+    real = [p for p in installed if not p.is_link]
+    if any(p.kind == TIER_SHELVED for p in places):
+        change = unshelve_skill(req.name, release=False)
+        if isinstance(change, CliError):
+            return _error_result(change, None)
+        notes.append(f"taken off the shelf '{change.topic}'")
+    failed = _unlink_places(req.name, links, notes) if links else None
+    if failed or not real:
+        return failed
+    problem = rescue_real_folders(req.name, real)
+    if problem:
+        return _error_result(problem, None)
+    notes.append(f"copy kept in {home_short(get_paths().rescued / req.name)}")
+    return None
+
+
+def _to_library(
+    req: ChangeRequest, places: Sequence[_Place], previous: dict[str, object]
+) -> ChangeResult:
+    """R24a: off installed or off the shelf. Links go; a real folder goes to the
+    trash with a copy kept; one `uninstall` line covers the click (R26a)."""
+    real = [p for p in places if p.kind == TIER_INSTALLED and not p.is_link]
+    early = _trash_gate(req, real) if real else None
+    if early:
+        return early
+    notes: list[str] = []
+    failed = _leave_places(req, places, notes)
+    if failed:
+        return failed
+    notes += release_vetted_copies(req.name)
+    result = ChangeResult(ST_DONE, f"'{req.name}' is in the library", notes=notes)
+    if real:
+        result.no_undo = _REAL_FOLDER_NO_UNDO
+    else:
+        result.undo = {"name": req.name, "shown_tier": TIER_LIBRARY, **previous}
+    return result
+
+
+def _unlink_places(
+    name: str, links: Sequence[_Place], notes: list[str]
+) -> ChangeResult | None:
+    """Remove the links of `name` from their install folders and log one line."""
+    target = _link_text(links[0].entry)
+    results = uninstall_from_folders(
+        name, [p.root for p in links], action="uninstall", log_it=False
+    )
+    failed = [r for r in results if r.status == LINK_FAILED]
+    if failed:
+        return ChangeResult(ST_FAILED, failed[0].message)
+    removed = [r.folder for r in results if r.status == LINK_REMOVED]
+    if removed:
+        problem = _log_click("uninstall", name, removed, target)
+        if problem:
+            notes.append(problem)
+    return None
+
+
+def _to_installed(
+    req: ChangeRequest, picked: Skill, previous: dict[str, object]
+) -> ChangeResult:
+    """R24a: install into the global install folders, as `install --yes` does; a
+    library skill goes through the scan gate first (R24e)."""
+    scope = resolve_scope(project=False)
+    if isinstance(scope, CliError):
+        return _error_result(scope, picked)
+    done = _install_one(req.name, picked, TargetOptions(), scope, False)
+    if done.error:
+        return _error_result(done.error, picked)
+    failure = done.failure or next(
+        (
+            CliError(KIND_CONFLICT, x.message)
+            for x in done.links
+            if x.status == LINK_NOT_A_LINK
+        ),
+        None,
+    )
+    if failure:
+        return ChangeResult(ST_FAILED, scanner_text(failure.message), notes=done.notes)
+    notes = [scanner_text(n) for n in done.notes]
+    if done.unshelved_from:
+        notes.append(f"taken off the shelf '{done.unshelved_from}'")
+    return ChangeResult(
+        ST_DONE,
+        f"'{req.name}' is installed",
+        notes=notes,
+        undo={"name": req.name, "shown_tier": TIER_INSTALLED, **previous},
+    )
+
+
+def _to_shelved(
+    req: ChangeRequest, picked: Skill, previous: dict[str, object]
+) -> ChangeResult:
+    """R24a: put the skill on the topic the owner picked, as `shelve --yes` does."""
+    request = ShelveRequest(
+        picked.name,
+        req.topic or "",
+        from_repo=skill_repo_name(picked),
+        hint=req.hint,
+    )
+    change = shelve_skill(request)
+    if isinstance(change, CliError):
+        return _error_result(change, picked)
+    notes = [scanner_text(n) for n in change.notes]
+    notes += [
+        f"{home_short(f.path)}: {f.length} of {SHELF_DESCRIPTION_LIMIT} characters"
+        for f in change.shelves
+        if f.status == "written"
+    ]
+    return ChangeResult(
+        ST_DONE,
+        change.text(False).splitlines()[0],
+        notes=notes,
+        undo={"name": req.name, "shown_tier": TIER_SHELVED, **previous},
+    )
+
+
+def _confirm_step(req: ChangeRequest, picked: Skill) -> ChangeResult | None:
+    """R24e: the owner's click on confirm stores the confirmation of the result the
+    page showed, as `skillm confirm` does; None when there is nothing to do or it is
+    stored, else why the change must not go on."""
+    if req.result_id is None or picked.source != "library":
+        return None
+    clone = library_repo_name(picked)
+    if clone is None:
+        return _refused(f"'{picked.name}' is not in the library")
+    try:
+        entry = load_lock().skills.get(lock_key(clone, picked.name))
+    except (CopyError, LockFileError) as exc:
+        return ChangeResult(ST_FAILED, f"'{picked.name}': {exc}")
+    record = entry.model_scan if entry else None
+    problem = _confirm_problem(picked, record)
+    if problem:
+        return ChangeResult(ST_FAILED, problem.message)
+    assert record is not None
+    if req.result_id != result_id(record):
+        other = _other_stored_result(picked, record, req.result_id)
+        return _error_result(other, picked)
+    if record.confirmed_at:
+        return None
+    stored = store_confirmation(picked, clone, record)
+    if isinstance(stored, CliError):
+        return ChangeResult(ST_FAILED, stored.message)
+    return None
+
+
+# Notes, the listing figure, a SKILL.md, a leftover
+
+
+def save_note(name: str, text: str) -> ChangeResult:
+    """R24a: a note is saved at once in `notes.json` (format of `read_notes`); an empty
+    text removes it. A notes file that cannot be read is never overwritten."""
+    if not safe_folder_name(name):
+        return _refused("'name' is not a skill name")
+    if len(text) > DASHBOARD_NOTE_MAX:
+        return _refused(f"a note is at most {DASHBOARD_NOTE_MAX} characters")
+    notes, problem = read_notes()
+    if problem:
+        return ChangeResult(ST_FAILED, f"{problem}; the note was not saved")
+    stripped = text.strip()
+    if stripped:
+        notes[name] = stripped
+    else:
+        notes.pop(name, None)
+    path = get_paths().notes
+    document = {"version": NOTES_VERSION, "notes": dict(sorted(notes.items()))}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write(
+            path, json.dumps(document, indent=2, ensure_ascii=False) + "\n", 0o600
+        )
+    except OSError as err:
+        return ChangeResult(ST_FAILED, f"the note was not saved: {err.strerror or err}")
+    return ChangeResult(ST_DONE, "note saved" if stripped else "note removed")
+
+
+def read_listing_total() -> tuple[int | None, str | None]:
+    """The last Skills total typed in and its date (R24c); (None, None) when none."""
+    data, problem = read_untrusted_json(get_paths().listing)
+    if problem or not isinstance(data, dict) or data.get("version") != LISTING_VERSION:
+        return None, None
+    total, date = data.get("skills_total_tokens"), data.get("date")
+    if isinstance(total, int) and not isinstance(total, bool) and total >= 0:
+        return total, date if isinstance(date, str) else None
+    return None, None
+
+
+def save_listing_total(total: object) -> ChangeResult:
+    """R24c, D104: keep the typed-in Skills total with today's date."""
+    if isinstance(total, bool) or not isinstance(total, int):
+        return _refused("the Skills total is a whole number of tokens")
+    if not 0 <= total <= DASHBOARD_TOTAL_MAX:
+        return _refused(f"the Skills total is between 0 and {DASHBOARD_TOTAL_MAX}")
+    path = get_paths().listing
+    document = {
+        "version": LISTING_VERSION,
+        "skills_total_tokens": total,
+        "date": _now(),
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write(path, json.dumps(document, indent=2) + "\n", 0o600)
+    except OSError as err:
+        return ChangeResult(
+            ST_FAILED, f"the figure was not saved: {err.strerror or err}"
+        )
+    return ChangeResult(ST_DONE, "figure saved")
+
+
+def _budget_fraction() -> tuple[float, str | None]:
+    """The share of the context the listing may use, from Claude Code's user settings
+    (R24c, R28: only this key is read), and a note when the setting is unusable."""
+    data, problem = read_untrusted_json(get_paths().claude_config / "settings.json")
+    if problem:
+        return LISTING_DEFAULT_FRACTION, f"{problem}; the default budget of 1 % is used"
+    value = data.get(LISTING_SETTING) if isinstance(data, dict) else None
+    if value is None:
+        return LISTING_DEFAULT_FRACTION, None
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not 0 < value <= 1
+    ):
+        return LISTING_DEFAULT_FRACTION, (
+            f"{LISTING_SETTING} is not a share between 0 and 1; the default budget "
+            "of 1 % is used"
+        )
+    return float(value), None
+
+
+def shelf_topics() -> list[dict[str, object]]:
+    """Each topic shelf with its description length out of the limit (R24h)."""
+    state = load_shelf_state()
+    if isinstance(state, CliError):
+        return []
+    found: list[dict[str, object]] = []
+    for topic in state.topics():
+        live = live_entries(state, topic)
+        lead = state.lead(topic)
+        lengths = {
+            form: len(shelf_description(form, lead, live)) if live else 0
+            for form in (SHELF_FORM_SHARED, SHELF_FORM_CLAUDE)
+        }
+        found.append(
+            {
+                "topic": topic,
+                "skills": len(live),
+                "limit": SHELF_DESCRIPTION_LIMIT,
+                "lengths": lengths,
+            }
+        )
+    return found
+
+
+def listing_bar(rows: Sequence[Mapping[str, Any]]) -> dict[str, object]:
+    """The listing bar of R24c, in estimated tokens: what `skillm` manages, the typed
+    Skills total, the rest that is not `skillm`'s, and the budget."""
+    claude = str(get_paths().claude_skills)
+    installed = sum(
+        r["tokens"] or 0
+        for r in rows
+        if r["tier"] == TIER_INSTALLED and claude in r["install_folders"]
+    )
+    shelves = 0
+    if get_paths().claude_config.is_dir():
+        for shelf in shelf_topics():
+            if shelf["skills"]:
+                label = len(f"- {SHELF_PREFIX}{shelf['topic']}")
+                lengths = shelf["lengths"]
+                assert isinstance(lengths, dict)
+                shelves += (label + lengths[SHELF_FORM_CLAUDE]) // CHARS_PER_TOKEN
+    managed = installed + shelves
+    fraction, setting_note = _budget_fraction()
+    budget = int(LISTING_CHARS_PER_PERCENT * fraction * 100) // CHARS_PER_TOKEN
+    total, typed_on = read_listing_total()
+    unmanaged = None if total is None else max(total - managed, 0)
+    listed = managed if total is None else max(total, managed)
+    return {
+        "installed_tokens": installed,
+        "shelf_tokens": shelves,
+        "managed_tokens": managed,
+        "skills_total_tokens": total,
+        "typed_on": typed_on,
+        "unmanaged_tokens": unmanaged,
+        "budget_tokens": budget,
+        "budget_percent": round(fraction * 100, 3),
+        "over_budget": listed > budget,
+        "rest_unknown": total is None,
+        "note": setting_note,
+    }
+
+
+def _read_text_limited(path: Path) -> tuple[str | None, str]:
+    """(text, problem) of a SKILL.md read as text: a regular file only, links not
+    followed, at most DASHBOARD_TEXT_MAX bytes (R24d, R29)."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as err:
+        return None, f"{home_short(path)} cannot be read ({err.strerror})"
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None, f"{home_short(path)} is not a regular file"
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            raw = handle.read(DASHBOARD_TEXT_MAX + 1)
+    except OSError as err:
+        return None, f"{home_short(path)} cannot be read ({err.strerror})"
+    finally:
+        os.close(fd)
+    text = raw[:DASHBOARD_TEXT_MAX].decode("utf-8", errors="replace")
+    return text + ("\n[cut]" if len(raw) > DASHBOARD_TEXT_MAX else ""), ""
+
+
+def skill_text(name: str, folder: str) -> tuple[str | None, str]:
+    """The `SKILL.md` of one of the skill's folders, as text (R24e): only a folder the
+    name leads to now, never an arbitrary path. A vetted copy that does not exist
+    (a blocked or flagged skill is not vetted) shows the clone's file instead."""
+    allowed: dict[str, Path | None] = {
+        os.path.realpath(p.resolved): None for p in _places_for(name)
+    }
+    for found in find_all_by_name(name):
+        allowed[os.path.realpath(found.path)] = None
+        allowed[os.path.realpath(_expected_target(found))] = found.path
+    real = os.path.realpath(folder)
+    if real not in allowed:
+        return None, "that folder is not one of the skill's folders"
+    text, problem = _read_text_limited(Path(real) / "SKILL.md")
+    fallback = allowed[real]
+    if text is None and fallback is not None:
+        return _read_text_limited(fallback / "SKILL.md")
+    return text, problem
+
+
+def remove_leftover(name: str, folder: str) -> ChangeResult:
+    """R24g: send a leftover's link or folder to the trash and log it (R26a)."""
+    if not trash_available():
+        return _refused("no 'trash-put' command found, so nothing was changed")
+    for left in find_leftovers():
+        if left.name != name or not _same_folder(left.folder, folder):
+            continue
+        target = _link_text(left.entry) if left.is_link else str(left.resolved)
+        if not trash_path(left.entry):
+            return ChangeResult(
+                ST_FAILED, f"{home_short(left.entry)} could not go to the trash"
+            )
+        problem = _log_click("remove_leftover", name, [left.folder], target)
+        result = ChangeResult(
+            ST_DONE,
+            f"{home_short(left.entry)} went to the trash",
+            notes=[problem] if problem else [],
+            removed=True,
+        )
+        result.no_undo = "a removed leftover comes back only from the trash"
+        return result
+    return _refused(f"'{name}' is no longer a leftover in {home_short(Path(folder))}")
+
+
+# The page's state: one change at a time
+
+
+def _library_row(prev: Mapping[str, object], folder: str) -> dict[str, object]:
+    """The row of a skill the owner moved to the library: it is in no install folder
+    or shelf any more, so no data of the Review tab holds it; the page keeps showing it
+    (R24f), built from the row it had."""
+    row = dict(prev)
+    suggestion = SUGGESTIONS.get(str(prev["state"]))
+    row.update(
+        tier=TIER_LIBRARY,
+        shelf=None,
+        leftover=False,
+        real_folder=False,
+        broken=False,
+        folder=folder,
+        shared_with=[],
+        conflict=None,
+        suggestion=None if suggestion in (None, TIER_LIBRARY) else suggestion,
+        tokens=None,
+        idle_tokens=prev.get("idle_tokens") or prev.get("tokens"),
+        install_folders=[],
+        leftover_folders=prev.get("leftover_folders") or [],
+    )
+    return row
+
+
+class DashboardApp:
+    """The page's state and every action it can make; no HTTP in here (R23, R45).
+
+    `load` reads everything fresh (R45) and remembers the usage and the rows, so a
+    change can refresh one row without reading the session logs again. Changes run one
+    at a time: a second one is refused while one runs (R23).
+    """
+
+    def __init__(self) -> None:
+        self.change_lock = threading.Lock()
+        self.stopping = False
+        self._stop_lock = threading.Lock()
+        self._cache_lock = threading.Lock()
+        self._notes_lock = threading.Lock()
+        self.usage = UsageData()
+        self.rows: dict[str, dict[str, object]] = {}
+        self.last_shelf: dict[str, str] = {}
+
+    def load(self) -> dict[str, object]:
+        """What the page shows, read from the disk now (R45)."""
+        now = datetime.now(timezone.utc)
+        problems: list[str] = []
+        try:
+            usage = usage_collect()
+        except OSError as err:
+            usage = UsageData()
+            problems.append(f"the session logs cannot be listed ({err.strerror})")
+        document = dashboard_document(now, usage)
+        rows = document["rows"]
+        assert isinstance(rows, list)
+        with self._cache_lock:
+            for row in rows:
+                row["last_shelf"] = self.last_shelf.get(row["name"]) or row["shelf"]
+            self.usage = usage
+            self.rows = {row["name"]: row for row in rows}
+        document["warnings"] = problems + list(document["warnings"])  # type: ignore[call-overload]
+        document["topics"] = shelf_topics()
+        document["listing"] = listing_bar(rows)
+        document["trash_available"] = trash_available()
+        return document
+
+    def summary(self) -> dict[str, object]:
+        """The listing bar and the shelves, recomputed after a change (R24c, R24h)."""
+        with self._cache_lock:
+            rows = list(self.rows.values())
+        return {"listing": listing_bar(rows), "topics": shelf_topics()}
+
+    def begin_stop(self) -> None:
+        """Done and Ctrl+C: wait for the change that is running, then refuse more
+        (R23). Safe to call twice."""
+        with self._stop_lock:
+            if self.stopping:
+                return
+            self.change_lock.acquire()
+            self.stopping = True
+
+    def _exclusive(self, action: Callable[[], ChangeResult]) -> ChangeResult:
+        if self.stopping or not self.change_lock.acquire(blocking=False):
+            why = (
+                "the page is stopping" if self.stopping else "another change is running"
+            )
+            return ChangeResult(ST_BUSY, f"{why}; nothing was changed")
+        try:
+            with _click_is_yes():
+                return action()
+        finally:
+            self.change_lock.release()
+
+    def change(self, req: ChangeRequest) -> ChangeResult:
+        """One tier click (R24a), or the confirm control (R24e) when `req` names the
+        result the owner confirmed."""
+        return self._exclusive(lambda: self._run_change(req))
+
+    def leftover(self, name: str, folder: str) -> ChangeResult:
+        """The `remove leftover` control (R24g)."""
+        return self._exclusive(lambda: remove_leftover(name, folder))
+
+    def note(self, name: str, text: str) -> ChangeResult:
+        with self._notes_lock:
+            return save_note(name, text)
+
+    def _run_change(self, req: ChangeRequest) -> ChangeResult:
+        places = _places_for(req.name)
+        main = _main_place(places)
+        stale = _row_is_stale(req, main)
+        if stale:
+            return _refused(f"{stale}; reload the page")
+        loaded = load_shelf_state()
+        state = loaded if isinstance(loaded, ShelfState) else ShelfState()
+        if req.tier == req.shown_tier and _is_current_choice(req, main, state):
+            return ChangeResult(ST_UNCHANGED, f"'{req.name}' is already {req.tier}")
+        previous = _previous_choice(main, state)
+        if req.tier == TIER_LIBRARY:
+            result = _to_library(req, places, previous)
+        else:
+            result = _to_target(req, places, previous)
+        return self._finish(req, main, result)
+
+    def _finish(
+        self, req: ChangeRequest, main: _Place | None, result: ChangeResult
+    ) -> ChangeResult:
+        """After a change that was made: the fresh row, the undo that goes with it."""
+        if result.status != ST_DONE:
+            return result
+        if main is not None and main.kind == TIER_SHELVED and main.topic:
+            self.last_shelf[req.name] = main.topic
+        row = self._row_now(req.name)
+        result.row = row
+        if result.undo is not None:
+            if row is None:
+                result.undo = None
+            else:
+                result.undo["shown_folder"] = row["folder"]
+        return result
+
+    def _row_now(self, name: str) -> dict[str, object] | None:
+        rows, _ = build_review_rows(self.usage, datetime.now(timezone.utc))
+        fresh = next((r for r in rows if r.name == name), None)
+        with self._cache_lock:
+            if fresh is not None:
+                row = fresh.as_dict()
+                row["last_shelf"] = self.last_shelf.get(name) or row["shelf"]
+            else:
+                prev = self.rows.get(name)
+                if prev is None:
+                    return None
+                folder = str(prev["folder"])
+                if prev["real_folder"]:  # its copy in the rescued folder now stands in
+                    folder = _library_folder(name, folder)
+                row = _library_row(prev, folder)
+            self.rows[name] = row
+            return row
+
+
+def _library_folder(name: str, fallback: str) -> str:
+    """The folder a skill in the library resolves to now: what an install or a shelf
+    click on its row checks against (R24a)."""
+    found = find_all_by_name(name)
+    if not found:
+        return fallback
+    return str(
+        Path(os.path.realpath(_expected_target(min(found, key=_skill_priority))))
+    )
+
+
+def _is_current_choice(
+    req: ChangeRequest, main: _Place | None, state: ShelfState
+) -> bool:
+    """A click on the tier the row has changes nothing (R24a); on `shelved` it is the
+    same topic with no new hint."""
+    if req.tier != TIER_SHELVED:
+        return True
+    entry = state.entries.get(req.name)
+    same_hint = req.hint is None or (
+        entry is not None and _single_line(req.hint) == (entry.hint or "")
+    )
+    return main is not None and main.topic == req.topic and same_hint
+
+
+def _rescue_first(req: ChangeRequest, real: Sequence[_Place]) -> ChangeResult | None:
+    """A real folder that is to be installed or shelved first goes to the trash with
+    a copy kept (R24a, R27b): the question or refusal, the failure, or None."""
+    early = _trash_gate(req, real)
+    if early:
+        return early
+    problem = rescue_real_folders(req.name, real)
+    return _error_result(problem, None) if problem else None
+
+
+def _to_target(
+    req: ChangeRequest, places: Sequence[_Place], previous: dict[str, object]
+) -> ChangeResult:
+    """A click on installed or shelved: a real folder first goes to the trash with a
+    copy kept, then the skill is picked, a flagged result confirmed when the owner
+    said so (R24e), and the change made."""
+    real = [p for p in places if p.kind == TIER_INSTALLED and not p.is_link]
+    folder = req.shown_folder
+    if real:
+        early = _rescue_first(req, real)
+        if early:
+            return early
+        folder = str(get_paths().rescued / req.name)
+    picked = _pick_target(req.name, folder)
+    if isinstance(picked, str):
+        return ChangeResult(ST_FAILED if real else ST_REFUSED, picked)
+    stopped = _confirm_step(req, picked)
+    if stopped:
+        return stopped
+    make = _to_installed if req.tier == TIER_INSTALLED else _to_shelved
+    result = make(req, picked, previous)
+    if result.status == ST_DONE and (real or req.result_id):
+        result.undo = None
+        result.no_undo = (
+            _REAL_FOLDER_NO_UNDO
+            if real
+            else "the confirmation stays stored; use the tier control to move it"
+        )
+    return result
+
+
+# The server (R23, R23b)
+
+
+class DashboardServer(ThreadingHTTPServer):
+    """The page's HTTP server on 127.0.0.1 and a free port, with its secret token."""
+
+    daemon_threads = True
+
+    def __init__(self, app: DashboardApp, token: str) -> None:
+        super().__init__(("127.0.0.1", 0), _DashboardHandler)
+        self.app = app
+        self.token = token
+        self.host_header = f"127.0.0.1:{self.server_address[1]}"
+
+    def address(self) -> str:
+        return f"http://{self.host_header}/?token={self.token}"
+
+
+class _DashboardHandler(BaseHTTPRequestHandler):
+    """Every request needs the token and the printed Host (403 otherwise); a change is
+    a POST with the token in a header and a JSON body of bounded size (R23)."""
+
+    server: DashboardServer
+    timeout = 30  # seconds a client may stall, so a slow one cannot hold a thread
+    server_version = "skillm-dashboard"
+    sys_version = ""
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        """No access log: a request line holds the token."""
+
+    def do_GET(self) -> None:  # noqa: N802
+        self._dispatch("GET")
+
+    def do_POST(self) -> None:  # noqa: N802
+        self._dispatch("POST")
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        self._dispatch("HEAD")
+
+    def do_PUT(self) -> None:  # noqa: N802
+        self._dispatch("PUT")
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        self._dispatch("DELETE")
+
+    def do_PATCH(self) -> None:  # noqa: N802
+        self._dispatch("PATCH")
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        self._dispatch("OPTIONS")
+
+    def _routes(self) -> dict[tuple[str, str], Callable[[Any], None]]:
+        return {
+            ("GET", "/"): self._page,
+            ("GET", "/api/data"): self._data,
+            ("GET", "/api/summary"): self._summary,
+            ("GET", "/api/skill-text"): self._skill_text,
+            ("POST", "/api/change"): self._post_change,
+            ("POST", "/api/confirm"): self._post_confirm,
+            ("POST", "/api/leftover"): self._post_leftover,
+            ("POST", "/api/note"): self._post_note,
+            ("POST", "/api/listing"): self._post_listing,
+            ("POST", "/api/done"): self._post_done,
+        }
+
+    def _dispatch(self, method: str) -> None:
+        try:
+            parts = urlsplit(self.path)
+            if not self._allowed(method, parts):
+                self._json(403, {"error": "forbidden"})
+                return
+            routes = self._routes()
+            handler = routes.get((method, parts.path))
+            if handler is None:
+                known = any(path == parts.path for _, path in routes)
+                self._json(405 if known else 404, {"error": "no such request"})
+                return
+            handler(parts)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            return
+        except Exception:  # noqa: BLE001 - one bad request must not stop the server
+            log.exception("dashboard: a request failed")
+            try:
+                self._json(500, {"error": "internal error"})
+            except OSError:
+                return
+
+    def _allowed(self, method: str, parts: Any) -> bool:
+        """R23: the Host header is the printed address and the token is right. A
+        change needs the token in a header; a page or data read may carry it in the
+        address. A browser's request from another origin is refused."""
+        if self.headers.get("Host") != self.server.host_header:
+            return False
+        supplied = self.headers.get(DASHBOARD_TOKEN_HEADER)
+        if supplied is None and method == "GET":
+            supplied = (parse_qs(parts.query).get("token") or [None])[0]
+        if supplied is None:
+            return False
+        if not secrets.compare_digest(supplied.encode(), self.server.token.encode()):
+            return False
+        origin = self.headers.get("Origin")
+        return origin is None or origin == f"http://{self.server.host_header}"
+
+    # Responses
+
+    def _send(self, status: int, body: bytes, kind: str, csp: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Content-Security-Policy", csp)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, status: int, data: object) -> None:
+        body = json.dumps(data, ensure_ascii=True).encode("ascii")
+        self._send(status, body, "application/json; charset=utf-8", DASHBOARD_JSON_CSP)
+
+    def _read_json(self) -> dict[str, Any] | None:
+        """The request's JSON object, or None after an error response was sent."""
+        kind = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        length = self.headers.get("Content-Length", "")
+        if kind != "application/json":
+            self._json(415, {"error": "a change is posted as application/json"})
+        elif not (length.isascii() and length.isdigit()):
+            self._json(411, {"error": "a change needs a Content-Length"})
+        elif int(length) > DASHBOARD_BODY_MAX:
+            self._json(
+                413, {"error": f"a request body is at most {DASHBOARD_BODY_MAX} bytes"}
+            )
+        else:
+            try:
+                body = json.loads(self.rfile.read(int(length)))
+            except ValueError:
+                body = None
+            if isinstance(body, dict):
+                return body
+            self._json(400, {"error": "the body must be a JSON object"})
+        return None
+
+    # Routes
+
+    def _page(self, parts: Any) -> None:
+        nonce = secrets.token_urlsafe(16)
+        page = DASHBOARD_PAGE.replace("__NONCE__", nonce).encode("utf-8")
+        csp = (
+            "default-src 'none'; "
+            f"script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
+            "connect-src 'self'; base-uri 'none'; form-action 'none'; "
+            "frame-ancestors 'none'"
+        )
+        self._send(200, page, "text/html; charset=utf-8", csp)
+
+    def _data(self, parts: Any) -> None:
+        self._json(200, self.server.app.load())
+
+    def _summary(self, parts: Any) -> None:
+        self._json(200, self.server.app.summary())
+
+    def _skill_text(self, parts: Any) -> None:
+        query = parse_qs(parts.query)
+        name = (query.get("name") or [""])[0]
+        folder = (query.get("folder") or [""])[0]
+        text, problem = skill_text(name, folder)
+        self._json(200 if text is not None else 404, {"text": text, "problem": problem})
+
+    def _answer(self, result: ChangeResult) -> None:
+        self._json(409 if result.status == ST_BUSY else 200, result.as_dict())
+
+    def _post_change(self, parts: Any) -> None:
+        body = self._read_json()
+        if body is None:
+            return
+        request = parse_change_request(body)
+        if isinstance(request, str):
+            self._json(400, {"error": request})
+            return
+        self._answer(self.server.app.change(request))
+
+    def _post_confirm(self, parts: Any) -> None:
+        body = self._read_json()
+        if body is None:
+            return
+        request = parse_change_request(body)
+        if isinstance(request, str):
+            self._json(400, {"error": request})
+        elif request.result_id is None:
+            self._json(400, {"error": "a confirmation names the result it confirms"})
+        else:
+            self._answer(self.server.app.change(request))
+
+    def _post_leftover(self, parts: Any) -> None:
+        body = self._read_json()
+        if body is None:
+            return
+        name, folder = body.get("name"), body.get("folder")
+        if not (isinstance(name, str) and isinstance(folder, str)):
+            self._json(400, {"error": "'name' and 'folder' are needed"})
+            return
+        self._answer(self.server.app.leftover(name, folder))
+
+    def _post_note(self, parts: Any) -> None:
+        body = self._read_json()
+        if body is None:
+            return
+        name, text = body.get("name"), body.get("text")
+        if not (isinstance(name, str) and isinstance(text, str)):
+            self._json(400, {"error": "'name' and 'text' are needed"})
+            return
+        self._answer(self.server.app.note(name, text))
+
+    def _post_listing(self, parts: Any) -> None:
+        body = self._read_json()
+        if body is None:
+            return
+        self._answer(save_listing_total(body.get("skills_total_tokens")))
+
+    def _post_done(self, parts: Any) -> None:
+        body = self._read_json()
+        if body is None:
+            return
+        self.server.app.begin_stop()
+        self._json(200, {"status": ST_DONE, "message": "the dashboard has stopped"})
+        threading.Thread(target=self.server.shutdown, daemon=True).start()
+
+
+def serve_dashboard() -> int:
+    """`skillm dashboard`: serve the page until Done or Ctrl+C, then exit 0 (R23)."""
+    if _refuse_unsafe_managed_folders() or migrate_old_layout():
+        return EXIT_FAILURE
+    app = DashboardApp()
+    server = DashboardServer(app, secrets.token_urlsafe(32))
+    print(f"skillm dashboard: {server.address()}", flush=True)
+    print("Press Done in the page, or Ctrl+C, to stop.", file=sys.stderr, flush=True)
+    try:
+        server.serve_forever(poll_interval=0.2)
+    except KeyboardInterrupt:
+        app.begin_stop()
+    finally:
+        server.server_close()
+    return EXIT_OK
+
+
+# The page (R23b: nothing is loaded from the network; R24d: every value from a skill,
+# a log or a clone is put in with `textContent`, never as markup). The two nonce
+# placeholders are filled per response, so the script and the style run only with the
+# server's own nonce under the Content-Security-Policy.
+
+_PAGE_CSS = """
+:root {
+  color-scheme: light dark;
+  --bg: #f7f7f5; --panel: #ffffff; --text: #1d1f21; --muted: #5c6166;
+  --line: #d6d8da; --accent: #1b5fb3; --accent-text: #ffffff;
+  --ok: #1e7a3c; --warn: #9a5b00; --bad: #b3261e; --bar: #2f7dd1; --bar2: #7a56c9;
+  --bar3: #8d9399;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17181a; --panel: #202225; --text: #e6e7e8; --muted: #a2a7ad;
+    --line: #3a3d41; --accent: #6aa7f0; --accent-text: #101114;
+    --ok: #62c283; --warn: #e3a64a; --bad: #f0827a; --bar: #4a93e0; --bar2: #9a7be0;
+    --bar3: #6f757b;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--text); }
+header.top { display: flex; gap: 1rem; align-items: center; padding: 0.6rem 1rem;
+  border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
+header.top h1 { font-size: 1.1rem; margin: 0; }
+header.top nav { flex: 1; }
+.tab { padding: 0.2rem 0.7rem; border-bottom: 2px solid var(--accent); font-weight: 600; }
+main { padding: 1rem; max-width: 100rem; margin: 0 auto; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+  padding: 0.7rem 1rem; margin-bottom: 1rem; }
+h2 { font-size: 1rem; margin: 0 0 0.5rem; }
+p { margin: 0.3rem 0; }
+.muted { color: var(--muted); }
+.small { font-size: 0.85rem; }
+code, .mono { font-family: ui-monospace, monospace; font-size: 0.85rem; word-break: break-all; }
+button, select, input { font: inherit; color: inherit; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 4px; padding: 0.15rem 0.5rem; }
+button { cursor: pointer; }
+button:hover:enabled { border-color: var(--accent); }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.bar { position: relative; display: flex; height: 1.1rem; background: var(--bg);
+  border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+.bar span { display: block; height: 100%; }
+.bar .s1 { background: var(--bar); } .bar .s2 { background: var(--bar2); } .bar .s3 { background: var(--bar3); }
+.marker { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--bad); }
+.legend span { margin-right: 1rem; }
+.over { color: var(--bad); font-weight: 600; }
+.filters { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-bottom: 0.6rem; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; vertical-align: top; padding: 0.4rem 0.5rem; border-top: 1px solid var(--line); }
+th { font-size: 0.85rem; white-space: nowrap; }
+th button { border: 0; background: none; font-weight: 600; padding: 0; }
+.badge { display: inline-block; font-size: 0.75rem; border: 1px solid var(--line);
+  border-radius: 10px; padding: 0 0.4rem; margin-left: 0.3rem; color: var(--muted); }
+.tiers button { margin: 0 0.2rem 0.2rem 0; }
+.msg { margin-top: 0.3rem; }
+.msg.done { color: var(--ok); } .msg.refused, .msg.failed, .msg.busy, .msg.blocked { color: var(--bad); }
+.msg.flagged, .msg.confirm_trash, .msg.working { color: var(--warn); }
+.panel { margin-top: 0.4rem; padding: 0.4rem 0.6rem; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); }
+.panel label { display: block; margin: 0.2rem 0; }
+pre.skilltext { max-height: 22rem; overflow: auto; white-space: pre-wrap; word-break: break-word;
+  border: 1px solid var(--line); padding: 0.4rem; background: var(--panel); font-size: 0.85rem; }
+ul.plain { margin: 0.2rem 0; padding-left: 1.2rem; }
+input.note { width: 14rem; }
+details summary { cursor: pointer; }
+.warnings { color: var(--warn); }
+"""
+
+_PAGE_JS = r"""
+'use strict';
+const TIERS = ['installed', 'shelved', 'library'];
+const token = new URLSearchParams(location.search).get('token') || '';
+let data = null;
+let rows = [];
+const pinned = new Set();
+const states = new Map();
+const rowEls = new Map();
+const filters = { text: '', tier: '', state: '', origin: '', installer: '', differs: false };
+let sortKey = 'tokens';
+let sortDir = -1;
+let working = false;
+let lastTopic = '';
+let skillTexts = new Map();
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+function add(parent, ...kids) {
+  for (const kid of kids) if (kid) parent.append(kid);
+  return parent;
+}
+function button(label, onClick, opts) {
+  const node = el('button', opts && opts.primary ? 'primary' : '', label);
+  node.type = 'button';
+  if (opts && opts.disabled) node.disabled = true;
+  if (opts && opts.pressed !== undefined) node.setAttribute('aria-pressed', String(opts.pressed));
+  node.addEventListener('click', onClick);
+  return node;
+}
+function field(label, input) {
+  const wrap = el('label', '', label + ' ');
+  wrap.append(input);
+  return wrap;
+}
+function tokensText(n) { return n === null || n === undefined ? '-' : '~' + n; }
+function dateOf(text) { return text ? text.slice(0, 10) : 'never'; }
+
+async function api(path, body) {
+  const options = { headers: { 'X-Skillm-Token': token } };
+  if (body !== undefined) {
+    options.method = 'POST';
+    options.headers['Content-Type'] = 'application/json';
+    options.body = JSON.stringify(body);
+  }
+  try {
+    const response = await fetch(path, options);
+    let json = null;
+    try { json = await response.json(); } catch (err) { json = null; }
+    return { ok: response.ok, status: response.status, json };
+  } catch (err) {
+    return { ok: false, status: 0, json: { error: 'the dashboard cannot be reached: ' + err } };
+  }
+}
+
+// Rows
+
+function stateOf(name) {
+  if (!states.has(name)) states.set(name, {});
+  return states.get(name);
+}
+function visible(row) {
+  if (pinned.has(row.name)) return true;
+  const f = filters;
+  if (f.tier && row.tier !== f.tier) return false;
+  if (f.state && row.state !== f.state) return false;
+  if (f.origin && row.origin !== f.origin) return false;
+  if (f.installer && row.installer.name !== f.installer) return false;
+  if (f.differs && !row.suggestion) return false;
+  if (f.text) {
+    const hay = [row.name, row.description, row.folder, row.note].join(' ').toLowerCase();
+    if (!hay.includes(f.text.toLowerCase())) return false;
+  }
+  return true;
+}
+const sorters = {
+  name: (r) => r.name.toLowerCase(),
+  tier: (r) => r.tier,
+  suggestion: (r) => r.suggestion || '',
+  uses: (r) => r.uses.total,
+  last_used: (r) => r.last_used || '',
+  state: (r) => r.state,
+  tokens: (r) => (r.tokens === null ? -1 : r.tokens),
+  installed: (r) => r.installed_at || '',
+};
+function sortedRows() {
+  const key = sorters[sortKey];
+  return rows.filter(visible).sort((a, b) => {
+    const x = key(a), y = key(b);
+    if (x < y) return -sortDir;
+    if (x > y) return sortDir;
+    return a.name < b.name ? -1 : 1;
+  });
+}
+
+function skillCell(row) {
+  const cell = el('td');
+  const title = el('div');
+  add(title, el('strong', '', row.name), el('span', 'badge', row.origin));
+  if (row.real_folder) title.append(el('span', 'badge', 'real folder'));
+  if (row.broken) title.append(el('span', 'badge', 'broken'));
+  cell.append(title);
+  if (row.description) cell.append(el('div', 'small', row.description));
+  cell.append(el('div', 'mono muted', row.folder));
+  if (row.conflict) cell.append(el('div', 'small warnings', row.conflict));
+  return cell;
+}
+
+function tierCell(row) {
+  const cell = el('td');
+  const st = stateOf(row.name);
+  if (row.tier === 'leftover') {
+    cell.append(el('div', '', 'leftover'));
+    cell.append(button('remove leftover', () => removeLeftover(row), { disabled: working }));
+  } else {
+    const box = el('div', 'tiers');
+    for (const tier of TIERS) {
+      box.append(button(tier, () => onTier(row, tier), { disabled: working, pressed: row.tier === tier }));
+    }
+    cell.append(box);
+    if (row.shelf) cell.append(el('div', 'small muted', 'shelf: ' + row.shelf));
+  }
+  if (st.prompt) cell.append(promptPanel(row, st));
+  if (st.message) cell.append(el('div', 'msg ' + (st.status || ''), st.message));
+  if (st.notes && st.notes.length) {
+    const list = el('ul', 'plain small muted');
+    for (const note of st.notes) list.append(el('li', '', note));
+    cell.append(list);
+  }
+  if (st.undo) cell.append(button('undo', () => undo(row, st.undo), { disabled: working }));
+  if (st.noUndo) cell.append(el('div', 'small muted', 'No undo: ' + st.noUndo));
+  return cell;
+}
+
+function promptPanel(row, st) {
+  const p = st.prompt;
+  const panel = el('div', 'panel');
+  if (p.kind === 'shelve') return shelvePanel(panel, row, st);
+  if (p.kind === 'trash') {
+    panel.append(el('p', '', st.message));
+    add(panel,
+      button('Move to the trash', () => request(row, Object.assign({}, p.payload, { trash_ok: true })), { primary: true, disabled: working }),
+      button('Cancel', () => closePrompt(row)));
+    return panel;
+  }
+  return scanPanel(panel, row, st);
+}
+
+function shelvePanel(panel, row, st) {
+  const topics = data.topics.map((t) => t.topic);
+  const select = el('select');
+  select.setAttribute('aria-label', 'topic');
+  const preset = row.last_shelf || lastTopic || topics[0] || '';
+  for (const topic of topics) {
+    const option = el('option', '', topic);
+    option.value = topic;
+    if (topic === preset) option.selected = true;
+    select.append(option);
+  }
+  const fresh = el('input');
+  fresh.placeholder = 'or a new topic';
+  if (!topics.length) fresh.value = preset;
+  const hint = el('input');
+  hint.placeholder = 'optional hint';
+  hint.maxLength = 300;
+  add(panel, el('p', '', 'Shelve ' + row.name + ' on which topic?'),
+    field('Topic', select), field('New topic', fresh), field('Hint', hint));
+  const go = button('Shelve', () => {
+    const topic = (fresh.value.trim() || select.value || '').trim();
+    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(topic)) {
+      st.message = 'A topic is lowercase letters, digits and hyphens.';
+      st.status = 'refused';
+      refreshRow(row.name);
+      return;
+    }
+    lastTopic = topic;
+    const payload = { tier: 'shelved', topic };
+    if (hint.value.trim()) payload.hint = hint.value.trim();
+    request(row, payload);
+  }, { primary: true, disabled: working });
+  add(panel, go, button('Cancel', () => closePrompt(row)));
+  return panel;
+}
+
+function scanPanel(panel, row, st) {
+  const p = st.prompt;
+  const scan = p.scan || {};
+  panel.append(el('p', '', 'Scan: ' + (scan.verdict || scan.scanner || 'refused')));
+  if (scan.findings && scan.findings.length) {
+    const list = el('ul', 'plain small');
+    for (const line of scan.findings) list.append(el('li', '', line));
+    panel.append(list);
+  }
+  if (scan.notes && scan.notes.length) {
+    const list = el('ul', 'plain small muted');
+    for (const line of scan.notes) list.append(el('li', '', line));
+    panel.append(list);
+  }
+  panel.append(button('Show SKILL.md', () => showSkillText(row, panel)));
+  if (p.kind === 'flagged' && scan.result_id) {
+    const payload = Object.assign({}, p.payload, { result_id: scan.result_id });
+    add(panel,
+      button('Confirm and go on', () => request(row, payload, '/api/confirm'), { primary: true, disabled: working }),
+      button('Cancel', () => closePrompt(row)));
+  } else {
+    panel.append(button('Close', () => closePrompt(row)));
+  }
+  const shown = skillTexts.get(row.name);
+  if (shown) panel.append(el('pre', 'skilltext', shown));
+  return panel;
+}
+
+function buildRow(row) {
+  const tr = el('tr');
+  const uses = row.uses;
+  add(tr, skillCell(row), tierCell(row),
+    el('td', '', row.suggestion || ''),
+    el('td', '', uses.total + ' (Claude Code ' + uses.claude + ', Codex ' + uses.codex + ')'),
+    el('td', '', dateOf(row.last_used)),
+    el('td', '', row.state));
+  const tokens = el('td', '', tokensText(row.tokens));
+  if (row.idle_tokens !== null && row.tier !== 'installed') {
+    tokens.append(el('div', 'small muted', 'idle ' + tokensText(row.idle_tokens)));
+  }
+  tr.append(tokens);
+  tr.append(installedCell(row));
+  tr.append(noteCell(row));
+  return tr;
+}
+
+function installedCell(row) {
+  const cell = el('td');
+  cell.append(el('div', '', row.installer.name + ', ' + dateOf(row.installed_at)));
+  for (const folder of row.install_folders) cell.append(el('div', 'mono muted', folder));
+  for (const folder of row.leftover_folders) cell.append(el('div', 'mono muted', 'leftover in ' + folder));
+  if (row.installer.evidence) {
+    const details = el('details', 'small');
+    add(details, el('summary', '', 'evidence'), el('div', 'mono', row.installer.evidence));
+    cell.append(details);
+  }
+  return cell;
+}
+
+function noteCell(row) {
+  const cell = el('td');
+  const input = el('input', 'note');
+  input.value = row.note || '';
+  input.maxLength = 2000;
+  input.setAttribute('aria-label', 'note for ' + row.name);
+  const status = el('div', 'small muted');
+  input.addEventListener('change', async () => {
+    const res = await api('/api/note', { name: row.name, text: input.value });
+    status.textContent = res.json && res.json.message ? res.json.message : (res.json && res.json.error) || 'not saved';
+    if (res.ok && res.json.status === 'done') row.note = input.value.trim() || null;
+  });
+  add(cell, input, status);
+  return cell;
+}
+
+function refreshRow(name) {
+  const old = rowEls.get(name);
+  const row = rows.find((r) => r.name === name);
+  if (!old || !row) return;
+  const fresh = buildRow(row);
+  old.replaceWith(fresh);
+  rowEls.set(name, fresh);
+}
+function refreshAll() { for (const row of rows) refreshRow(row.name); }
+
+function renderTable() {
+  const body = document.getElementById('rows');
+  body.replaceChildren();
+  rowEls.clear();
+  const shown = sortedRows();
+  for (const row of shown) {
+    const tr = buildRow(row);
+    rowEls.set(row.name, tr);
+    body.append(tr);
+  }
+  document.getElementById('empty').hidden = shown.length > 0;
+}
+
+// Changes
+
+function setWorking(on) {
+  working = on;
+  refreshAll();
+}
+function closePrompt(row) {
+  const st = stateOf(row.name);
+  skillTexts.delete(row.name);
+  st.prompt = null;
+  st.message = '';
+  refreshRow(row.name);
+}
+function onTier(row, tier) {
+  const st = stateOf(row.name);
+  st.undo = null;
+  st.noUndo = null;
+  if (tier === 'shelved') {
+    st.prompt = { kind: 'shelve' };
+    st.message = '';
+    refreshRow(row.name);
+    return;
+  }
+  if (tier === row.tier) {
+    st.message = row.name + ' is already ' + tier + '.';
+    st.status = 'done';
+    refreshRow(row.name);
+    return;
+  }
+  request(row, { tier });
+}
+function undo(row, undoBody) {
+  const st = stateOf(row.name);
+  st.undo = null;
+  request(row, undoBody, '/api/change', true);
+}
+
+async function request(row, payload, path, isUndo) {
+  const st = stateOf(row.name);
+  const body = isUndo ? payload : Object.assign({ name: row.name, shown_tier: row.tier, shown_folder: row.folder }, payload);
+  const scanning = row.origin === 'third-party' && body.tier !== 'library';
+  st.message = scanning ? 'Working. A third-party skill may be scanned first (a model scan costs about 0,3 cent).' : 'Working.';
+  st.status = 'working';
+  st.prompt = null;
+  st.notes = [];
+  setWorking(true);
+  const res = await api(path || '/api/change', body);
+  setWorking(false);
+  handle(row, body, res);
+}
+
+function handle(row, body, res) {
+  const st = stateOf(row.name);
+  const result = res.json || {};
+  if (!res.ok && !result.status) {
+    st.message = result.error || 'The request failed.';
+    st.status = 'failed';
+  } else {
+    st.message = result.message || '';
+    st.status = result.status;
+    st.notes = result.notes || [];
+    if (result.status === 'done' || result.status === 'unchanged') applyResult(row, result);
+    if (result.status === 'confirm_trash') st.prompt = { kind: 'trash', payload: payloadOf(body) };
+    if (result.status === 'flagged') st.prompt = { kind: 'flagged', scan: result.scan, payload: payloadOf(body) };
+    if (result.status === 'blocked') st.prompt = { kind: 'blocked', scan: result.scan, payload: payloadOf(body) };
+  }
+  refreshRow(row.name);
+  refreshSummary();
+}
+function payloadOf(body) {
+  const payload = { tier: body.tier };
+  if (body.topic) payload.topic = body.topic;
+  if (body.hint) payload.hint = body.hint;
+  return payload;
+}
+function applyResult(row, result) {
+  const st = stateOf(row.name);
+  st.undo = result.undo;
+  st.noUndo = result.no_undo;
+  if (result.removed) {
+    st.message = result.message;
+    return;
+  }
+  if (result.row) {
+    const at = rows.findIndex((r) => r.name === row.name);
+    if (at >= 0) rows[at] = result.row;
+    pinned.add(row.name);
+  }
+}
+async function removeLeftover(row) {
+  const st = stateOf(row.name);
+  setWorking(true);
+  const res = await api('/api/leftover', { name: row.name, folder: row.leftover_folders[0] || '' });
+  setWorking(false);
+  const result = res.json || {};
+  st.message = result.message || result.error || '';
+  st.status = result.status || 'failed';
+  st.noUndo = result.no_undo;
+  refreshRow(row.name);
+  refreshSummary();
+}
+async function showSkillText(row, panel) {
+  const res = await api('/api/skill-text?name=' + encodeURIComponent(row.name) + '&folder=' + encodeURIComponent(row.folder));
+  const text = res.json && res.json.text !== null && res.json.text !== undefined ? res.json.text : (res.json && res.json.problem) || 'SKILL.md cannot be shown.';
+  skillTexts.set(row.name, text);
+  refreshRow(row.name);
+}
+
+// The page
+
+function barSegment(cls, width) {
+  const part = el('span', cls);
+  part.style.width = Math.max(0, Math.min(100, width)) + '%';
+  return part;
+}
+function renderListing(listing) {
+  const box = document.getElementById('listing');
+  box.replaceChildren();
+  const known = listing.skills_total_tokens !== null;
+  const scale = Math.max(listing.budget_tokens, known ? Math.max(listing.skills_total_tokens, listing.managed_tokens) : listing.managed_tokens, 1) * 1.1;
+  const bar = el('div', 'bar');
+  bar.setAttribute('role', 'img');
+  bar.setAttribute('aria-label', 'Claude Code skill listing against its budget');
+  bar.append(barSegment('s1', 100 * listing.installed_tokens / scale));
+  bar.append(barSegment('s2', 100 * listing.shelf_tokens / scale));
+  if (known) bar.append(barSegment('s3', 100 * listing.unmanaged_tokens / scale));
+  const marker = el('div', 'marker');
+  marker.style.left = (100 * listing.budget_tokens / scale) + '%';
+  bar.append(marker);
+  box.append(bar);
+  const legend = el('p', 'legend small');
+  add(legend, el('span', '', 'installed ' + tokensText(listing.installed_tokens)),
+    el('span', '', 'shelves ' + tokensText(listing.shelf_tokens)),
+    el('span', '', known ? 'not managed by skillm ' + tokensText(listing.unmanaged_tokens) : 'the rest is unknown: type the Skills total below'),
+    el('span', '', 'budget ' + tokensText(listing.budget_tokens) + ' (' + listing.budget_percent + ' %)'));
+  box.append(legend);
+  if (listing.over_budget) box.append(el('p', 'over', 'The listing is over the budget.'));
+  if (listing.note) box.append(el('p', 'small warnings', listing.note));
+  const input = el('input');
+  input.type = 'number';
+  input.min = '0';
+  input.step = '1';
+  if (known) input.value = String(listing.skills_total_tokens);
+  const saved = el('span', 'small muted', known ? 'saved ' + dateOf(listing.typed_on) : 'nothing saved yet');
+  const form = el('p');
+  add(form, field('Skills total from /context (tokens)', input), button('Save', async () => {
+    const res = await api('/api/listing', { skills_total_tokens: Number.parseInt(input.value, 10) });
+    saved.textContent = res.json && (res.json.message || res.json.error) || 'not saved';
+    if (res.ok && res.json.status === 'done') refreshSummary();
+  }), saved);
+  box.append(form);
+}
+function renderShelves(topics) {
+  const box = document.getElementById('shelves');
+  box.replaceChildren();
+  if (!topics.length) {
+    box.append(el('p', 'muted', 'No topic shelves yet.'));
+    return;
+  }
+  const list = el('ul', 'plain');
+  for (const t of topics) {
+    const text = 'shelf-' + t.topic + ': ' + t.skills + ' skills, description '
+      + t.lengths.shared + ' of ' + t.limit + ' characters (Codex, Antigravity), '
+      + t.lengths.claude + ' of ' + t.limit + ' (Claude Code)';
+    const high = Math.max(t.lengths.shared, t.lengths.claude) > t.limit * 0.9;
+    list.append(el('li', high ? 'warnings' : '', text));
+  }
+  box.append(list);
+}
+async function refreshSummary() {
+  const res = await api('/api/summary');
+  if (!res.ok || !res.json) return;
+  data.topics = res.json.topics;
+  data.listing = res.json.listing;
+  renderListing(data.listing);
+  renderShelves(data.topics);
+}
+
+function filterControls() {
+  const bar = el('div', 'filters');
+  const text = el('input');
+  text.type = 'search';
+  text.placeholder = 'filter by text';
+  const choice = (key, label, values) => {
+    const select = el('select');
+    select.setAttribute('aria-label', label);
+    const any = el('option', '', label + ': any');
+    any.value = '';
+    select.append(any);
+    for (const v of values) { const o = el('option', '', v); o.value = v; select.append(o); }
+    select.addEventListener('change', () => { filters[key] = select.value; changed(); });
+    return select;
+  };
+  const installers = [...new Set(rows.map((r) => r.installer.name))].sort();
+  const differs = el('input');
+  differs.type = 'checkbox';
+  differs.addEventListener('change', () => { filters.differs = differs.checked; changed(); });
+  text.addEventListener('input', () => { filters.text = text.value; changed(); });
+  add(bar, text, choice('tier', 'tier', ['installed', 'shelved', 'library', 'leftover']),
+    choice('state', 'state', ['new', 'active', 'dormant', 'unused']),
+    choice('origin', 'origin', ['own', 'third-party']), choice('installer', 'installer', installers),
+    field('tier differs from the suggestion', differs));
+  return bar;
+}
+function changed() {
+  pinned.clear();
+  renderTable();
+}
+function tableHead() {
+  const cols = [['name', 'Skill'], ['tier', 'Tier'], ['suggestion', 'Suggestion'], ['uses', 'Uses'],
+    ['last_used', 'Last used'], ['state', 'State'], ['tokens', 'Tokens'], ['installed', 'Installed'], [null, 'Note']];
+  const tr = el('tr');
+  for (const [key, label] of cols) {
+    const th = el('th');
+    th.scope = 'col';
+    if (key) {
+      th.append(button(label + (sortKey === key ? (sortDir < 0 ? ' ▼' : ' ▲') : ''), () => {
+        if (sortKey === key) sortDir = -sortDir; else { sortKey = key; sortDir = key === 'tokens' || key === 'uses' || key === 'last_used' ? -1 : 1; }
+        buildTable();
+      }));
+    } else th.textContent = label;
+    tr.append(th);
+  }
+  return tr;
+}
+function buildTable() {
+  const holder = document.getElementById('table');
+  holder.replaceChildren();
+  const table = el('table');
+  const head = el('thead');
+  head.append(tableHead());
+  const body = el('tbody');
+  body.id = 'rows';
+  add(table, head, body);
+  holder.append(table);
+  renderTable();
+}
+
+function build() {
+  const app = document.getElementById('app');
+  app.replaceChildren();
+  const usage = el('section');
+  add(usage, el('h2', '', 'Usage'), el('p', '', data.usage.text));
+  if (data.warnings.length) {
+    const list = el('ul', 'plain warnings');
+    for (const w of data.warnings) list.append(el('li', '', w));
+    usage.append(list);
+  }
+  if (!data.trash_available) usage.append(el('p', 'warnings', 'No trash-put command: moves that send a real folder to the trash are refused.'));
+  const listing = el('section');
+  listing.id = 'listing';
+  const shelves = el('section');
+  const shelvesBody = el('div');
+  shelvesBody.id = 'shelves';
+  add(shelves, el('h2', '', 'Topic shelves'), shelvesBody);
+  const review = el('section');
+  const holder = el('div');
+  holder.id = 'table';
+  const empty = el('p', 'muted', 'No skill matches.');
+  empty.id = 'empty';
+  empty.hidden = true;
+  add(review, el('h2', '', 'Review'), filterControls(), holder, empty);
+  add(app, usage, listing, shelves, review);
+  renderListing(data.listing);
+  renderShelves(data.topics);
+  buildTable();
+}
+
+async function done() {
+  const res = await api('/api/done', {});
+  const app = document.getElementById('app');
+  app.replaceChildren(el('p', '', res.ok ? 'The dashboard has stopped. You can close this tab.' : 'Done failed: ' + ((res.json && res.json.error) || res.status)));
+}
+
+async function load() {
+  const res = await api('/api/data');
+  if (!res.ok || !res.json) {
+    document.getElementById('app').replaceChildren(el('p', 'over', (res.json && res.json.error) || 'The data cannot be read.'));
+    return;
+  }
+  data = res.json;
+  rows = data.rows;
+  build();
+}
+
+document.getElementById('done').addEventListener('click', done);
+load();
+"""
+
+DASHBOARD_PAGE = (
+    "<!doctype html>\n"
+    '<html lang="en">\n<head>\n<meta charset="utf-8">\n'
+    '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+    '<meta name="referrer" content="no-referrer">\n'
+    "<title>skillm dashboard</title>\n"
+    '<style nonce="__NONCE__">' + _PAGE_CSS + "</style>\n</head>\n<body>\n"
+    '<header class="top"><h1>skillm dashboard</h1>'
+    '<nav aria-label="Tabs"><span class="tab" aria-current="page">Review</span></nav>'
+    '<button type="button" id="done">Done</button></header>\n'
+    '<main id="app"><p>Loading.</p></main>\n'
+    '<script nonce="__NONCE__">' + _PAGE_JS + "</script>\n</body>\n</html>\n"
+)
+
+
 # --- Main ---
 
 # One _add_<cmd>_parser(sub) function per command, registered by the decorator
@@ -11299,7 +13146,10 @@ _ROW_SCHEMA: dict[str, object] = {
     "required": ["name", "tier", "state", "uses", "tokens", "installer", "note"],
     "properties": {
         "name": {"type": "string"},
-        "tier": {"type": "string", "enum": ["installed", "shelved", "leftover"]},
+        "tier": {
+            "type": "string",
+            "enum": ["installed", "shelved", "library", "leftover"],
+        },
         "shelf": {"type": ["string", "null"]},
         "leftover": {"type": "boolean"},
         "origin": {"type": "string", "enum": ["own", "third-party", "project"]},
@@ -11353,11 +13203,15 @@ register_command_meta(
             },
         },
         output_description=(
-            "The Review tab's rows (R24) and the page header's usage figures (R25b). "
-            "Without --json the page server is not built yet and the call is a "
-            "usage error. Every value from a skill or a log is plain text."
+            "With --json: the Review tab's rows (R24) and the page header's usage "
+            "figures (R25b), as one document; nothing is served. Without --json the "
+            "command serves the page on 127.0.0.1 at a free port, prints its address "
+            "with a secret token as one line, and runs until the page's Done control "
+            "or Ctrl+C, then exits 0; the tier changes the owner clicks are made and "
+            "logged by the page, not by this call. Every value from a skill or a log "
+            "is plain text."
         ),
-        exit_codes={"2": "usage error: without --json the page is not built yet"},
+        exit_codes={"1": "failure: the skillm folder or the library is a link"},
     ),
 )
 
@@ -11366,25 +13220,27 @@ register_command_meta(
 def _add_dashboard_parser(sub: _SubParsers) -> None:
     p = sub.add_parser(
         "dashboard",
-        help="print the Review tab's rows as JSON (the page itself is not built yet)",
+        help="serve the dashboard page on this machine (--json prints the Review rows)",
     )
     p.set_defaults(func=cmd_dashboard)
 
 
 def cmd_dashboard(args: argparse.Namespace) -> int:
-    """`dashboard --json` prints the rows and the header (R23a); the page is slice 11."""
-    if not run_context().json_output:
+    """`dashboard --json` prints the rows and the header (R23a); without it the page
+    is served until Done or Ctrl+C (R23)."""
+    if run_context().json_output:
+        emit_result(dashboard_document())
+        return EXIT_OK
+    if run_context().dry_run:
         return fail(
             CliError(
                 KIND_INVALID_INPUT,
-                "skillm dashboard: not implemented yet, the page server is not built",
-                hint="`skillm dashboard --json` prints the Review tab's rows",
+                "skillm dashboard: --dry-run has nothing to preview without --json",
+                hint="`skillm dashboard --json --dry-run` prints the rows",
                 next_argv=["skillm", "dashboard", "--json"],
             )
         )
-    document = dashboard_document()
-    emit_result(document)
-    return EXIT_OK
+    return serve_dashboard()
 
 
 _EPILOG = """\
@@ -11424,6 +13280,8 @@ Library:
   update [NAME]             Update git-based library repos
 
 Dashboard:
+  dashboard                 Serve the page on this machine (prints its address with a
+                            secret token; Done in the page or Ctrl+C stops it)
   dashboard --json          Print the Review tab's rows and usage header as JSON
 
 Infrastructure:

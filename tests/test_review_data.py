@@ -785,13 +785,14 @@ class TestDashboardCommand:
         assert usage_home.run("dashboard", "--json").returncode == 0
         assert snapshot(usage_home.home) == before
 
-    def test_without_json_it_is_a_clear_usage_error(self, bare_home: HomeEnv) -> None:
-        result = bare_home.run("dashboard")
+    def test_without_json_it_serves_the_page_and_dry_run_is_a_usage_error(
+        self, bare_home: HomeEnv
+    ) -> None:
+        result = bare_home.run("dashboard", "--dry-run")
         assert result.returncode == 2
         assert result.stdout == ""
         error = json.loads(result.stderr.strip().splitlines()[-1])["error"]
         assert error["kind"] == "invalid_input"
-        assert "not implemented" in error["message"]
         assert error["next"] == ["skillm", "dashboard", "--json"]
 
     def test_the_schema_describes_it_as_read_only_and_conforming(
