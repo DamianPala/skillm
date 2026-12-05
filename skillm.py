@@ -9979,7 +9979,7 @@ def _changed_error(skill: Skill, state: str) -> CliError:
         KIND_VETTED_MISSING if missing else KIND_VETTED_CHANGED,
         f"'{skill.name}': its vetted copy {what}, so nothing is handed out; the "
         f"owner reinstalls it with `{shlex.join(argv)}`",
-        hint="It scans the clone's recorded commit again and needs the owner's yes",
+        hint="It scans the clone's checked-out commit again and needs the owner's yes",
         next_argv=argv,
         action="user",
         context={"skill": skill.name, "vetted": state},
@@ -10756,7 +10756,22 @@ def _vetted_tree() -> tuple[list[tuple[str, str]], list[DoctorItem]]:
     return copies, items
 
 
-def _vetted_state_item(key: str, entry: LockEntry) -> DoctorItem | None:
+def _vetted_fix(
+    clone: str, skill: str, folder: Path, state: ShelfState
+) -> tuple[str, ...]:
+    """The command that makes a vetted copy again at its tier: a shelved skill is
+    shelved again on its topic, since `install` would take it off its shelf (R11d)."""
+    if not (_plain_name(clone) and _plain_name(skill)):
+        return ()
+    entry = state.entries.get(skill)
+    if entry is not None and _same_folder(entry.folder, folder):
+        return ("skillm", "shelve", skill, "--shelf", entry.topic, f"--from={clone}")
+    return ("skillm", "install", f"--from={clone}", skill)
+
+
+def _vetted_state_item(
+    key: str, entry: LockEntry, shelves: ShelfState
+) -> DoctorItem | None:
     """R32a: a recorded vetted copy that fails its hash check, or is gone."""
     clone, _, skill = key.partition("/")
     try:
@@ -10767,9 +10782,7 @@ def _vetted_state_item(key: str, entry: LockEntry) -> DoctorItem | None:
     state = check_vetted_copy(folder, entry.vetted.sha256)
     if state == "ok":
         return None
-    fix = ()
-    if _plain_name(clone) and _plain_name(skill):
-        fix = ("skillm", "install", f"--from={clone}", skill)
+    fix = _vetted_fix(clone, skill, folder, shelves)
     what = "is missing" if state == "missing" else "no longer matches its recorded hash"
     return _problem(
         "vetted",
@@ -10816,7 +10829,9 @@ def _check_vetted(ctx: _ReportContext) -> list[DoctorItem]:
     if not ctx.lock_ok:
         return items
     for key, entry in sorted(ctx.lock.skills.items()):
-        if entry.vetted is not None and (item := _vetted_state_item(key, entry)):
+        if entry.vetted is not None and (
+            item := _vetted_state_item(key, entry, ctx.state)
+        ):
             items.append(item)
     linked = set(ctx.installs) | {_real(e.folder) for e in ctx.state.entries.values()}
     for clone, skill in copies:

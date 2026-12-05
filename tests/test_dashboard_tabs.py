@@ -736,6 +736,19 @@ class TestHealthTab:
         assert after["problems"] == before["problems"] - 1
         assert not checks(after, "vetted_changed")
 
+    def test_the_fix_of_a_changed_shelved_copy_keeps_it_on_its_shelf(
+        self, served: Client, spec_home: HomeEnv, gate: Gate
+    ) -> None:
+        add_lib_skill(spec_home, "zeta")
+        cli(spec_home, "shelve", "zeta", "--shelf", "web", "--yes")
+        tamper(spec_home, "zeta")
+        fix = checks(health(served), "vetted_changed")[0]["fix"]
+        assert fix == ["skillm", "shelve", "zeta", "--shelf", "web", "--from=lib"]
+        cli(spec_home, *fix[1:], "--yes")
+        assert vetted_state(spec_home, "zeta") == "ok"
+        assert skillm.load_shelf_state().entries["zeta"].topic == "web"  # type: ignore[union-attr]
+        assert nowhere(spec_home, "zeta")
+
     def test_a_broken_link_on_the_shelf_takes_the_skill_off_its_shelf(
         self, served: Client, spec_home: HomeEnv, gate: Gate
     ) -> None:
