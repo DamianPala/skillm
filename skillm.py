@@ -11415,6 +11415,9 @@ Shelves (global only; a shelf lists skills by name, one generated skill per topi
                             Put a skill on the topic's shelf (uninstalls it)
   unshelve SKILL            Take a skill off its shelf
 
+Decisions:
+  apply FILE [--go]         Show, or with --go make, the tier changes of a decisions file
+
 Library:
   add SOURCE                Add skill repo to library (git URL, owner/repo, local path)
   remove NAME               Remove repo from library
