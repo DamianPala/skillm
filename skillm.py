@@ -13,6 +13,7 @@ Infra:        doctor, schema
 __version__ = "0.1.0"
 
 import argparse
+import hashlib
 import importlib
 import json
 import logging
@@ -798,20 +799,128 @@ class Skill:
     source: str = "local"
     helpers: list[str] = field(default_factory=list)
     frontmatter: dict[str, str] = field(default_factory=dict)
+    shadowed: bool = False  # set by mark_shadowed(): another skill of this name wins
+
+    @property
+    def origin(self) -> str:
+        """`third-party` for a library skill, `own` for every other (Terms, D99)."""
+        return "third-party" if self.source == "library" else "own"
 
 
 # --- Core ---
 
 
+_BLOCK_HEADER = re.compile(r"^([|>])[+-]?[0-9]?[+-]?\s*(#.*)?$")
+
+
+def _indent_of(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def _read_block_scalar(
+    lines: list[str], i: int, key_indent: int, header: str
+) -> tuple[str, int]:
+    """Read a YAML block scalar body that starts at lines[i].
+
+    The body is every following blank line or line indented deeper than the key.
+    Folded (`>`) joins the lines of a paragraph with a space and keeps a blank
+    line as a newline; literal (`|`) keeps the line breaks. Chomping and indent
+    indicators are accepted, but trailing newlines are always dropped.
+    """
+    body: list[str] = []
+    while i < len(lines) and (
+        not lines[i].strip() or _indent_of(lines[i]) > key_indent
+    ):
+        body.append(lines[i])
+        i += 1
+    content = [ln for ln in body if ln.strip()]
+    if not content:
+        return "", i
+    base = min(_indent_of(ln) for ln in content)
+    stripped = [ln[base:].rstrip() if ln.strip() else "" for ln in body]
+    if header.startswith("|"):
+        return "\n".join(stripped).strip("\n"), i
+    paragraphs: list[list[str]] = [[]]
+    for ln in stripped:
+        if ln:
+            paragraphs[-1].append(ln)
+        elif paragraphs[-1]:
+            paragraphs.append([])
+    return "\n".join(" ".join(p) for p in paragraphs if p), i
+
+
+def _find_closing_quote(text: str, quote: str) -> int:
+    """Index of the quote that closes a quoted string starting at text[0], or -1."""
+    i = 1
+    while i < len(text):
+        ch = text[i]
+        if quote == '"' and ch == "\\":
+            i += 2
+            continue
+        if ch == quote:
+            if quote == "'" and text[i + 1 : i + 2] == "'":
+                i += 2
+                continue
+            return i
+        i += 1
+    return -1
+
+
+def _read_quoted(lines: list[str], i: int, first: str) -> tuple[str, int]:
+    """Join a quoted string that continues past its first line.
+
+    Returns (first, i) unchanged when no later line closes the quote, so a stray
+    quote cannot swallow the keys after it. The quotes stay in the result, as for
+    a one-line value; find_skill removes them.
+    """
+    quote = first[0]
+    parts = [first]
+    for j in range(i, len(lines)):
+        parts.append(lines[j].strip())
+        joined = " ".join(p for p in parts if p)
+        if _find_closing_quote(joined, quote) != -1:
+            return joined, j + 1
+    return first, i
+
+
+def unquote(value: str) -> str:
+    """Remove one pair of matching quotes around a frontmatter value."""
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        inner = value[1:-1]
+        return inner.replace("''", "'") if value[0] == "'" else inner
+    return value
+
+
 def parse_frontmatter(content: str) -> dict[str, str]:
+    """Read `key: value` lines of the leading frontmatter block (spec R33).
+
+    A value written as a folded or literal block scalar, or as a quoted string
+    over several lines, is read as its full text. A one-line value is returned
+    as written, quotes included.
+    """
     match = re.match(r"^---\s*\n(.*?)\n---", content, re.DOTALL)
     if not match:
         return {}
+    lines = match.group(1).splitlines()
     fm: dict[str, str] = {}
-    for line in match.group(1).splitlines():
-        if ":" in line:
-            key, _, value = line.partition(":")
-            fm[key.strip()] = value.strip()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        if ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        value = value.strip()
+        header = _BLOCK_HEADER.match(value)
+        if header:
+            value, i = _read_block_scalar(lines, i, _indent_of(line), header.group(1))
+        elif not value:  # a nested mapping: its keys must not set top-level ones
+            _, i = _read_block_scalar(lines, i, _indent_of(line), ">")
+        elif (
+            value.startswith(('"', "'")) and _find_closing_quote(value, value[0]) == -1
+        ):
+            value, i = _read_quoted(lines, i, value)
+        fm[key.strip()] = value
     return fm
 
 
@@ -820,10 +929,8 @@ def find_skill(dir_path: Path) -> Skill | None:
     if not skill_file.is_file():
         return None
     fm = parse_frontmatter(skill_file.read_text(encoding="utf-8"))
-    name = fm.get("name") or dir_path.name
-    desc = fm.get("description")
-    if desc and desc.startswith('"') and desc.endswith('"'):
-        desc = desc[1:-1]
+    name = unquote(fm.get("name", "")) or dir_path.name
+    desc = unquote(fm["description"]) if fm.get("description") else None
     try:
         dir_path.resolve().relative_to(get_paths().library.resolve())
         source = "library"
@@ -868,24 +975,47 @@ def _skill_priority(skill: Skill) -> tuple[int, int]:
 
 
 def _scan_all_raw() -> list[Skill]:
-    """Scan the sources folder and the library, no dedup."""
+    """Scan the three roots of spec R1, no dedup: sources, rescued, library."""
     paths = get_paths()
-    return scan_tree(paths.sources) + scan_tree(paths.library)
+    return (
+        scan_tree(paths.sources) + scan_tree(paths.rescued) + scan_tree(paths.library)
+    )
+
+
+def _group_by_name(raw: list[Skill]) -> dict[str, list[Skill]]:
+    """Group skills by name, each group sorted by the shared-name rule (R3)."""
+    groups: dict[str, list[Skill]] = {}
+    for s in raw:
+        groups.setdefault(s.name, []).append(s)
+    for copies in groups.values():
+        copies.sort(key=_skill_priority)
+    return groups
+
+
+def mark_shadowed(raw: list[Skill]) -> list[Skill]:
+    """Set `shadowed` on every skill the shared-name rule (R3) does not pick.
+
+    Returns the same skills in their input order, so `list --json` (R43c) can
+    show each of them with the shadowed ones marked.
+    """
+    for copies in _group_by_name(raw).values():
+        copies[0].shadowed = False
+        for dup in copies[1:]:
+            dup.shadowed = True
+            log.debug(
+                f"Duplicate '{dup.name}' at {dup.path}, shadowed by {copies[0].path}"
+            )
+    return raw
+
+
+def scan_all_marked() -> list[Skill]:
+    """Every skill of the three roots, the shadowed ones marked."""
+    return mark_shadowed(_scan_all_raw())
 
 
 def _dedup_skills(raw: list[Skill]) -> list[Skill]:
     """Deduplicate skills by name, keeping the highest-priority one."""
-    groups: dict[str, list[Skill]] = {}
-    for s in raw:
-        groups.setdefault(s.name, []).append(s)
-
-    unique: list[Skill] = []
-    for name, copies in groups.items():
-        copies.sort(key=_skill_priority)
-        unique.append(copies[0])
-        for dup in copies[1:]:
-            log.debug(f"Duplicate '{name}' at {dup.path}, shadowed by {copies[0].path}")
-    return unique
+    return [copies[0] for copies in _group_by_name(raw).values()]
 
 
 def scan_all() -> list[Skill]:
@@ -911,11 +1041,14 @@ def skill_repo_name(skill: Skill) -> str:
     repo = library_repo_name(skill)
     if repo:
         return repo
-    try:
-        rel = skill.path.resolve().relative_to(get_paths().sources.resolve())
+    paths = get_paths()
+    for root in (paths.sources, paths.rescued):
+        try:
+            rel = skill.path.resolve().relative_to(root.resolve())
+        except ValueError:
+            continue
         return rel.parts[0] if rel.parts else skill.name
-    except ValueError:
-        return skill.name
+    return skill.name
 
 
 def library_repo_origin(skill: Skill) -> str | None:
@@ -1080,19 +1213,15 @@ def estimate_tokens(skill: Skill) -> tuple[int, int]:
     content = skill_file.read_text(encoding="utf-8")
     active = len(content) // CHARS_PER_TOKEN
     # Idle cost: reconstruct what agents see on startup (name + description + triggers)
-    fm = skill.frontmatter
-    idle_parts = [f"- {fm.get('name', skill.name)}"]
-    if fm.get("description"):
-        idle_parts.append(fm["description"])
+    idle_parts = [f"- {skill.name}"]
+    if skill.description:
+        idle_parts.append(skill.description)
     idle = sum(len(p) for p in idle_parts) // CHARS_PER_TOKEN
     return idle, active
 
 
 def repo_name_from_url(url: str) -> str:
-    name = url.rstrip("/").rsplit("/", 1)[-1]
-    if name.endswith(".git"):
-        name = name[:-4]
-    return name
+    return url.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
 
 
 # --- Commands: Discovery ---
@@ -1395,17 +1524,19 @@ def _resolve_skill(name: str, from_repo: str | None) -> Skill | None:
                 f"  '{name}' not found in '{from_repo}'. Available in: {', '.join(repos)}"
             )
             return None
-        return sorted(filtered, key=_skill_priority)[0]
+        return min(filtered, key=_skill_priority)
 
     if len(all_matches) > 1:
-        repos = []
+        candidates = []
         for s in sorted(all_matches, key=_skill_priority):
-            repo = skill_repo_name(s)
             _, active = estimate_tokens(s)
-            repos.append(f"    {repo}: ~{active} active tokens ({home_short(s.path)})")
+            candidates.append(
+                f"    --from {skill_repo_name(s)}  ({s.origin}, ~{active} active "
+                f"tokens, {home_short(s.path)})"
+            )
         log.error(
-            f"  '{name}' found in {len(all_matches)} locations. "
-            f"Use --from REPO to pick one:\n" + "\n".join(repos)
+            f"  '{name}' is shared by {len(all_matches)} skills, skipped. "
+            f"Use --from <top folder> to pick one:\n" + "\n".join(candidates)
         )
         return None
 
@@ -1499,9 +1630,6 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
 
 
 def cmd_add(args: argparse.Namespace) -> int:
-    if args.npx:
-        return _add_npx(args.source)
-
     source_type, url = classify_source(args.source)
     if source_type == "url":
         return _add_url(url, args.force)
@@ -1510,67 +1638,154 @@ def cmd_add(args: argparse.Namespace) -> int:
     return _add_local(args.source, args.force)
 
 
-def _add_npx(source: str) -> int:
-    if not shutil.which("npx"):
-        log.error("npx not found. Install Node.js or use native: skillm add <source>")
-        return 1
-    cmd = ["npx", "skills", "add", source]
-    log.info(f"Delegating: {' '.join(cmd)}")
-    return subprocess.run(cmd, check=False).returncode
+# --- Trash and folder names ---
+
+
+def safe_folder_name(name: str) -> bool:
+    """A name usable as one folder under a root: no separator, not hidden or empty."""
+    return bool(name) and not name.startswith(".") and not re.search(r"[/\\\x00]", name)
+
+
+def trash_available() -> bool:
+    return shutil.which("trash-put") is not None
+
+
+def require_trash(action: str) -> bool:
+    """Log the refusal and return False when there is no trash command (R27b, R41)."""
+    if trash_available():
+        return True
+    log.error(
+        f"{action}: no 'trash-put' command found, so nothing was changed. "
+        "Install trash-cli (it keeps removed folders restorable)."
+    )
+    return False
+
+
+def trash_path(path: Path) -> bool:
+    """Send a file, folder or link to the trash. Never deletes for good (R27b)."""
+    result = subprocess.run(["trash-put", "--", str(path)], check=False)
+    if result.returncode != 0:
+        log.error(f"trash-put failed for {home_short(path)}")
+        return False
+    return True
+
+
+def make_writable(path: Path) -> None:
+    """Give a read-only tree (a vetted copy) the owner write bit so it can be trashed.
+
+    Links are skipped, never followed.
+    """
+    if path.is_symlink():
+        return
+    for dirpath, dirnames, filenames in os.walk(path):
+        for name in [".", *dirnames, *filenames]:
+            entry = os.path.join(dirpath, name)
+            if not os.path.islink(entry):
+                os.chmod(entry, os.stat(entry).st_mode | 0o200)
+
+
+# --- Network (tests replace these two functions with local fixtures) ---
+
+
+def fetch_git_clone(url: str, target: Path) -> tuple[bool, str]:
+    """Clone `url` with depth 1 into `target`. Returns (ok, error text)."""
+    result = subprocess.run(
+        ["git", "-c", "protocol.ext.allow=never", "clone", "--depth", "1", "--"]
+        + [url, str(target)],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        check=False,
+    )
+    return result.returncode == 0, result.stderr.strip()
+
+
+def fetch_url_text(url: str) -> tuple[str | None, str]:
+    """Download a small text file over http or https. Returns (text, error text)."""
+    result = subprocess.run(
+        ["curl", "-fsSL", "--proto", "=http,https", "--proto-redir", "=http,https"]
+        + ["--max-time", "60", "--max-filesize", "1048576", "--url", url],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return None, result.stderr.decode("utf-8", errors="replace").strip()
+    try:
+        return result.stdout.decode("utf-8"), ""
+    except UnicodeDecodeError:
+        return None, "the file is not UTF-8 text"
+
+
+# --- Commands: add ---
+
+
+def url_slug(url: str) -> str:
+    """Library folder name for a downloaded skill: host and path, plus a short hash.
+
+    The same URL always gives the same name; the hash of the whole URL keeps two
+    URLs that spell alike after the cleanup (`/a/b.md`, `/a-b.md`) apart.
+    """
+    parsed = urlparse(url)
+    text = re.sub(
+        r"\.md$", "", f"{parsed.hostname or ''}{parsed.path}", flags=re.IGNORECASE
+    )
+    words = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:60].strip("-")
+    key = f"{parsed.scheme}://{parsed.netloc}{parsed.path}?{parsed.query}"
+    return f"{words or 'skill'}-{hashlib.sha256(key.encode()).hexdigest()[:8]}"
+
+
+def _replace_existing(target: Path, name: str, force: bool, where: str) -> bool:
+    """Handle a name that is already taken: fail without force, else trash it."""
+    if not (target.exists() or _is_link(target)):
+        return True
+    if not force:
+        log.error(f"'{name}' already exists in {where}. Use --force to replace it.")
+        return False
+    if not require_trash("add --force"):
+        return False
+    log.info(f"Moving the existing '{name}' to the trash...")
+    return trash_path(target)
 
 
 def _add_git(url: str, force: bool = False) -> int:
     name = repo_name_from_url(url)
+    if not safe_folder_name(name):
+        log.error(f"Cannot make a library folder name from '{url}'")
+        return 1
     library = get_paths().library
     target = library / name
-
-    if target.exists():
-        if not force:
-            log.error(f"'{name}' already exists in library/. Use --force to overwrite.")
-            return 1
-        log.info(f"Removing existing '{name}'...")
-        if shutil.which("trash-put"):
-            subprocess.run(["trash-put", str(target)], check=False)
-        else:
-            shutil.rmtree(target)
+    if not _replace_existing(target, name, force, "the library"):
+        return 1
 
     library.mkdir(parents=True, exist_ok=True)
     log.info(f"Cloning {url} -> library/{name}/")
-    result = subprocess.run(
-        ["git", "clone", "--depth", "1", url, str(target)],
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        log.error(f"git clone failed: {result.stderr.strip()}")
+    ok, error = fetch_git_clone(url, target)
+    if not ok:
+        log.error(f"git clone failed: {error}")
         return 1
 
-    skills = scan_tree(target, max_depth=2)
+    skills = skills_in_folder(target)
     if skills:
         log.info(f"Found {len(skills)} skill(s): {', '.join(s.name for s in skills)}")
     else:
         log.warning(f"No SKILL.md files found in {name}")
-
     return 0
 
 
 def _add_local(path_str: str, force: bool = False) -> int:
-    source = Path(path_str).resolve()
+    source = Path(path_str).expanduser().resolve()
     if not source.is_dir():
         log.error(f"'{path_str}' is not a directory")
         return 1
 
     name = source.name
+    if not safe_folder_name(name):
+        log.error(f"Cannot make a sources folder name from '{path_str}'")
+        return 1
     sources = get_paths().sources
     link = sources / name
-
-    if link.exists() or _is_link(link):
-        if not force:
-            log.error(
-                f"'{name}' already exists in {home_short(sources)}/. Use --force to overwrite."
-            )
-            return 1
-        _remove_link(link)
+    if not _replace_existing(link, name, force, home_short(sources)):
+        return 1
 
     sources.mkdir(parents=True, exist_ok=True)
     _create_link(link, source)
@@ -1578,111 +1793,238 @@ def _add_local(path_str: str, force: bool = False) -> int:
     return 0
 
 
+def _skill_folder_name(url: str, content: str) -> str:
+    """Folder for the downloaded SKILL.md: the frontmatter name, else the URL's file."""
+    name = parse_frontmatter(content).get("name")
+    if name:
+        name = unquote(name)
+    else:
+        name = url.rstrip("/").rsplit("/", 1)[-1].removesuffix(".md")
+        log.warning(f"No 'name' in frontmatter, using '{name}' from URL")
+    # Keep the name from reaching outside the download's folder.
+    return re.sub(r"[/\\]", "-", name).strip(".-")
+
+
 def _add_url(url: str, force: bool = False) -> int:
-    """Download a single SKILL.md from a URL and add to skills directory."""
-    log.info(f"Downloading {url}")
-    result = subprocess.run(
-        ["curl", "-fSL", url],
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        stderr = result.stderr.strip()
-        log.error(f"Download failed: {url}{f' ({stderr})' if stderr else ''}")
+    """Download a single SKILL.md into the library; it counts as third-party (R4)."""
+    if urlparse(url).scheme not in ("http", "https"):
+        log.error(f"Only http and https URLs can be downloaded: {url}")
+        return 1
+    library = get_paths().library
+    folder = library / url_slug(url)
+    if not _replace_existing(folder, folder.name, force, "the library"):
         return 1
 
-    content = result.stdout
-    fm = parse_frontmatter(content)
-    name = fm.get("name")
-    if not name:
-        # Derive name from URL filename without extension
-        name = url.rstrip("/").rsplit("/", 1)[-1]
-        if name.endswith(".md"):
-            name = name[:-3]
-        log.warning(f"No 'name' in frontmatter, using '{name}' from URL")
-
-    # Sanitize name to prevent path traversal
-    name = re.sub(r"[/\\]", "-", name).strip(".-")
-    if not name:
+    log.info(f"Downloading {url}")
+    content, error = fetch_url_text(url)
+    if content is None:
+        log.error(f"Download failed: {url}{f' ({error})' if error else ''}")
+        return 1
+    name = _skill_folder_name(url, content)
+    if not safe_folder_name(name):
         log.error("Could not determine a valid skill name from URL or frontmatter")
         return 1
-
-    # Determine where to place it: use URL domain as folder name
-    domain = urlparse(url).netloc.replace(".", "-")
-    sources = get_paths().sources
-    parent = sources / domain
-    target = parent / name
-
-    # Final safety check: target must be inside the sources folder
-    if not target.resolve().is_relative_to(sources.resolve()):
-        log.error(f"Refusing to write outside skills directory: {target}")
+    target = folder / name
+    if not target.resolve().is_relative_to(library.resolve()):
+        log.error(f"Refusing to write outside the library: {target}")
         return 1
-
-    if target.exists():
-        if not force:
-            log.error(
-                f"'{name}' already exists at {home_short(target)}. Use --force to overwrite."
-            )
-            return 1
-        log.info(f"Overwriting existing '{name}'")
 
     target.mkdir(parents=True, exist_ok=True)
     (target / "SKILL.md").write_text(content, encoding="utf-8")
-
     skill = find_skill(target)
     if skill:
         log.info(
-            f"Added skill '{skill.name}': {skill.description or '(no description)'}"
+            f"Added third-party skill '{skill.name}': "
+            f"{skill.description or '(no description)'}"
         )
     else:
         log.info(f"Saved to {home_short(target)}/SKILL.md")
-
     return 0
 
 
-def cmd_remove(args: argparse.Namespace) -> int:
-    # Check the sources folder first, then the library
+# --- Commands: remove ---
+
+
+def _install_folders_to_check() -> list[Path]:
+    """The install folders of both scopes (Terms), for the in-use check."""
     paths = get_paths()
-    target = paths.sources / args.name
-    in_skills = target.exists() or _is_link(target)
-    if not in_skills:
-        target = paths.library / args.name
-        if not target.exists() and not _is_link(target):
-            log.error(f"'{args.name}' not found in skills/ or library/")
-            return 1
+    folders = [paths.claude_skills, paths.shared_skills]
+    root = find_project_root()
+    if root:
+        folders += [root / ".claude" / "skills", root / ".agents" / "skills"]
+    return folders
 
-    # Linked skill repos in the sources folder: just remove the link
-    if in_skills and _is_link(target):
-        _remove_link(target)
-        log.info(f"Unlinked '{args.name}' from {home_short(paths.sources)}")
-        return 0
 
-    # Warn if skills from this repo are installed somewhere
-    if target.is_dir():
-        repo_skills = scan_tree(target, max_depth=2)
-        global_agents = detect_agents(get_paths().home)
-        root = find_project_root()
-        local_agents = detect_agents(root) if root else {}
-        for s in repo_skills:
-            resolved = s.path.resolve()
-            for agent, sdir in global_agents.items():
-                link = sdir / s.name
-                if _is_link(link) and link.resolve() == resolved:
-                    log.warning(f"  '{s.name}' is installed globally in {agent}")
-            for agent, sdir in local_agents.items():
-                link = sdir / s.name
-                if _is_link(link) and link.resolve() == resolved:
-                    log.warning(f"  '{s.name}' is installed locally in {agent}")
+def _link_points_to(entry: Path, skill: Skill, vetted_clone: Path | None) -> bool:
+    """True when `entry` is a link to the skill's folder or into its clone's vetted copies."""
+    if not _is_link(entry):
+        return False
+    resolved = entry.resolve()
+    if resolved == skill.path.resolve():
+        return True
+    return vetted_clone is not None and resolved.is_relative_to(vetted_clone.resolve())
 
-    if shutil.which("trash-put"):
-        result = subprocess.run(["trash-put", str(target)], check=False)
-        if result.returncode != 0:
-            log.error(f"trash-put failed for '{args.name}'")
-            return 1
-    else:
-        shutil.rmtree(target)
-        log.debug("trash-put not available, deleted permanently")
-    log.info(f"Removed '{args.name}' from {'skills' if in_skills else 'library'}")
+
+def _state_strings(value: object) -> set[str]:
+    """Every string, key or value, inside a parsed JSON document."""
+    if isinstance(value, str):
+        return {value}
+    if isinstance(value, dict):
+        found: set[str] = set()
+        for key, item in value.items():
+            found |= {str(key)} | _state_strings(item)
+        return found
+    if isinstance(value, list):
+        return set().union(*(_state_strings(item) for item in value))
+    return set()
+
+
+def _shelf_state_strings() -> set[str] | None:
+    """Strings of the shelf state file; empty without a file, None when unreadable."""
+    state = get_paths().shelf_state
+    if not state.is_file():
+        return set()
+    try:
+        return _state_strings(json.loads(state.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return None
+
+
+def _remove_blockers(
+    skills: list[Skill], vetted_clone: Path | None, shelf_strings: set[str]
+) -> list[str]:
+    """One line per skill of the source that is installed or shelved."""
+    shelf_links = get_paths().shelf_links
+    blockers: list[str] = []
+    for skill in skills:
+        places = [
+            f"installed in {home_short(folder)}"
+            for folder in _install_folders_to_check()
+            if _link_points_to(folder / skill.name, skill, vetted_clone)
+        ]
+        in_state = str(skill.path) in shelf_strings or str(skill.path.resolve()) in (
+            shelf_strings
+        )
+        if in_state or _link_points_to(shelf_links / skill.name, skill, vetted_clone):
+            places.append("shelved")
+        if places:
+            blockers.append(f"  '{skill.name}' is {' and '.join(places)}")
+    return blockers
+
+
+def _load_lock() -> dict | None:
+    """The lock file as a dict; empty without a file, None when it cannot be read."""
+    lock_file = get_paths().lock_file
+    if not lock_file.is_file():
+        return {}
+    try:
+        data = json.loads(lock_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _drop_lock_entries(lock: dict, clone: str, names: list[str]) -> bool:
+    """Delete the clone's skills from the lock dict; True when anything went.
+
+    Entries sit in the top-level object or under its `skills` member, keyed by
+    skill name or `<clone>/<skill>` (the shape slice 5 writes; see report).
+    """
+    wanted = {*names, *(f"{clone}/{n}" for n in names)}
+    changed = False
+    for container in (lock, lock.get("skills")):
+        if not isinstance(container, dict):
+            continue
+        for key in [
+            k
+            for k, v in container.items()
+            if k in wanted or (isinstance(v, dict) and v.get("clone") == clone)
+        ]:
+            del container[key]
+            changed = True
+    return changed
+
+
+def _write_lock(lock: dict) -> None:
+    lock_file = get_paths().lock_file
+    tmp = lock_file.with_name(lock_file.name + ".tmp")
+    tmp.write_text(
+        json.dumps(lock, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    tmp.replace(lock_file)
+
+
+def skills_in_folder(folder: Path) -> list[Skill]:
+    """The skills inside one top-level entry of a root: itself, or those below it (R1)."""
+    own = find_skill(folder)
+    return [own] if own else scan_tree(folder, max_depth=2)
+
+
+def _find_removable(name: str) -> tuple[Path, Path, bool] | None:
+    """(entry, root, is_clone) for a name in the sources folder, else the library."""
+    paths = get_paths()
+    for root, is_clone in ((paths.sources, False), (paths.library, True)):
+        entry = root / name
+        if entry.exists() or _is_link(entry):
+            return entry, root, is_clone
+    return None
+
+
+def _in_use(name: str, skills: list[Skill], vetted: Path | None) -> bool | None:
+    """True, after logging why, when a skill is installed or shelved; None when the
+    shelf state cannot be read (also logged)."""
+    shelf_strings = _shelf_state_strings()
+    if shelf_strings is None:
+        log.error("remove: the shelf state cannot be read; nothing changed")
+        return None
+    blockers = _remove_blockers(skills, vetted, shelf_strings)
+    if blockers:
+        log.error(f"Refusing to remove '{name}' while its skills are in use:")
+        for line in blockers:
+            log.error(line)
+    return bool(blockers)
+
+
+def _drop_clone_extras(name: str, names: list[str], vetted: Path, lock: dict) -> bool:
+    """Trash the clone's vetted copies and drop its lock entries (R50)."""
+    if vetted.exists() or vetted.is_symlink():
+        make_writable(vetted)
+        if not trash_path(vetted):
+            return False
+    if _drop_lock_entries(lock, name, names):
+        _write_lock(lock)
+    return True
+
+
+def cmd_remove(args: argparse.Namespace) -> int:
+    """Remove a source link or a library clone, refusing while it is in use (R50)."""
+    name = args.name
+    found = _find_removable(name) if safe_folder_name(name) else None
+    if not found:
+        log.error(f"'{name}' not found in the sources folder or the library")
+        return 1
+    entry, root, is_clone = found
+    if not require_trash("remove"):
+        return 1
+
+    vetted = get_paths().vetted / name if is_clone else None
+    lock = _load_lock() if is_clone else {}
+    if lock is None:
+        log.error("remove: the lock file cannot be read; nothing changed")
+        return 1
+    skills = skills_in_folder(entry)
+    if _in_use(name, skills, vetted) is not False:
+        return 1
+    names = [s.name for s in skills] or [name]
+    # Extras first: a failure then leaves the clone in place, so a rerun finds it.
+    if vetted is not None and not _drop_clone_extras(name, names, vetted, lock):
+        return 1
+    if not trash_path(entry):
+        return 1
+    for skill_name in names:
+        append_action_log("remove", skill_name, root, entry)
+    kind = "the library" if is_clone else "the sources folder"
+    log.info(f"Removed '{name}' from {kind}")
     return 0
 
 
@@ -2290,6 +2632,99 @@ def _report_doctor(issues: list[str], dupes: dict[str, list[str]]) -> int:
     )
 
 
+# --- Migration (R48) ---
+
+
+def _is_present(path: Path) -> bool:
+    return path.exists() or path.is_symlink()
+
+
+def _below(target: Path, old: Path) -> Path | None:
+    """The part of `target` below the folder `old`, or None when it lies elsewhere."""
+    for root in (old, Path(os.path.realpath(old))):
+        if target.is_relative_to(root):
+            return target.relative_to(root)
+    return None
+
+
+def _swap_link(entry: Path, new_target: Path) -> None:
+    """Replace the link `entry` in one rename, so it is never missing."""
+    tmp = entry.with_name(f".{entry.name}.skillm-tmp")
+    if tmp.is_symlink():
+        tmp.unlink()
+    tmp.symlink_to(new_target, target_is_directory=True)
+    os.replace(tmp, entry)
+
+
+def _repoint_links(folder: Path, base: Path, moves: list[tuple[Path, Path]]) -> int:
+    """Repoint the links directly in `folder` whose target lies in a moved old folder.
+
+    A link is judged by its own target text, a relative one from `base`, the
+    folder it was written in; no link is followed, so nothing outside is touched.
+    """
+    if not folder.is_dir():
+        return 0
+    count = 0
+    for entry in sorted(folder.iterdir()):
+        if not entry.is_symlink():
+            continue
+        text = os.readlink(entry)
+        target = Path(os.path.normpath(os.path.join(os.path.realpath(base), text)))
+        for old, new in moves:
+            rest = _below(target, old)
+            if rest is not None:
+                _swap_link(entry, new / rest)
+                count += 1
+                break
+    return count
+
+
+def migrate_old_layout() -> int:
+    """Move `~/.agents/_library` and `~/.agents/shelf` into the skillm folder (R48).
+
+    Runs before every command that writes. When an old folder and its new place
+    both exist, it changes nothing, names both and returns 1. Moves are plain
+    renames inside `~/.agents`, so a move happens whole or not at all. Then the
+    links in the global install folders and the shelf link folder that point into
+    an old folder are repointed; this also runs when nothing moved, so an
+    interrupted run is finished by the next one. The shelves themselves are
+    regenerated by the shelf code (TODO(s7)).
+    """
+    paths = get_paths()
+    moves = [(paths.old_library, paths.library), (paths.old_shelf, paths.shelf_links)]
+    pairs = [(old, new) for old, new in moves if _is_present(old)]
+    problems = [
+        f"{home_short(old)} and {home_short(new)} both exist"
+        if _is_present(new)
+        else f"{home_short(old)} is not a folder"
+        for old, new in pairs
+        if _is_present(new) or not old.is_dir()
+    ]
+    if problems:
+        for problem in problems:
+            log.error(
+                f"Layout migration refused, nothing moved: {problem}. Resolve by hand."
+            )
+        return 1
+    link_folders = (
+        (paths.claude_skills, paths.claude_skills),
+        (paths.shared_skills, paths.shared_skills),
+        (paths.shelf_links, paths.old_shelf),  # its relative links were written there
+    )
+    try:
+        for old, new in pairs:
+            paths.skillm.mkdir(parents=True, exist_ok=True)
+            old.rename(new)
+            log.info(f"Moved {home_short(old)} -> {home_short(new)}")
+        count = sum(_repoint_links(f, base, moves) for f, base in link_folders)
+    except OSError as err:
+        log.error(f"Layout migration stopped: {err}. Run the command again to finish.")
+        return 1
+    if count:
+        log.info(f"Repointed {count} link(s) from the old folders into the new ones")
+    return 0
+
+
 # --- Main ---
 
 # One _add_<cmd>_parser(sub) function per command, registered by the decorator
@@ -2342,7 +2777,7 @@ def _add_install_parser(sub: _SubParsers) -> None:
         "--from", dest="from_repo", help="pick skill from specific library repo"
     )
     p.add_argument("skills", nargs="+", help="skill name(s)")
-    p.set_defaults(func=cmd_install)
+    p.set_defaults(func=cmd_install, writes=True)
 
 
 @_parser_builder
@@ -2356,7 +2791,7 @@ def _add_uninstall_parser(sub: _SubParsers) -> None:
         help="uninstall globally",
     )
     p.add_argument("skills", nargs="+", help="skill name(s)")
-    p.set_defaults(func=cmd_uninstall)
+    p.set_defaults(func=cmd_uninstall, writes=True)
 
 
 @_parser_builder
@@ -2366,23 +2801,22 @@ def _add_add_parser(sub: _SubParsers) -> None:
         "source",
         help="git URL, owner/repo, local path, or .md URL (single skill)",
     )
-    p.add_argument("--npx", action="store_true", help="delegate to npx skills add")
     p.add_argument("--force", action="store_true", help="overwrite existing")
-    p.set_defaults(func=cmd_add)
+    p.set_defaults(func=cmd_add, writes=True)
 
 
 @_parser_builder
 def _add_remove_parser(sub: _SubParsers) -> None:
     p = sub.add_parser("remove", help="remove from library")
     p.add_argument("name", help="repo/folder name in library/")
-    p.set_defaults(func=cmd_remove)
+    p.set_defaults(func=cmd_remove, writes=True)
 
 
 @_parser_builder
 def _add_update_parser(sub: _SubParsers) -> None:
     p = sub.add_parser("update", help="update library repos")
     p.add_argument("name", nargs="?", help="specific repo (default: all)")
-    p.set_defaults(func=cmd_update)
+    p.set_defaults(func=cmd_update, writes=True)
 
 
 @_parser_builder
@@ -2504,6 +2938,9 @@ def _run(argv: Sequence[str]) -> int:
         format="%(levelname)s: %(message)s",
     )
 
+    # R48: only a command that writes (set_defaults(writes=True)) moves old folders.
+    if getattr(args, "writes", False) and migrate_old_layout():
+        return 1
     return args.func(args)
 
 

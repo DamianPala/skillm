@@ -2,7 +2,6 @@
 
 import argparse
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -168,89 +167,6 @@ class TestClassifySource:
             "git",
             "https://example.com/repo",
         )
-
-
-class TestAddUrl:
-    @staticmethod
-    def _mock_curl(monkeypatch, content):
-        """Mock subprocess.run to simulate a successful curl download."""
-        import types
-
-        def fake_run(cmd, **kwargs):
-            return types.SimpleNamespace(returncode=0, stdout=content, stderr="")
-
-        monkeypatch.setattr(subprocess, "run", fake_run)
-
-    def test_add_url_creates_skill(self, bare_home, monkeypatch):
-        """Download a SKILL.md from URL and verify it's placed correctly."""
-        skill_content = (
-            "---\nname: test-url-skill\ndescription: A test skill\n---\n# Test\n"
-        )
-        sources = bare_home.sources
-        self._mock_curl(monkeypatch, skill_content)
-
-        rc = skillm._add_url("https://example-host.com/skills/test-url-skill.md")
-        assert rc == 0
-
-        target = sources / "example-host-com" / "test-url-skill" / "SKILL.md"
-        assert target.exists()
-        assert target.read_text() == skill_content
-
-    def test_add_url_derives_name_from_filename(self, bare_home, monkeypatch):
-        """When frontmatter has no name, derive from URL filename."""
-        skill_content = "---\ndescription: No name here\n---\n# Test\n"
-        sources = bare_home.sources
-        self._mock_curl(monkeypatch, skill_content)
-
-        rc = skillm._add_url("https://example.com/my-cool-skill.md")
-        assert rc == 0
-
-        target = sources / "example-com" / "my-cool-skill" / "SKILL.md"
-        assert target.exists()
-
-    def test_add_url_fails_if_exists(self, bare_home, monkeypatch):
-        """Existing skill without --force returns error."""
-        skill_content = "---\nname: existing\ndescription: Already here\n---\n"
-        sources = bare_home.sources
-
-        (sources / "example-com" / "existing").mkdir(parents=True)
-        (sources / "example-com" / "existing" / "SKILL.md").write_text("old")
-
-        self._mock_curl(monkeypatch, skill_content)
-
-        rc = skillm._add_url("https://example.com/existing.md", force=False)
-        assert rc == 1
-        assert (sources / "example-com" / "existing" / "SKILL.md").read_text() == "old"
-
-    def test_add_url_force_overwrites(self, bare_home, monkeypatch):
-        """With --force, existing skill is overwritten."""
-        new_content = "---\nname: existing\ndescription: Updated\n---\n"
-        sources = bare_home.sources
-
-        (sources / "example-com" / "existing").mkdir(parents=True)
-        (sources / "example-com" / "existing" / "SKILL.md").write_text("old")
-
-        self._mock_curl(monkeypatch, new_content)
-
-        rc = skillm._add_url("https://example.com/existing.md", force=True)
-        assert rc == 0
-        assert (
-            sources / "example-com" / "existing" / "SKILL.md"
-        ).read_text() == new_content
-
-    def test_add_url_rejects_path_traversal(self, bare_home, monkeypatch):
-        """Name with path traversal characters is sanitized."""
-        evil_content = "---\nname: ../../etc/evil\ndescription: Sneaky\n---\n"
-        sources = bare_home.sources
-        self._mock_curl(monkeypatch, evil_content)
-
-        rc = skillm._add_url("https://example.com/evil.md")
-        assert rc == 0
-        # Name is sanitized: slashes and dots stripped
-        assert not (sources / ".." / ".." / "etc" / "evil").exists()
-        # Skill saved under sanitized name inside the sources folder
-        target = sources / "example-com" / "etc-evil" / "SKILL.md"
-        assert target.exists()
 
 
 class TestRepoNameFromUrl:
