@@ -91,7 +91,7 @@ class TestConformanceClaim:
     def test_format_default_is_declared(self, spec_home):
         assert schema(spec_home)["format_defaults"] == {
             "tty": "text",
-            "non_tty": "text",
+            "non_tty": "json",
         }
 
 

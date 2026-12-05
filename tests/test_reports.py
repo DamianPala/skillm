@@ -14,10 +14,10 @@ import sys
 from pathlib import Path
 
 import pytest
-
-import skillm
 from conftest import HomeEnv, _git, write_skill
 from test_cli_standard import conforms, last_stderr_object
+
+import skillm
 
 ESC = "\x1b"
 
@@ -1149,16 +1149,17 @@ class TestDoctorText:
 
 
 class TestOutputStandard:
-    def test_the_document_commands_declare_json_for_a_pipe(self, spec_home):
+    def test_the_tool_declares_json_for_a_pipe_and_path_differs(self, spec_home):
         index = json.loads(spec_home.run("schema").stdout)
-        assert index["format_defaults"] == {"tty": "text", "non_tty": "text"}
+        assert index["format_defaults"] == {"tty": "text", "non_tty": "json"}
         for name in ("list", "info", "doctor"):
             detail = json.loads(spec_home.run("schema", name).stdout)
-            assert detail["format_defaults"] == {"tty": "text", "non_tty": "json"}
+            assert "format_defaults" not in detail  # it follows the tool-wide pair
             assert "conforming" not in detail
             assert detail["effects"] == "read_only"
         path = json.loads(spec_home.run("schema", "path").stdout)
-        assert "format_defaults" not in path and "conforming" not in path
+        assert path["format_defaults"] == {"tty": "text", "non_tty": "text"}
+        assert "conforming" not in path
         assert [a["name"] for a in path["args"]] == ["skill"]
         assert [f["name"] for f in path["flags"]] == ["from"]
 
@@ -1180,7 +1181,8 @@ class TestOutputStandard:
     def test_help_names_path_and_the_pipe_default(self, spec_home):
         text = " ".join(spec_home.run("--help").stdout.split())
         assert "path SKILL" in text
-        assert "list, info and doctor print JSON when stdout is not a terminal" in text
+        assert "every command with a JSON result prints it when stdout is not" in text
+        assert "`path` still prints its one line" in text
         assert spec_home.run("path", "--help").returncode == 0
 
     def test_main_in_process_prints_json_for_a_pipe(self, spec_home, capsys):

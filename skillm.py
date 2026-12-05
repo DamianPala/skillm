@@ -628,10 +628,16 @@ def register_command_meta(name: str, meta: CommandMeta) -> None:
     COMMAND_META[name] = meta
 
 
+# O2a, O2c: text at a terminal, JSON when stdout is not one, for every command that has
+# JSON output (action commands too). A command that differs declares its own pair.
+TOOL_FORMAT_DEFAULTS = {"tty": "text", "non_tty": "json"}
+TEXT_FORMAT_DEFAULTS = {"tty": "text", "non_tty": "text"}
+
 _FALLBACK_META = CommandMeta(
     effects="non_idempotent",
     conforming=False,
     retained="not described yet: no register_command_meta call",
+    format_defaults=TEXT_FORMAT_DEFAULTS,
 )
 
 
@@ -781,9 +787,7 @@ def schema_index(parser: argparse.ArgumentParser) -> dict[str, object]:
             "extensions": [],
         },
         "global_flags": [d for _, d in _GLOBAL_FLAGS],
-        # Action results stay text in a pipe; the document commands (`list`, `info`,
-        # `doctor`) declare JSON for a pipe in their own detail (O2a, O2c).
-        "format_defaults": {"tty": "text", "non_tty": "text"},
+        "format_defaults": dict(TOOL_FORMAT_DEFAULTS),
         "exit_codes": dict(EXIT_CODES),
         "commands": [_command_entry(c) for c in _registered_commands(parser)],
     }
@@ -828,7 +832,12 @@ for _name, _effects in (
 ):
     register_command_meta(
         _name,
-        CommandMeta(effects=_effects, conforming=False, retained=_PROTOTYPE_TEXT),
+        CommandMeta(
+            effects=_effects,
+            conforming=False,
+            retained=_PROTOTYPE_TEXT,
+            format_defaults=TEXT_FORMAT_DEFAULTS,
+        ),
     )
 
 _LINK_RESULT_SCHEMA: dict[str, object] = {
@@ -10969,8 +10978,6 @@ _DOCTOR_SCHEMA: dict[str, object] = {
         "notes": {"type": "integer"},
     },
 }
-_JSON_FOR_A_PIPE = {"tty": "text", "non_tty": "json"}
-
 register_command_meta(
     "path",
     CommandMeta(
@@ -10985,7 +10992,9 @@ register_command_meta(
             },
         },
         output_description=(
-            "The folder that holds the skill's SKILL.md; text prints that one line. A "
+            "The folder that holds the skill's SKILL.md. Its result is one line of text, "
+            "so it prints that line also when stdout is not a terminal (O2c); --json "
+            "prints this object instead. A "
             "failure writes the error object on stderr and nothing on stdout; its "
             "`kind` is not_found (unknown name), not_installed (a library skill with no "
             "vetted copy), scan_blocked, scan_flagged (a stored warn or incomplete "
@@ -10995,6 +11004,7 @@ register_command_meta(
             "never runs a scan."
         ),
         exit_codes={"1": "failure: the error `kind` gives the cause"},
+        format_defaults=TEXT_FORMAT_DEFAULTS,
     ),
 )
 register_command_meta(
@@ -11011,7 +11021,6 @@ register_command_meta(
             "missing has `broken` true and cost 0, and idle_tokens of a shelved skill "
             "is its name's cost on the shelf."
         ),
-        format_defaults=_JSON_FOR_A_PIPE,
     ),
 )
 register_command_meta(
@@ -11025,7 +11034,6 @@ register_command_meta(
             "that name."
         ),
         exit_codes={"1": "failure: no skill of that name (or none in --from)"},
-        format_defaults=_JSON_FOR_A_PIPE,
     ),
 )
 register_command_meta(
@@ -11039,7 +11047,6 @@ register_command_meta(
             "command that repairs an item, when one exists."
         ),
         exit_codes={"1": "failure: at least one problem found"},
-        format_defaults=_JSON_FOR_A_PIPE,
     ),
 )
 
@@ -11421,8 +11428,8 @@ Infrastructure:
   schema [COMMAND]          Print the command index or one command's contract as JSON
 
 Output:
-  Text at a terminal; list, info and doctor print JSON when stdout is not a terminal,
-  and --json prints one JSON document on stdout for every command that has one.
+  Text at a terminal; every command with a JSON result prints it when stdout is not a
+  terminal (`path` still prints its one line), and --json asks for it at a terminal.
   An error is one JSON object on the last stderr line when --json is set or
   stderr is not a terminal. Commands outside the standard's conformance claim
   (see `skillm schema`) still print text under --json.
@@ -11461,10 +11468,10 @@ def _json_requested(argv: Sequence[str]) -> bool:
 
 
 def _json_by_default(command: str | None) -> bool:
-    """O2c: a document command that declares JSON for a non-TTY stdout prints JSON
-    when stdout is not a terminal; `--json` asks for it everywhere (O2b)."""
-    meta = COMMAND_META.get(command or "")
-    declared = (meta.format_defaults or {}).get("non_tty") if meta else None
+    """O2c: when stdout is not a terminal a command prints JSON unless it declares
+    another format for that case; `--json` asks for JSON everywhere (O2b)."""
+    meta = COMMAND_META.get(command or "", _FALLBACK_META)
+    declared = (meta.format_defaults or TOOL_FORMAT_DEFAULTS)["non_tty"]
     return declared == "json" and not sys.stdout.isatty()
 
 

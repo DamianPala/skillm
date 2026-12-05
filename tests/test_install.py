@@ -9,6 +9,7 @@ import pytest
 import skillm
 from conftest import HomeEnv, write_skill
 from test_cli_standard import conforms, last_stderr_object
+from textrun import run_text
 
 
 @pytest.fixture(autouse=True)
@@ -133,7 +134,7 @@ class TestIdempotence:
 
     def test_text_output_says_already_installed(self, spec_home: HomeEnv):
         spec_home.run("install", "alpha")
-        assert "already installed" in spec_home.run("install", "alpha").stdout
+        assert "already installed" in run_text(spec_home, "install", "alpha").stdout
 
     def test_a_link_to_another_folder_is_replaced(self, spec_home: HomeEnv):
         other = write_skill(spec_home.home / "other" / "alpha", "alpha", "other")
@@ -375,7 +376,7 @@ class TestDryRun:
         assert _log(spec_home) == []
 
     def test_install_dry_run_text_says_would(self, spec_home: HomeEnv):
-        result = spec_home.run("install", "alpha", "--dry-run")
+        result = run_text(spec_home, "install", "alpha", "--dry-run")
         assert "would install" in result.stdout
         assert "Would install 2 link(s)" in result.stdout
 
@@ -545,7 +546,7 @@ class TestSeam:
 class TestUninstall:
     def test_removes_the_links_from_every_global_folder(self, spec_home: HomeEnv):
         spec_home.run("install", "alpha", "gamma")
-        result = spec_home.run("uninstall", "alpha")
+        result = run_text(spec_home, "uninstall", "alpha")
         assert result.returncode == 0
         assert not (spec_home.home / ".claude" / "skills" / "alpha").exists()
         assert not (spec_home.home / ".agents" / "skills" / "alpha").exists()
@@ -567,7 +568,7 @@ class TestUninstall:
         assert "not a link, skipping" in result.stdout
 
     def test_nothing_to_remove_exits_0(self, spec_home: HomeEnv):
-        result = spec_home.run("uninstall", "no-such-skill-xyz")
+        result = run_text(spec_home, "uninstall", "no-such-skill-xyz")
         assert result.returncode == 0
         assert "Nothing to uninstall" in result.stdout
 

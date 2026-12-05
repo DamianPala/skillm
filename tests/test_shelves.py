@@ -11,6 +11,7 @@ import pytest
 import skillm
 from conftest import HomeEnv, write_skill
 from test_cli_standard import conforms, last_stderr_object
+from textrun import run_text
 
 
 @pytest.fixture(autouse=True)
@@ -879,7 +880,7 @@ class TestStandard:
     def test_unshelve_dry_run_changes_nothing(self, spec_home: HomeEnv):
         _shelve(spec_home, "gamma", "misc")
         before = _state_file(spec_home).read_bytes()
-        result = spec_home.run("unshelve", "gamma", "--dry-run")
+        result = run_text(spec_home, "unshelve", "gamma", "--dry-run")
         assert result.returncode == 0
         assert "Would unshelve" in result.stdout
         assert _state_file(spec_home).read_bytes() == before

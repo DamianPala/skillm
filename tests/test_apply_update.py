@@ -12,12 +12,14 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pytest
 
 import skillm
 from conftest import HomeEnv, _git, write_skill
 from test_cli_standard import conforms, last_stderr_object
+from textrun import run_text
 from test_scan_gate import (
     Gate,
     action_log,
@@ -49,6 +51,11 @@ def raw_decisions(env: HomeEnv, text: str) -> str:
 
 def apply_args(env: HomeEnv, skills: dict[str, Any], *flags: str):
     return env.run("apply", decisions(env, skills), *flags)
+
+
+def apply_text(env: HomeEnv, skills: dict[str, Any], *flags: str):
+    """`apply` with stdout on a terminal: the text view (in a pipe it prints JSON)."""
+    return run_text(env, "apply", decisions(env, skills), *flags)
 
 
 def error_of(result: subprocess.CompletedProcess[str]) -> dict[str, Any]:
@@ -112,7 +119,7 @@ def own(home: HomeEnv) -> HomeEnv:
 class TestApplyPlan:
     def test_a_plan_prints_one_line_per_change_and_changes_nothing(self, own):
         before = snapshot(own)
-        result = apply_args(own, {"alpha": {"decision": IN}})
+        result = apply_text(own, {"alpha": {"decision": IN}})
         assert result.returncode == 0
         lines = [ln for ln in result.stdout.splitlines() if ln.startswith("alpha:")]
         assert len(lines) == 2  # one per install folder
@@ -132,7 +139,7 @@ class TestApplyPlan:
         assert snapshot(own) == before
 
     def test_an_empty_file_plans_nothing(self, own):
-        result = apply_args(own, {})
+        result = apply_text(own, {})
         assert result.returncode == 0
         assert "Nothing to change" in result.stdout
 
@@ -155,11 +162,11 @@ class TestApplyGo:
 
     def test_a_second_run_plans_nothing_and_logs_nothing(self, own):
         skills = {"alpha": {"decision": IN}, "gamma": {"decision": SH, "shelf": "misc"}}
-        assert apply_args(own, skills, "--go").returncode == 0
+        assert apply_text(own, skills, "--go").returncode == 0
         logged = len(action_log(own))
-        again = apply_args(own, skills)
+        again = apply_text(own, skills)
         assert "Nothing to change" in again.stdout
-        again = apply_args(own, skills, "--go")
+        again = apply_text(own, skills, "--go")
         assert again.returncode == 0 and "Nothing to change" in again.stdout
         assert len(action_log(own)) == logged
 
@@ -249,8 +256,8 @@ class TestApplyGo:
     def test_the_saved_folder_keeps_a_rerun_valid(self, own):
         folder = str((own.sources / "own" / "alpha").resolve())
         skills = {"alpha": {"decision": IN, "folder": folder}}
-        assert apply_args(own, skills, "--go").returncode == 0
-        again = apply_args(own, skills, "--go")
+        assert apply_text(own, skills, "--go").returncode == 0
+        again = apply_text(own, skills, "--go")
         assert again.returncode == 0 and "Nothing to change" in again.stdout
 
     def test_members_other_than_the_documented_are_ignored(self, own):
@@ -276,31 +283,31 @@ class TestApplyLibrary:
         assert snapshot(home) == before  # alpha, an own skill, waited too
 
     def test_the_plan_without_go_needs_no_yes(self, home, gate):
-        result = apply_args(home, {"delta": {"decision": IN}})
+        result = apply_text(home, {"delta": {"decision": IN}})
         assert result.returncode == 0 and "delta:" in result.stdout
         assert gate.calls() == []
 
     def test_with_yes_a_library_skill_goes_through_the_scans(self, home, gate):
         gate.uvx_passes("delta")
-        result = apply_args(home, {"delta": {"decision": IN}}, "--go", "--yes")
+        result = apply_text(home, {"delta": {"decision": IN}}, "--go", "--yes")
         assert result.returncode == 0, result.stderr
         assert is_installed(home, "delta")
         assert len(gate.scans("delta")) == 1
         assert (vetted_of(home, "delta") / "SKILL.md").is_file()
         assert (claude(home, "delta").resolve()) == vetted_of(home, "delta").resolve()
-        again = apply_args(home, {"delta": {"decision": IN}}, "--go", "--yes")
+        again = apply_text(home, {"delta": {"decision": IN}}, "--go", "--yes")
         assert "Nothing to change" in again.stdout
         assert len(gate.scans("delta")) == 1
 
     def test_shelved_library_skill_goes_through_the_scans(self, home, gate):
         gate.uvx_passes("delta")
-        result = apply_args(
+        result = apply_text(
             home, {"delta": {"decision": SH, "shelf": "web"}}, "--go", "--yes"
         )
         assert result.returncode == 0, result.stderr
         assert state_entries(home)["delta"]["folder"] == str(vetted_of(home, "delta"))
         assert len(gate.scans("delta")) == 1
-        again = apply_args(
+        again = apply_text(
             home, {"delta": {"decision": SH, "shelf": "web"}}, "--go", "--yes"
         )
         assert "Nothing to change" in again.stdout
@@ -435,15 +442,15 @@ class TestApplyTrash:
         (own.bin_dir / "trash-put").write_text(
             f"#!{sys.executable}\nraise SystemExit(1)\n"
         )
-        first = apply_args(own, {"solo": {"decision": LI}}, "--go")
+        first = apply_text(own, {"solo": {"decision": LI}}, "--go")
         assert first.returncode == 1
         assert claude(own, "solo").is_dir()  # still there
         assert (own.skillm_dir / "rescued" / "solo" / "SKILL.md").is_file()
         (own.bin_dir / "trash-put").write_text(good)
-        second = apply_args(own, {"solo": {"decision": LI}}, "--go")
+        second = apply_text(own, {"solo": {"decision": LI}}, "--go")
         assert second.returncode == 0, second.stderr
         assert not claude(own, "solo").exists()
-        third = apply_args(own, {"solo": {"decision": LI}})
+        third = apply_text(own, {"solo": {"decision": LI}})
         assert "Nothing to change" in third.stdout
 
     def test_a_different_copy_in_the_rescued_folder_blocks_the_trash(self, own):
@@ -684,7 +691,9 @@ def up(home: HomeEnv, monkeypatch: pytest.MonkeyPatch) -> Upstream:
 
 
 def run_update(capsys, *argv: str) -> tuple[int, str, str]:
-    code = skillm.main(["update", *argv])
+    """`update` in process with stdout on a terminal: the text view (JSON in a pipe)."""
+    with mock.patch.object(sys.stdout, "isatty", return_value=True, create=True):
+        code = skillm.main(["update", *argv])
     out = capsys.readouterr()
     return code, out.out, out.err
 

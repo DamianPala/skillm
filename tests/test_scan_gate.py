@@ -20,6 +20,7 @@ import pytest
 import skillm
 from conftest import SKILLM, HomeEnv, _git, write_skill
 from test_cli_standard import last_stderr_object
+from textrun import run_text
 
 PYTHON_LINE = "#!" + sys.executable + "\n"
 
@@ -325,7 +326,7 @@ class TestYesGate:
 
     def test_dry_run_runs_no_scanner_and_writes_nothing(self, home, gate):
         for extra in ([], ["--yes"]):
-            result = home.run("install", "epsilon", "--dry-run", *extra)
+            result = run_text(home, "install", "epsilon", "--dry-run", *extra)
             assert result.returncode == 0, result.stderr
             assert "would scan" in result.stdout
             assert "Would install" in result.stdout
@@ -1109,7 +1110,7 @@ class TestConfirmCommand:
 
     def test_dry_run_changes_nothing(self, home, gate):
         self.flagged(home, gate)
-        result = home.run("confirm", "epsilon", "--dry-run", "--yes")
+        result = run_text(home, "confirm", "epsilon", "--dry-run", "--yes")
         assert result.returncode == 0
         assert "would confirm" in result.stdout
         assert record_of("epsilon").confirmed_at is None  # type: ignore[union-attr]
