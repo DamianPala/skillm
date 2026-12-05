@@ -6,7 +6,7 @@ Manages per-project and global skill installation and the skill library.
 Discovery:    list, info
 Install:      install [-g], uninstall [-g]
 Library:      add, remove, update
-Infra:        doctor
+Infra:        doctor, schema
 """
 # PYTHON_ARGCOMPLETE_OK
 
@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,7 @@ from datetime import datetime, timezone
 if sys.platform == "win32":
     import ctypes
 from pathlib import Path
+from typing import NoReturn
 from urllib.parse import urlparse
 
 try:
@@ -217,6 +219,572 @@ def _agent_global_dir(agent: str) -> Path | None:
 
 
 log = logging.getLogger(__name__)
+
+
+# --- CLI standard layer ---
+# Output and errors, exit codes, global flags, the confirmation gate and the
+# introspection command, per CLI Design Standard 0.2.0-draft.12 (spec R42, R46,
+# R49). Later slices call emit_result, emit_error/fail, CliError, require_yes
+# and register_command_meta; they do not print results or exit codes themselves.
+
+STANDARD_NAME = "cli-design-standard"
+STANDARD_VERSION = "0.2.0-draft.12"
+SCHEMA_VERSION = "1"
+SCHEMA_COMMAND = "schema"
+
+EXIT_OK = 0
+EXIT_FAILURE = 1
+EXIT_USAGE = 2
+# F1a table; keys are decimal strings, as D6 `exit_codes` wants.
+EXIT_CODES: dict[str, str] = {
+    str(EXIT_OK): "success",
+    str(EXIT_FAILURE): "failure",
+    str(EXIT_USAGE): "usage error",
+}
+
+# Error kinds with a shared meaning (F3c). Any other kind is tool-defined.
+KIND_INVALID_INPUT = "invalid_input"
+KIND_NOT_FOUND = "not_found"
+KIND_CONFLICT = "conflict"
+KIND_PERMISSION_DENIED = "permission_denied"
+KIND_UNAUTHENTICATED = "unauthenticated"
+KIND_TIMEOUT = "timeout"
+KIND_UNAVAILABLE = "unavailable"
+KIND_OUTCOME_UNKNOWN = "outcome_unknown"
+KIND_INTERRUPTED = "interrupted"
+KIND_CURSOR_UNAVAILABLE = "cursor_unavailable"
+KIND_CONFIRMATION_REQUIRED = "confirmation_required"
+KIND_OPERATION_FAILED = "operation_failed"
+KIND_PRECONDITION_FAILED = "precondition_failed"
+STANDARD_KINDS = frozenset(
+    {
+        KIND_INVALID_INPUT,
+        KIND_NOT_FOUND,
+        KIND_CONFLICT,
+        KIND_PERMISSION_DENIED,
+        KIND_UNAUTHENTICATED,
+        KIND_TIMEOUT,
+        KIND_UNAVAILABLE,
+        KIND_OUTCOME_UNKNOWN,
+        KIND_INTERRUPTED,
+        KIND_CURSOR_UNAVAILABLE,
+        KIND_CONFIRMATION_REQUIRED,
+        KIND_OPERATION_FAILED,
+        KIND_PRECONDITION_FAILED,
+    }
+)
+# Tool-defined kinds (unprefixed, never one of STANDARD_KINDS).
+KIND_ISSUES_FOUND = "issues_found"  # doctor found problems
+TOOL_KINDS = frozenset({KIND_ISSUES_FOUND})
+
+# R46: the line every `--yes` refusal carries, so an agent asks the owner first.
+ASK_OWNER_LINE = "ask the owner in this conversation before re-running with `--yes`"
+
+
+def exit_code_for(kind: str) -> int:
+    """Exit code of a failure: the kind carries the cause, the code the class (F1d)."""
+    return EXIT_USAGE if kind == KIND_INVALID_INPUT else EXIT_FAILURE
+
+
+class CliError(Exception):
+    """A failure with a stable `kind`; main() turns it into the F3 envelope."""
+
+    def __init__(
+        self,
+        kind: str,
+        message: str,
+        *,
+        hint: str | None = None,
+        next_argv: Sequence[str] | None = None,
+        context: dict[str, object] | None = None,
+        action: str | None = None,
+        retryable: bool | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.message = message
+        self.hint = hint
+        self.next_argv = list(next_argv) if next_argv else None
+        self.context = context
+        self.action = action
+        self.retryable = retryable
+
+    @property
+    def exit_code(self) -> int:
+        return exit_code_for(self.kind)
+
+    def document(self) -> dict[str, dict[str, object]]:
+        """The F3a envelope: one top-level `error` object."""
+        body: dict[str, object] = {"kind": self.kind, "message": self.message}
+        if self.retryable is not None:
+            body["retryable"] = self.retryable
+        if self.action:
+            body["action"] = self.action
+        if self.hint:
+            body["hint"] = self.hint
+        if self.next_argv:
+            body["next"] = self.next_argv
+        if self.context:
+            body["context"] = self.context
+        return {"error": body}
+
+
+@dataclass
+class RunContext:
+    """The global flags of the running call, set once by main()."""
+
+    json_output: bool = False
+    yes: bool = False
+    dry_run: bool = False
+    argv: tuple[str, ...] = ()
+
+
+_run_context = RunContext()
+
+
+def run_context() -> RunContext:
+    return _run_context
+
+
+def set_run_context(ctx: RunContext) -> None:
+    global _run_context
+    _run_context = ctx
+
+
+_CONTROL_CHARS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def escape_controls(text: str) -> str:
+    """Show ESC, C1 and other control characters as text (O3d); keep LF and TAB."""
+    return _CONTROL_CHARS.sub(lambda m: f"\\x{ord(m.group()):02x}", text)
+
+
+def emit_result(data: Mapping[str, object], text: str = "") -> None:
+    """Write the result of a command to stdout: JSON with --json, else `text`."""
+    if run_context().json_output:
+        sys.stdout.write(json.dumps(data, ensure_ascii=False) + "\n")
+    elif text:
+        print(escape_controls(text))
+
+
+def _human_error(err: CliError) -> str:
+    lines = [f"Error: {escape_controls(err.message)}"]
+    if err.hint:
+        lines.append(escape_controls(err.hint))
+    if err.next_argv:
+        lines.append("Next: " + " ".join(shlex.quote(a) for a in err.next_argv))
+    return "\n".join(lines)
+
+
+def emit_error(err: CliError) -> int:
+    """Write the error to stderr and return its exit code.
+
+    The F3 object is the last stderr line when --json is set or stderr is not a
+    terminal (F2b); at a terminal the same facts print as plain lines.
+    """
+    if run_context().json_output or not sys.stderr.isatty():
+        line = json.dumps(err.document(), ensure_ascii=False)
+    else:
+        line = _human_error(err)
+    sys.stderr.write(line + "\n")
+    return err.exit_code
+
+
+def fail(err: CliError) -> int:
+    """For commands that return codes: emit the error and give the exit code."""
+    return emit_error(err)
+
+
+def require_yes(action: str, cost_note: str, items: Sequence[str] = ()) -> bool:
+    """The R46 gate; call after every other check, before the first side effect.
+
+    Returns True when `--yes` was given (go on). Returns False under `--dry-run`
+    (the command previews and changes nothing, R3c). Otherwise raises
+    `confirmation_required` (exit 1) with the line "ask the owner in this
+    conversation before re-running with `--yes`" and no `next`, so the refusal
+    never hands over the consent (D9c).
+    """
+    ctx = run_context()
+    if ctx.dry_run:
+        return False
+    if ctx.yes:
+        return True
+    message = f"{action} needs the owner's yes: {cost_note}"
+    if items:
+        message += f" (would change: {', '.join(items)})"
+    raise CliError(
+        KIND_CONFIRMATION_REQUIRED,
+        message,
+        hint=ASK_OWNER_LINE,
+        action="user",
+        context={"would_change": list(items), "cost": cost_note},
+    )
+
+
+# Global flags: one place for the parser and for `schema` (D5b). `dest` is the
+# argparse attribute; the descriptor is the I1a object `schema` prints.
+_GLOBAL_FLAGS: list[tuple[str, dict[str, object]]] = [
+    (
+        "json_output",
+        {
+            "name": "json",
+            "description": "Print the result as one JSON document on stdout and "
+            "errors as one JSON object on the last stderr line",
+            "type": "boolean",
+            "required": False,
+            "default": False,
+        },
+    ),
+    (
+        "yes",
+        {
+            "name": "yes",
+            "description": "Confirm a command that needs the owner's yes; an agent "
+            "asks the owner in the conversation before passing it",
+            "type": "boolean",
+            "required": False,
+            "default": False,
+        },
+    ),
+    (
+        "dry_run",
+        {
+            "name": "dry-run",
+            "description": "Say what the command would do and change nothing; "
+            "read-only commands ignore it",
+            "type": "boolean",
+            "required": False,
+            "default": False,
+        },
+    ),
+    (
+        "verbose",
+        {
+            "name": "verbose",
+            "aliases": ["v"],
+            "description": "Print debug diagnostics on stderr",
+            "type": "boolean",
+            "required": False,
+            "default": False,
+        },
+    ),
+    (
+        "skills_dir",
+        {
+            "name": "skills-dir",
+            "description": "Override the sources folder (default: ~/.agents/sources)",
+            "type": "string",
+            "required": False,
+        },
+    ),
+]
+
+
+def _option_strings(descriptor: Mapping[str, object]) -> list[str]:
+    aliases = descriptor.get("aliases", [])
+    names = [str(descriptor["name"])]
+    names += [str(a) for a in aliases] if isinstance(aliases, list) else []
+    return [("--" if len(n) > 1 else "-") + n for n in names]
+
+
+def _add_global_flags(parser: argparse.ArgumentParser, *, root: bool) -> None:
+    """Add the global flags; a subparser's copies never overwrite the root's value."""
+    for dest, descriptor in _GLOBAL_FLAGS:
+        options = _option_strings(descriptor)
+        if any(o in parser._option_string_actions for o in options):  # noqa: SLF001
+            continue
+        kwargs: dict[str, object] = {
+            "dest": dest,
+            "help": str(descriptor["description"]),
+        }
+        if descriptor["type"] == "boolean":
+            kwargs["action"] = "store_true"
+        else:
+            kwargs["type"] = Path
+        if root:
+            kwargs["default"] = descriptor.get("default")
+        else:
+            kwargs["default"] = argparse.SUPPRESS
+        parser.add_argument(*options, **kwargs)  # type: ignore[arg-type]
+
+
+class _Parser(argparse.ArgumentParser):
+    """A usage error is a CliError (`invalid_input`, exit 2), not argparse's exit."""
+
+    def error(self, message: str) -> NoReturn:
+        raise CliError(
+            KIND_INVALID_INPUT,
+            f"{self.prog}: {message}",
+            hint=f"Run `{self.prog} --help` for the accepted form",
+            next_argv=[*self.prog.split(), "--help"],
+        )
+
+
+# --- CLI standard layer: command metadata ---
+
+
+@dataclass(frozen=True)
+class CommandMeta:
+    """What the parser cannot say about a command (D6b, D7, B2)."""
+
+    effects: str  # read_only | idempotent | non_idempotent (R1a)
+    confirm: bool = False  # a valid call may need --yes (R3a)
+    interactive: bool = False
+    conforming: bool = True
+    output: dict[str, object] | None = None  # O4 schema of the JSON result
+    output_description: str | None = None
+    exit_codes: dict[str, str] | None = None
+    retained: str | None = None  # why a non-conforming command stays (B2a)
+
+
+EFFECTS = ("read_only", "idempotent", "non_idempotent")
+COMMAND_META: dict[str, CommandMeta] = {}
+
+
+def register_command_meta(name: str, meta: CommandMeta) -> None:
+    """Describe the command `name` (its full path) for `skillm schema`."""
+    if meta.effects not in EFFECTS:
+        raise ValueError(f"{name}: effects must be one of {EFFECTS}")
+    COMMAND_META[name] = meta
+
+
+_FALLBACK_META = CommandMeta(
+    effects="non_idempotent",
+    conforming=False,
+    retained="not described yet: no register_command_meta call",
+)
+
+
+def refuse_unsupported_dry_run(command: str) -> None:
+    """A mutating command that does not honor --dry-run yet must not run under it (R4b)."""
+    meta = COMMAND_META.get(command, _FALLBACK_META)
+    if run_context().dry_run and meta.effects != "read_only" and not meta.conforming:
+        raise CliError(
+            KIND_INVALID_INPUT,
+            f"skillm {command}: --dry-run is not supported by this command yet",
+            hint="Nothing was changed; this command has no preview yet",
+        )
+
+
+@dataclass(frozen=True)
+class _Command:
+    name: str
+    parser: argparse.ArgumentParser
+    help: str
+
+
+def _registered_commands(parser: argparse.ArgumentParser) -> list[_Command]:
+    """Every command the parser dispatches, sorted by name; `schema` is excluded."""
+    sub = next(
+        a
+        for a in parser._actions  # noqa: SLF001
+        if isinstance(a, argparse._SubParsersAction)  # noqa: SLF001
+    )
+    helps = {a.dest: a.help or "" for a in sub._choices_actions}  # noqa: SLF001
+    found = [
+        _Command(name, p, helps.get(name, ""))
+        for name, p in sub.choices.items()
+        if name != SCHEMA_COMMAND
+    ]
+    return sorted(found, key=lambda c: c.name)
+
+
+def _one_line(text: str | None, fallback: str) -> str:
+    return " ".join((text or fallback).split())
+
+
+def _descriptor_type(action: argparse.Action) -> str:
+    if action.nargs == 0:
+        return "boolean"
+    if action.type is int:
+        return "integer"
+    if action.type is float:
+        return "number"
+    return "string"
+
+
+def _input_descriptor(action: argparse.Action) -> dict[str, object]:
+    """The I1a descriptor of one positional argument or flag."""
+    flag = bool(action.option_strings)
+    if flag:
+        names = sorted(
+            (s.lstrip("-") for s in action.option_strings), key=len, reverse=True
+        )
+        name, aliases = names[0], names[1:]
+        required = bool(action.required)
+    else:
+        name, aliases = action.dest, []
+        required = action.nargs not in ("?", "*")
+    desc: dict[str, object] = {
+        "name": name,
+        "description": _one_line(action.help, f"Value of {name}"),
+        "type": _descriptor_type(action),
+        "required": required,
+    }
+    if aliases:
+        desc["aliases"] = aliases
+    if action.default not in (None, argparse.SUPPRESS):
+        desc["default"] = action.default
+    if action.choices:
+        desc["enum"] = list(action.choices)
+    if action.nargs in ("*", "+"):
+        desc["variadic"] = True
+    if isinstance(action, argparse._AppendAction):  # noqa: SLF001
+        desc["repeatable"] = True
+    return desc
+
+
+def _command_inputs(
+    parser: argparse.ArgumentParser,
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    """(args, flags) of a command, without the global flags and --help."""
+    skip = {o for _, d in _GLOBAL_FLAGS for o in _option_strings(d)} | {"-h"}
+    args: list[dict[str, object]] = []
+    flags: list[dict[str, object]] = []
+    for action in parser._actions:  # noqa: SLF001
+        if isinstance(action, argparse._HelpAction):  # noqa: SLF001
+            continue
+        if skip & set(action.option_strings):
+            continue
+        (flags if action.option_strings else args).append(_input_descriptor(action))
+    return args, flags
+
+
+def _command_description(cmd: _Command, meta: CommandMeta) -> str:
+    text = _one_line(cmd.help, cmd.name)
+    if not meta.conforming:
+        text += f". Retained, outside the conformance claim: {meta.retained}"
+    return text
+
+
+def _command_entry(cmd: _Command) -> dict[str, object]:
+    meta = COMMAND_META.get(cmd.name, _FALLBACK_META)
+    entry: dict[str, object] = {
+        "name": cmd.name,
+        "description": _command_description(cmd, meta),
+        "effects": meta.effects,
+    }
+    if not meta.conforming:
+        entry["conforming"] = False
+    return entry
+
+
+def _command_detail(cmd: _Command) -> dict[str, object]:
+    meta = COMMAND_META.get(cmd.name, _FALLBACK_META)
+    args, flags = _command_inputs(cmd.parser)
+    detail = {
+        **_command_entry(cmd),
+        "args": args,
+        "flags": flags,
+        "confirm": meta.confirm,
+        "interactive": meta.interactive,
+    }
+    if meta.output is not None:
+        detail["output"] = meta.output
+    if meta.output_description:
+        detail["output_description"] = meta.output_description
+    if meta.exit_codes:
+        detail["exit_codes"] = meta.exit_codes
+    return detail
+
+
+def schema_index(parser: argparse.ArgumentParser) -> dict[str, object]:
+    """The D6 introspection index: claim, global flags, exit codes, every command."""
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "tool_version": __version__,
+        "conformance": {
+            "name": STANDARD_NAME,
+            "standard": STANDARD_VERSION,
+            "extensions": [],
+        },
+        "global_flags": [d for _, d in _GLOBAL_FLAGS],
+        # Text in a pipe too. Nothing is released (D105), so B3 does not cover this:
+        # no document command is in the claim until the non-TTY default is decided.
+        "format_defaults": {"tty": "text", "non_tty": "text"},
+        "exit_codes": dict(EXIT_CODES),
+        "commands": [_command_entry(c) for c in _registered_commands(parser)],
+    }
+
+
+def schema_detail(
+    parser: argparse.ArgumentParser, path: Sequence[str]
+) -> dict[str, object]:
+    """The D7 detail of one command path; an unknown path is a usage error (D5e)."""
+    wanted = " ".join(path)
+    for cmd in _registered_commands(parser):
+        if cmd.name == wanted:
+            return _command_detail(cmd)
+    raise CliError(
+        KIND_INVALID_INPUT,
+        f"schema: unknown command path '{wanted}'",
+        hint="Run `skillm schema` to list the command paths",
+        next_argv=["skillm", SCHEMA_COMMAND],
+    )
+
+
+def cmd_schema(args: argparse.Namespace) -> int:
+    """Print the introspection index, or one command's detail, as JSON only (D5c)."""
+    parser = build_parser()
+    path = list(args.path)
+    doc = schema_detail(parser, path) if path else schema_index(parser)
+    indent = 2 if sys.stdout.isatty() else None
+    sys.stdout.write(json.dumps(doc, ensure_ascii=False, indent=indent) + "\n")
+    return EXIT_OK
+
+
+# --- CLI standard layer: command table ---
+# One register_command_meta call per command. A slice that rewrites a command to
+# the standard replaces its `conforming=False` line here (or registers it in its
+# own section); a command with no entry is listed as non-conforming.
+
+_PROTOTYPE_TEXT = "text output only until its slice rewrites it to the standard"
+
+for _name, _effects in (
+    ("list", "read_only"),
+    ("info", "read_only"),
+    ("install", "idempotent"),
+    ("uninstall", "idempotent"),
+    ("add", "non_idempotent"),
+    ("remove", "non_idempotent"),
+    ("update", "non_idempotent"),
+):
+    register_command_meta(
+        _name,
+        CommandMeta(effects=_effects, conforming=False, retained=_PROTOTYPE_TEXT),
+    )
+
+register_command_meta(
+    "doctor",
+    CommandMeta(
+        effects="read_only",
+        conforming=False,
+        retained="prints text when stdout is not a terminal (O2c wants JSON there)",
+        output={
+            "type": "object",
+            "required": ["issues", "duplicates"],
+            "properties": {
+                "issues": {"type": "array", "items": {"type": "string"}},
+                "duplicates": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["name", "repos"],
+                        "properties": {
+                            "name": {"type": "string"},
+                            "repos": {"type": "array", "items": {"type": "string"}},
+                        },
+                    },
+                },
+            },
+        },
+        output_description=(
+            "Written also when issues are found: the call then exits 1 with the "
+            "error kind issues_found. `duplicates` are notes, not issues."
+        ),
+        exit_codes={"1": "failure: at least one issue found"},
+    ),
+)
 
 
 # --- Data ---
@@ -1682,21 +2250,44 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
                     f"empty library repo: {d.name}  fix: skillm remove {d.name}"
                 )
 
-    # Report
+    return _report_doctor(issues, dupes)
+
+
+def _report_doctor(issues: list[str], dupes: dict[str, list[str]]) -> int:
+    """Write the doctor result (text or --json); exit 1 when there are issues."""
+    lines = [""]
     if issues:
-        print(f"\n{len(issues)} issue(s):\n")
-        for issue in issues:
-            print(f"  {issue}")
+        lines += [f"{len(issues)} issue(s):", ""]
+        lines += [f"  {issue}" for issue in issues]
     else:
-        print("\nNo issues found.")
-
+        lines.append("No issues found.")
     if dupes:
-        print(f"\nDuplicates ({len(dupes)} names across repos, handled by dedup):\n")
-        for name, repos in sorted(dupes.items()):
-            print(f"  {name}: {', '.join(repos)}")
-
-    print()
-    return 1 if issues else 0
+        lines += [
+            "",
+            f"Duplicates ({len(dupes)} names across repos, handled by dedup):",
+            "",
+        ]
+        lines += [
+            f"  {name}: {', '.join(repos)}" for name, repos in sorted(dupes.items())
+        ]
+    lines.append("")
+    data = {
+        "issues": issues,
+        "duplicates": [
+            {"name": name, "repos": repos} for name, repos in sorted(dupes.items())
+        ],
+    }
+    emit_result(data, "\n".join(lines))
+    if not issues:
+        return EXIT_OK
+    return fail(
+        CliError(
+            KIND_ISSUES_FOUND,
+            f"doctor found {len(issues)} issue(s)",
+            hint="Each issue names its fix; run it, then repeat `skillm doctor`",
+            context={"issues": len(issues)},
+        )
+    )
 
 
 # --- Main ---
@@ -1800,7 +2391,33 @@ def _add_doctor_parser(sub: _SubParsers) -> None:
     p.set_defaults(func=cmd_doctor)
 
 
+@_parser_builder
+def _add_schema_parser(sub: _SubParsers) -> None:
+    p = sub.add_parser(
+        SCHEMA_COMMAND,
+        help="print the command index or one command's contract as JSON",
+        description=(
+            "Print JSON only: with no argument the index (conformance claim, "
+            "global flags, exit codes, every command); with a command path, "
+            "that command's arguments, flags, effects and output schema."
+        ),
+    )
+    p.add_argument(
+        "path",
+        nargs="*",
+        help="command path, for example `doctor`; none prints the index",
+    )
+    p.set_defaults(func=cmd_schema)
+
+
 _EPILOG = """\
+Library warning:
+  The library holds untrusted third-party skills. An agent must not open their
+  files: it reaches them only through skillm (list, info, path). install,
+  shelve and confirm need the owner's yes before --yes. Without --yes they only
+  say what they would do, and an agent must ask the owner in this conversation
+  before re-running with --yes.
+
 Discovery:
   list [QUERY]              List available skills, optionally filter
   list --installed          Show installed skills (local + global)
@@ -1817,11 +2434,25 @@ Library:
   update [NAME]             Update git-based library repos
 
 Infrastructure:
-  doctor                    Diagnose issues"""
+  doctor                    Diagnose issues (--json prints its result as JSON)
+  schema [COMMAND]          Print the command index or one command's contract as JSON
+
+Output:
+  Text by default, also when piped; --json prints one JSON document on stdout.
+  An error is one JSON object on the last stderr line when --json is set or
+  stderr is not a terminal. Commands outside the standard's conformance claim
+  (see `skillm schema`) still print text under --json.
+  Exit codes: 0 success, 1 failure, 2 usage error.
+
+Introspection:
+  skillm schema             JSON index of every command, with the conformance claim
+  skillm schema COMMAND     JSON contract of one command
+  skillm COMMAND --help     Help of one command"""
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
+        prog="skillm",
         description="Skill manager for AI coding agents.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=_EPILOG,
@@ -1829,30 +2460,42 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "-V", "--version", action="version", version=f"%(prog)s {__version__}"
     )
-    parser.add_argument("-v", "--verbose", action="store_true", help="verbose output")
-    parser.add_argument(
-        "--skills-dir",
-        type=Path,
-        default=None,
-        help="override the sources folder (default: ~/.agents/sources)",
-    )
+    _add_global_flags(parser, root=True)
     sub = parser.add_subparsers(dest="command")
     for add_parser in _PARSER_BUILDERS:
         add_parser(sub)
+    # Every command accepts the global flags after its name too (D6a).
+    for command_parser in set(sub.choices.values()):
+        _add_global_flags(command_parser, root=False)
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _json_requested(argv: Sequence[str]) -> bool:
+    """True when --json appears before `--` (F2b): a usage error must honor it."""
+    before = argv[: argv.index("--")] if "--" in argv else argv
+    return "--json" in before
+
+
+def _run(argv: Sequence[str]) -> int:
     parser = build_parser()
     if argcomplete:
         argcomplete.autocomplete(parser)
 
     args = parser.parse_args(argv)
+    set_run_context(
+        RunContext(
+            json_output=args.json_output,
+            yes=args.yes,
+            dry_run=args.dry_run,
+            argv=tuple(argv),
+        )
+    )
 
     if not args.command:
         parser.print_help()
-        return 0
+        return EXIT_OK
 
+    refuse_unsupported_dry_run(args.command)
     if args.skills_dir:
         set_sources_dir(args.skills_dir.resolve())
 
@@ -1862,6 +2505,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     return args.func(args)
+
+
+def _close_broken_pipe() -> int:
+    """A reader closed stdout: stop writing quietly (O8), exit 0."""
+    try:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    except (OSError, ValueError):
+        pass
+    return EXIT_OK
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    set_run_context(RunContext(json_output=_json_requested(args), argv=tuple(args)))
+    try:
+        code = _run(args)
+        sys.stdout.flush()
+        return code
+    except CliError as err:
+        return emit_error(err)
+    except KeyboardInterrupt:
+        return emit_error(CliError(KIND_INTERRUPTED, "interrupted by the user"))
+    except BrokenPipeError:
+        return _close_broken_pipe()
 
 
 if __name__ == "__main__":
