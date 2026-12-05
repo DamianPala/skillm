@@ -159,7 +159,12 @@ def append_action_log(
     log_file.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(log_file, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
-        os.write(fd, line)
+        written = os.write(fd, line)
+        if written != len(line):
+            # A short write would glue the next record onto a cut line.
+            raise OSError(
+                f"action log: wrote {written} of {len(line)} bytes to {log_file}"
+            )
     finally:
         os.close(fd)
 
