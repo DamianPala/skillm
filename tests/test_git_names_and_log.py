@@ -7,7 +7,7 @@ import pytest
 import skillm
 from conftest import HomeEnv, write_skill
 
-GIT_SPELLINGS = [".git", ".git.", "git~1", "GIT~1", ".g​it", "g​it~1"]
+GIT_SPELLINGS = [".git", ".git.", "git~1", "GIT~1", ".g\u200bit", "g\u200bit~1"]
 
 
 @pytest.fixture(autouse=True)
@@ -44,7 +44,7 @@ class TestGitNamesInDiscovery:
         names = {s.name for s in skillm.scan_tree(bare_home.library)}
         assert names == {"gitx", "tilde"}
 
-    @pytest.mark.parametrize("spelling", ["git~1", "GIT~1", "g​it~1"])
+    @pytest.mark.parametrize("spelling", ["git~1", "GIT~1", "g\u200bit~1"])
     def test_remove_does_not_take_a_git_name(self, bare_home: HomeEnv, spelling: str):
         write_skill(bare_home.library / spelling / "delta", "delta", "d")
         assert skillm.cmd_remove(argparse.Namespace(name=spelling)) == 1

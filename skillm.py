@@ -2792,9 +2792,10 @@ def _vetted_skills_of(clone: str) -> list[str]:
 def _drop_clone_extras(clone: str) -> None:
     """Drop the clone's vetted copies, then its lock entries, in one locked step (R50).
 
-    The copies go first, so a crash leaves an orphan folder rather than a lock entry
-    for a missing copy. Raises CopyError or LockFileError, leaving the lock file as it
-    was.
+    The lock file is saved last, so a failure keeps every entry and its scan results;
+    a crash between the two can leave entries for copies already gone, which a rerun
+    of `remove` drops. Raises CopyError, LockFileError or OSError, leaving the lock file
+    as it was.
     """
     _check_name(clone, "clone")
     with locked_lock() as lock:
@@ -5352,7 +5353,8 @@ def save_lock(lock: Lock, path: Path | None = None) -> None:
 
 @contextmanager
 def locked_lock(path: Path | None = None) -> Iterator[Lock]:
-    """Load the lock file under the writer lock, yield it, save it on a clean exit.
+    """Load the lock file under the writer lock, yield it, save it on a clean exit
+    when it changed (an unchanged lock, or a missing file left empty, is not written).
 
     The lock is held on a sidecar file, since `save_lock` replaces the lock file itself;
     it orders skillm processes and threads (the CLI and the dashboard), is reentrant in
@@ -5363,8 +5365,10 @@ def locked_lock(path: Path | None = None) -> Iterator[Lock]:
     path = path or get_paths().lock_file
     with _file_lock(_lock_sidecar(path)):
         lock = load_lock(path)
+        before = asdict(lock)
         yield lock
-        save_lock(lock, path)
+        if asdict(lock) != before:
+            save_lock(lock, path)
 
 
 def _normalize_arms(arms: dict[str, Any]) -> dict[str, dict[str, Any]]:

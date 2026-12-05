@@ -525,6 +525,7 @@ class TestRemove:
         _vetted_copy(spec_home, "lib", "delta")
         assert _remove("lib") == 0
         assert not (spec_home.skillm_dir / "vetted" / "lib").exists()
+        assert not (spec_home.skillm_dir / "lock.json").exists()
 
     def test_a_linked_vetted_folder_refuses_and_changes_nothing(
         self, spec_home: HomeEnv, tmp_path: Path
