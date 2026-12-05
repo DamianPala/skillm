@@ -255,7 +255,8 @@ class TestSkillsData:
         assert len(alpha["description"]) < len(long)
         assert alpha["description"].endswith("[cut]")
         findings = row_of(served, "zeta")["scan"]["findings"]
-        assert len(findings) == skillm._FINDINGS_SHOWN
+        assert len(findings) == skillm._FINDINGS_SHOWN + 1
+        assert findings[-1] == f"... and {60 - skillm._FINDINGS_SHOWN} more"
         assert all(len(f) < 5000 for f in findings)
 
 

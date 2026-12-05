@@ -11820,8 +11820,11 @@ def _page_skill_row(row: dict[str, object]) -> None:
     scan = row.get("scan")
     if isinstance(scan, dict):
         for key in ("findings", "notes"):
-            lines = scan[key][:_FINDINGS_SHOWN]
-            scan[key] = [_clip(str(line), _FINDING_CHARS) for line in lines]
+            lines = [_clip(str(line), _FINDING_CHARS) for line in scan[key]]
+            if len(lines) > _FINDINGS_SHOWN:
+                extra = len(lines) - _FINDINGS_SHOWN
+                lines = lines[:_FINDINGS_SHOWN] + [f"... and {extra} more"]
+            scan[key] = lines
 
 
 def _scan_result_of(row: Mapping[str, Any]) -> str:
