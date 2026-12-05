@@ -9918,8 +9918,8 @@ def _install_command(skill: Skill) -> list[str]:
     return [*argv, skill.name]
 
 
-def _linked_vetted_copy(folder: Path) -> bool:
-    """Whether an install folder entry or a shelf entry links to this vetted copy."""
+def _linked_folder(folder: Path) -> bool:
+    """Whether an install folder entry or a shelf entry links to this folder."""
     target = _real(folder)
     state = load_shelf_state()
     if isinstance(state, ShelfState) and any(
@@ -9972,6 +9972,17 @@ def _not_vetted_error(skill: Skill, record: ModelScanRecord | None) -> CliError:
             f"({record.verdict}) waits for the owner: it has no vetted copy yet; "
             f"`{command}` shows the result",
             hint=findings,
+            next_argv=argv,
+            action="user",
+            context=context,
+        )
+    if _linked_folder(skill.path):
+        return CliError(
+            KIND_NOT_INSTALLED,
+            f"'{skill.name}' is linked to its library clone and has no vetted copy, "
+            f"so nothing is handed out: run `{command}`",
+            hint="It scans the skill first and needs the owner's yes (never pass "
+            "--yes before the owner says yes)",
             next_argv=argv,
             action="user",
             context=context,
@@ -10034,7 +10045,7 @@ def _vetted_folder(skill: Skill) -> Path | CliError:
         )
     record = entry.vetted if entry else None
     if entry is None or record is None:
-        if _linked_vetted_copy(folder):
+        if _linked_folder(folder):
             return _unrecorded_error(skill)
         return _not_vetted_error(skill, entry.model_scan if entry else None)
     state = check_vetted_copy(folder, record.sha256)
@@ -10134,6 +10145,28 @@ def _tier_of(
     return TIER_LIBRARY, None, []
 
 
+CLONE_LINK = "clone"  # `link` of a row linked into a library clone, not a vetted copy
+
+
+def _in_clone(real: Path | str) -> bool:
+    """True below the library folder: a link there reaches an unscanned clone."""
+    return Path(real).is_relative_to(_real(get_paths().library))
+
+
+def _clone_linked(skill: Skill, clone: str, tier: str, ctx: _ReportContext) -> bool:
+    """Whether the skill's install folder entry or shelf entry points at its clone
+    folder (R35: it must point at the vetted copy)."""
+    if not clone:
+        return False
+    target = _real(skill.path)
+    if tier == TIER_INSTALLED:
+        return target in ctx.installs
+    shelved = ctx.state.entries.get(skill.name)
+    return (
+        tier == TIER_SHELVED and shelved is not None and _real(shelved.folder) == target
+    )
+
+
 def _scan_summary(record: ModelScanRecord | None) -> dict[str, object] | None:
     """The stored model-scan result with its findings, notes and reasons (R43b)."""
     if record is None:
@@ -10195,6 +10228,7 @@ def _skill_row(skill: Skill, ctx: _ReportContext) -> dict[str, object]:
         "active_tokens": active,
         "tokens_approximate": approximate,
         "shadowed": skill.shadowed,
+        "link": CLONE_LINK if _clone_linked(skill, clone, tier, ctx) else None,
         "clone": clone or None,
         "vetted": None,
         "scan": None,
@@ -10253,6 +10287,10 @@ def _skills_text(doc: Mapping[str, Any], query: str | None) -> str:
             f"{r['name']:<{width}}  {r['origin']:<11}  {r['tier']:<9}  "
             f"{r['idle_tokens']:>7}  {_active_text(r):>9}  {desc}"
         )
+        if r["link"]:
+            lines.append(
+                "  ↳ linked to its clone, no vetted copy (see `skillm doctor`)"
+            )
         if r["name"] in shared:
             mark = " (shadowed)" if r["shadowed"] else ""
             lines.append(f"  ↳ --from {_short(r['source'])}{mark}")
@@ -10280,6 +10318,7 @@ def _installed_row(
         "shelf": None,
         "install_folders": [str(entry.parent)],
         "real_folder": not link,
+        "link": CLONE_LINK if link and _in_clone(real) else None,
         "broken": False,
         "origin": "own",
         "folder": None,
@@ -10345,6 +10384,7 @@ def _shelved_rows(ctx: _ReportContext) -> list[dict[str, object]]:
                 "shelf": shelved.topic,
                 "install_folders": [],
                 "real_folder": False,
+                "link": CLONE_LINK if _in_clone(folder) else None,
                 "broken": skill is None,
                 "origin": _origin_of(folder),
                 "folder": str(folder),
@@ -10381,7 +10421,7 @@ def _tier_label(row: Mapping[str, Any]) -> str:
     if row["kind"] == "shelf":
         return "shelf"
     shelf = f" {_short(row['shelf'])}" if row["shelf"] else ""
-    return f"{row['tier']}{shelf}"
+    return f"{row['tier']}{shelf}" + (" (clone link)" if row["link"] else "")
 
 
 def _scope_text(label: str, rows: list[dict[str, Any]]) -> list[str]:
@@ -10520,6 +10560,8 @@ def _info_text(doc: Mapping[str, Any]) -> str:
     source = f"{row['origin']} ({_short(row['source'])})"
     if row["repo_origin"]:
         source += f", {_short(row['repo_origin'])}"
+    if row["link"]:
+        tier += " (linked to its clone, not a vetted copy)"
     lines = ["", f"Name: {_short(doc['name'])}", "", f"  Tier:        {tier}"]
     lines.append(f"  Installed:   {where or 'no'}")
     lines.append(f"  Source:      {source}")
@@ -10669,6 +10711,84 @@ def _check_links() -> list[DoctorItem]:
     for scope, folder in _scope_folders():
         items += _broken_links(scope, folder)
     return items + _broken_links("shelf", get_paths().shelf_links)
+
+
+def _clone_of(real: str) -> str | None:
+    """The clone folder a resolved path lies in, or None outside the library."""
+    try:
+        parts = Path(real).relative_to(_real(get_paths().library)).parts
+    except ValueError:
+        return None
+    return parts[0] if parts else None
+
+
+def _clone_link_fix(
+    scope: str, name: str, clone: str, state: ShelfState
+) -> tuple[str, ...]:
+    """The command that replaces a link into a clone with the vetted copy: `shelve`
+    for a shelf link, `install` for an install folder; `--from` only for a shared name."""
+    if not _plain_name(name):
+        return ()
+    source = (f"--from={clone}",) if len(find_all_by_name(name)) > 1 else ()
+    if scope == "shelf":
+        entry = state.entries.get(name)
+        if entry is None:
+            return ()
+        return ("skillm", "shelve", name, "--shelf", entry.topic, *source)
+    flag = ("--project",) if scope == "project" else ()
+    return ("skillm", "install", *flag, *source, name)
+
+
+def _link_item(scope: str, entry: Path, ctx: _ReportContext) -> DoctorItem | None:
+    """A working link that is no skill (R22), or a skill linked into a clone instead
+    of its vetted copy (R35)."""
+    real = _real(entry)
+    where = f"{scope}: {_short(home_short(entry))}"
+    if not (Path(real) / "SKILL.md").is_file():
+        if scope == "shelf":
+            return None
+        return _note_item(
+            "links",
+            "not_a_skill",
+            f"not a skill: {where} links to a folder without SKILL.md; remove the link",
+            skill=entry.name,
+            folder=str(entry),
+            fix=_link_fix(scope, entry.name),
+        )
+    clone = _clone_of(real)
+    if clone is None:
+        return None
+    fix = _clone_link_fix(scope, entry.name, clone, ctx.state)
+    how = (
+        f"; `{fix_text(fix)}` makes a vetted copy, scans the skill first and needs "
+        "the owner's yes"
+        if fix
+        else ""
+    )
+    return _problem(
+        "links",
+        "clone_link",
+        f"clone link: {where} points into the library clone {_short(clone)}, not at a "
+        f"vetted copy, so its files were never scanned{how}",
+        skill=entry.name,
+        folder=str(entry),
+        fix=fix,
+    )
+
+
+def _check_link_targets(ctx: _ReportContext) -> list[DoctorItem]:
+    """Working links in the install folders and the shelf link folder that point into
+    a clone or at a folder that is no skill (R22, R35). A real folder is left alone:
+    Claude Code keeps its own, such as `synced`, in its skills folder."""
+    items: list[DoctorItem] = []
+    folders = [*_scope_folders(), ("shelf", get_paths().shelf_links)]
+    for scope, folder in folders:
+        for entry in _folder_entries(folder):
+            if _is_link(entry) and entry.exists():
+                item = _link_item(scope, entry, ctx)
+                if item is not None:
+                    items.append(item)
+    return items
 
 
 def _check_library() -> list[DoctorItem]:
@@ -10953,7 +11073,8 @@ def doctor_items() -> list[DoctorItem]:
     raw = _scan_all_raw()
     ctx = _report_context()
     items = [_problem("state", "unreadable_state", w) for w in ctx.warnings]
-    items += _check_frontmatter(raw) + _check_links() + _check_library()
+    items += _check_frontmatter(raw) + _check_links() + _check_link_targets(ctx)
+    items += _check_library()
     items += _check_shelves(ctx) + _check_vetted(ctx)
     items += _check_shared_names(raw) + _check_leftovers()
     return items
@@ -11068,6 +11189,7 @@ _ROW_REQUIRED = [
     "tier",
     "shelf",
     "install_folders",
+    "link",
     "description",
     "idle_tokens",
     "active_tokens",
@@ -11089,6 +11211,7 @@ _SKILL_ROW_PROPERTIES: dict[str, object] = {
     "active_tokens": {"type": "integer"},
     "tokens_approximate": {"type": "boolean"},
     "shadowed": {"type": "boolean"},
+    "link": {"type": ["string", "null"], "enum": [CLONE_LINK, None]},
     "clone": _NULL_STR,
     "vetted": _VETTED_SCHEMA,
     "scan": _SCAN_SCHEMA,
@@ -13932,6 +14055,7 @@ function skillNameCell(row) {
   const title = el('div');
   title.append(el('strong', '', row.name));
   if (row.shadowed) title.append(el('span', 'badge', 'shadowed'));
+  if (row.link === 'clone') title.append(el('span', 'badge', 'linked to its clone'));
   cell.append(title);
   if (row.description) cell.append(el('div', 'small', row.description));
   cell.append(el('div', 'mono muted', row.folder));

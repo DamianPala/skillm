@@ -1,0 +1,263 @@
+"""Slice 14: the doctor checks the owner's R48 migration showed (R22, R35, R44).
+
+A library skill linked straight into its clone (the prototype layout, kept by the
+repoint of R48) is a `clone_link` problem, and a working link to a folder with no
+`SKILL.md` is a `not_a_skill` note. `list`, `info`, `path` and the Skills tab agree
+on such a skill. Everything runs in the fake home.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+import pytest
+from conftest import HomeEnv, _git, write_skill
+
+import skillm
+
+
+@pytest.fixture(autouse=True)
+def _cwd_in_home(bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(bare_home.home)
+
+
+def _link(target: Path, folder: Path, name: str) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    entry = folder / name
+    entry.symlink_to(target, target_is_directory=True)
+    return entry
+
+
+def _doctor(env: HomeEnv, cwd: Path | None = None) -> tuple[int, dict]:
+    result = env.run("doctor", "--json", cwd=cwd)
+    return result.returncode, json.loads(result.stdout)
+
+
+def _items(doc: dict, code: str) -> list[dict]:
+    return [i for i in doc["checks"] if i["code"] == code]
+
+
+def _clone_link_delta(env: HomeEnv) -> Path:
+    return _link(
+        env.library / "lib" / "delta", env.home / ".agents" / "skills", "delta"
+    )
+
+
+class TestCloneLink:
+    def test_a_link_into_a_clone_is_a_problem_with_the_install_fix(
+        self, spec_home: HomeEnv
+    ):
+        entry = _clone_link_delta(spec_home)
+        code, doc = _doctor(spec_home)
+        (item,) = _items(doc, "clone_link")
+        assert code == 1 and item["severity"] == "problem"
+        assert item["group"] == "links" and item["skill"] == "delta"
+        assert item["folder"] == str(entry)
+        assert item["fix"] == ["skillm", "install", "delta"]
+        assert "owner's yes" in item["message"] and "scan" in item["message"]
+        assert "not_a_skill" not in {i["code"] for i in doc["checks"]}
+
+    def test_the_text_form_names_the_skill_the_folder_and_the_fix(
+        self, spec_home: HomeEnv, capsys: pytest.CaptureFixture[str]
+    ):
+        _clone_link_delta(spec_home)
+        assert skillm.cmd_doctor(argparse.Namespace()) == 1
+        out = capsys.readouterr().out
+        assert "[links] clone link: global" in out and "skills/delta" in out
+        assert "fix: skillm install delta" in out
+
+    def test_a_link_in_the_claude_folder_and_in_the_project_are_found(
+        self, spec_home: HomeEnv
+    ):
+        clone = spec_home.library / "lib" / "delta"
+        _link(clone, spec_home.home / ".claude" / "skills", "delta")
+        root = spec_home.home / "proj"
+        (root / ".git").mkdir(parents=True)
+        _link(clone, root / ".claude" / "skills", "delta")
+        _code, doc = _doctor(spec_home, cwd=root)
+        fixes = sorted(tuple(i["fix"]) for i in _items(doc, "clone_link"))
+        assert fixes == [
+            ("skillm", "install", "--project", "delta"),
+            ("skillm", "install", "delta"),
+        ]
+
+    def test_a_shared_name_gets_the_from_flag(self, spec_home: HomeEnv):
+        _link(
+            spec_home.library / "lib" / "beta",
+            spec_home.home / ".agents" / "skills",
+            "beta",
+        )
+        (item,) = _items(_doctor(spec_home)[1], "clone_link")
+        assert item["fix"] == ["skillm", "install", "--from=lib", "beta"]
+
+    def test_a_shelf_link_into_a_clone_is_fixed_by_shelving(self, spec_home: HomeEnv):
+        folder = spec_home.library / "lib" / "delta"
+        skillm.save_shelf_state(
+            skillm.ShelfState(
+                {"delta": skillm.ShelfEntry("delta", str(folder), "misc")}
+            )
+        )
+        _link(folder, spec_home.skillm_dir / "shelf", "delta")
+        (item,) = _items(_doctor(spec_home)[1], "clone_link")
+        assert item["fix"] == ["skillm", "shelve", "delta", "--shelf", "misc"]
+        assert "shelf" in item["message"]
+
+    def test_a_link_to_the_vetted_copy_is_fine(self, spec_home: HomeEnv):
+        lib = spec_home.library / "lib"
+        write_skill(lib / "zeta", "zeta", "Library skill zeta")
+        _git(lib, "add", "-A")
+        _git(lib, "commit", "-q", "-m", "zeta")
+        result = spec_home.run("install", "zeta", "--yes")
+        assert result.returncode == 0, result.stderr
+        code, doc = _doctor(spec_home)
+        assert code == 0 and not _items(doc, "clone_link")
+        rows = json.loads(spec_home.run("list", "--json").stdout)["skills"]
+        assert [r["link"] for r in rows if r["name"] == "zeta"] == [None]
+
+    def test_a_link_to_an_own_skill_is_fine(self, spec_home: HomeEnv):
+        assert spec_home.run("install", "alpha").returncode == 0
+        assert not _items(_doctor(spec_home)[1], "clone_link")
+
+    def test_a_clone_link_to_a_folder_without_skill_md_is_not_a_clone_link(
+        self, spec_home: HomeEnv
+    ):
+        scripts = spec_home.library / "lib" / "delta" / "scripts"
+        scripts.mkdir()
+        _link(scripts, spec_home.home / ".agents" / "skills", "scripts")
+        doc = _doctor(spec_home)[1]
+        assert not _items(doc, "clone_link") and len(_items(doc, "not_a_skill")) == 1
+
+    def test_the_health_tab_has_the_same_item_and_no_control(self, spec_home: HomeEnv):
+        _clone_link_delta(spec_home)
+        health: dict[str, Any] = dict(skillm.health_document())
+        doctor = skillm.doctor_document(skillm.doctor_items())
+        assert health["checks"] == doctor["checks"]
+        at = [i["code"] for i in health["checks"]].index("clone_link")
+        assert health["controls"][at] is None
+        assert health["fix_texts"][at] == "skillm install delta"
+
+
+class TestCloneLinkInReports:
+    def _row(self, env: HomeEnv, *args: str) -> dict:
+        doc = json.loads(env.run(*args, "--json").stdout)
+        return next(r for r in doc["skills"] if r["name"] == "delta")
+
+    def test_list_info_and_the_skills_tab_mark_the_row(self, spec_home: HomeEnv):
+        _clone_link_delta(spec_home)
+        row = self._row(spec_home, "list")
+        assert row["tier"] == "installed" and row["link"] == "clone"
+        installed = self._row(spec_home, "list", "--installed")
+        assert installed["link"] == "clone"
+        info = json.loads(spec_home.run("info", "delta", "--json").stdout)
+        assert info["skill"]["link"] == "clone"
+        tab_doc: dict[str, Any] = dict(skillm.skills_document())
+        tab = next(r for r in tab_doc["skills"] if r["name"] == "delta")
+        assert tab["link"] == "clone"
+
+    def test_other_rows_have_no_link(self, spec_home: HomeEnv):
+        _clone_link_delta(spec_home)
+        spec_home.run("install", "alpha")
+        doc = json.loads(spec_home.run("list", "--json").stdout)
+        assert all(r["link"] is None for r in doc["skills"] if r["name"] != "delta")
+
+    def test_a_shelved_clone_link_is_marked(self, spec_home: HomeEnv):
+        folder = spec_home.library / "lib" / "delta"
+        skillm.save_shelf_state(
+            skillm.ShelfState(
+                {"delta": skillm.ShelfEntry("delta", str(folder), "misc")}
+            )
+        )
+        assert self._row(spec_home, "list")["link"] == "clone"
+        assert self._row(spec_home, "list", "--installed")["link"] == "clone"
+
+    def test_text_forms_say_so(
+        self, spec_home: HomeEnv, capsys: pytest.CaptureFixture[str]
+    ):
+        _clone_link_delta(spec_home)
+        skillm.cmd_list(argparse.Namespace(query=None, installed=False))
+        assert "linked to its clone" in capsys.readouterr().out
+        skillm.cmd_list(argparse.Namespace(query=None, installed=True))
+        assert "clone link" in capsys.readouterr().out
+        skillm.cmd_info(argparse.Namespace(skill="delta", from_repo=None))
+        assert "linked to its clone" in capsys.readouterr().out
+
+    def test_path_refuses_and_names_the_link_and_the_fix(self, spec_home: HomeEnv):
+        _clone_link_delta(spec_home)
+        result = spec_home.run("path", "delta", "--json")
+        assert result.returncode != 0 and result.stdout.strip() == ""
+        err = json.loads(result.stderr.strip().splitlines()[-1])["error"]
+        assert "linked to its library clone" in err["message"]
+        assert "neither installed nor shelved" not in err["message"]
+        assert "skillm install delta" in err["message"]
+        assert "owner's yes" in (err.get("hint") or "")
+
+    def test_path_of_an_unlinked_library_skill_keeps_its_message(
+        self, spec_home: HomeEnv
+    ):
+        result = spec_home.run("path", "delta", "--json")
+        err = json.loads(result.stderr.strip().splitlines()[-1])["error"]
+        assert "neither installed nor shelved" in err["message"]
+
+
+class TestNotASkill:
+    def test_a_link_to_a_folder_without_skill_md_is_a_note(self, spec_home: HomeEnv):
+        scripts = spec_home.library / "lib" / "helpers" / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "run.py").write_text("print(1)\n")
+        entry = _link(scripts.parent, spec_home.home / ".claude" / "skills", "helpers")
+        code, doc = _doctor(spec_home)
+        (item,) = _items(doc, "not_a_skill")
+        assert code == 0 and item["severity"] == "note" and item["group"] == "links"
+        assert item["skill"] == "helpers" and item["folder"] == str(entry)
+        assert item["fix"] == ["skillm", "uninstall", "helpers"]
+        assert "no SKILL.md" in item["message"] or "without SKILL.md" in item["message"]
+
+    def test_it_is_in_the_text_form(
+        self, spec_home: HomeEnv, capsys: pytest.CaptureFixture[str]
+    ):
+        plain = spec_home.home / "plain"
+        plain.mkdir()
+        _link(plain, spec_home.home / ".agents" / "skills", "plain")
+        assert skillm.cmd_doctor(argparse.Namespace()) == 0
+        assert "[links] not a skill" in capsys.readouterr().out
+
+    def test_claude_code_own_real_folders_are_not_flagged(self, spec_home: HomeEnv):
+        skills = spec_home.home / ".claude" / "skills"
+        uuid = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+        (skills / "synced" / f"{uuid}_{uuid}").mkdir(parents=True)
+        (skills / "tmp-folder").mkdir()
+        (skills / "notes.txt").write_text("not a skill")
+        code, doc = _doctor(spec_home)
+        assert code == 0 and not _items(doc, "not_a_skill")
+
+    def test_a_valid_skill_link_is_not_flagged(self, spec_home: HomeEnv):
+        assert spec_home.run("install", "alpha").returncode == 0
+        assert not _items(_doctor(spec_home)[1], "not_a_skill")
+
+    def test_a_broken_link_stays_a_broken_link(self, spec_home: HomeEnv):
+        _link(spec_home.home / "nowhere", spec_home.home / ".agents" / "skills", "gone")
+        doc = _doctor(spec_home)[1]
+        assert {i["code"] for i in doc["checks"]} >= {"broken_link"}
+        assert not _items(doc, "not_a_skill")
+
+
+class TestMigrationThenDoctor:
+    def test_a_clone_link_survives_the_migration_and_doctor_names_it(
+        self, bare_home: HomeEnv
+    ):
+        old = bare_home.home / ".agents" / "_library"
+        write_skill(old / "lib" / "delta", "delta", "old delta")
+        entry = _link(
+            old / "lib" / "delta", bare_home.home / ".agents" / "skills", "delta"
+        )
+        (bare_home.home / ".claude").mkdir()
+        assert skillm.migrate_old_layout() == 0
+        assert os.readlink(entry) == str(bare_home.library / "lib" / "delta")
+        assert not old.exists()
+        code, doc = _doctor(bare_home)
+        (item,) = _items(doc, "clone_link")
+        assert code == 1 and item["fix"] == ["skillm", "install", "delta"]
+        rows = json.loads(bare_home.run("list", "--json").stdout)["skills"]
+        assert [r["link"] for r in rows if r["name"] == "delta"] == ["clone"]
