@@ -103,7 +103,7 @@ You can run it in a terminal or tell an agent in any agent app to run it.
 Each model scan is a paid OpenRouter call with Haiku 5.5 under your own key.
 It costs about 0,22 cent per skill on the benchmark of single-file skills (2,9985 USD over 1 384 MaliciousSkillBench skills, `skilljudge` run `v0-test`, 2026-12-04), and a median of 0,26 cent, at most 2,2 cent, on the author's 31 multi-file skills (0,1538 USD, run `v0.2-own`, 2026-12-04).
 A skill too large for one scan gives `incomplete` instead of a larger bill.
-The skill's text goes to OpenRouter's global endpoint; `--eu` on `install`, `shelve` or `update` uses `https://eu.openrouter.ai`.
+The skill's text goes to OpenRouter's global endpoint; `--eu` on `install`, `shelve`, `apply` or `update` uses `https://eu.openrouter.ai`.
 The rule-based scanner and everything else is free.
 
 ## Dashboard

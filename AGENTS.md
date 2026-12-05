@@ -7,7 +7,7 @@ One-file skill manager for coding agents (`skillm.py`, Python 3.12+, no run-time
 1. The spec and the CLI Design Standard 0.2.0-draft.12 bind the behaviour; a change to either needs the owner's word. Where code and an instruction file disagree and the tests pass, the code wins; report the stale text.
 2. Never run the `skillm` on PATH and never read or write the real `~/.agents`, `~/.claude`, `~/.codex` or `~/.config`. Tests run in the fake home of `tests/conftest.py` (`bare_home`, `spec_home`) with stub `uvx`, `skilljudge` and `trash-put`. No test reaches the network or a paid API.
 3. The library (`~/.agents/_skillm/library`) holds untrusted third-party skills. Never open its files; reach them through `skillm list`, `info` and `path`. `install`, `shelve`, `confirm` and `update` of such a skill need the owner's yes before `--yes`; never pass `--yes` on your own.
-4. Every `git` call goes through `find_tool("git")` with the hardened options of `_git_args`; every scanner is started by its absolute path. No bare program names.
+4. Every `git` call goes through `find_tool("git")` with the hardened options of `_git_args`; every scanner is started by its absolute path. New code calls no program by a bare name (the `curl` of `fetch_url_text` still does).
 5. New commands register their parser (`@_parser_builder`) and their metadata (`register_command_meta`) in their own section block. Output goes through `emit_result` and errors through `CliError`, never `print` or `sys.exit`.
 
 ## Checks
