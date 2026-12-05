@@ -276,16 +276,17 @@ class TestState:
 
 class TestTokens:
     def test_per_tier(self, bare_home: HomeEnv) -> None:
-        folder = bare_home.sources / "own" / "alpha"
+        folder = bare_home.sources / "own" / "alphas"
         folder.mkdir(parents=True)
         (folder / "SKILL.md").write_text(
-            "---\nname: alpha\ndescription: " + "x" * 80 + "\n---\n", encoding="utf-8"
+            "---\nname: alphas\ndescription: " + "x" * 80 + "\n---\n", encoding="utf-8"
         )
         skill = skillm.find_skill(folder)
         assert skill is not None
         idle, _ = skillm.estimate_tokens(skill)
         assert skillm.usage_tokens(skill, "installed") == (idle, None)
-        assert skillm.usage_tokens(skill, "shelved") == (len("- alpha") // 4, idle)
+        # the bare name, as a shelf lists it (R13): 6 chars, 1 token, not "- alphas"
+        assert skillm.usage_tokens(skill, "shelved") == (1, idle)
         assert skillm.usage_tokens(skill, "library") == (None, idle)
 
 

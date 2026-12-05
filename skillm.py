@@ -1615,14 +1615,15 @@ def usage_state(
 def usage_tokens(skill: Skill, tier: str) -> tuple[int | None, int | None]:
     """(tokens at the current tier, idle cost shown beside it), both estimates (R24).
 
-    Installed: the idle cost, nothing beside it. Shelved: the skill's entry on the
-    shelf, with its idle cost beside it. Library: no cost, the idle cost beside it.
+    Installed: the idle cost, nothing beside it. Shelved: its name in the shelf's
+    entries (R13, R24), with its idle cost beside it. Library: no cost, the idle
+    cost beside it.
     """
     idle, _ = estimate_tokens(skill)
     if tier == "installed":
         return idle, None
     if tier == "shelved":
-        return len(f"- {skill.name}") // CHARS_PER_TOKEN, idle
+        return len(skill.name) // CHARS_PER_TOKEN, idle
     return None, idle
 
 
