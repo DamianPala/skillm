@@ -6196,14 +6196,16 @@ class _ScanGate:
 
     def _decide(self, record: ModelScanRecord, reused: bool) -> GateOutcome:
         verdict = record.verdict
-        if verdict != "pass":  # the snapshot the scanner read, for the owner (R24e)
+        named = self.opts.confirm_id  # before anything is published, a pass too
+        # The snapshot the scanner read, for the owner of a result shown to decide on
+        # (R24e): one that waits or is blocked, or another one than the confirmed id.
+        if verdict != "pass" or named not in (None, result_id(record)):
             remember_scanned_text(result_id(record), self.copy.path)
         self.notes.append(
             f"model scan: {verdict}" + (" (stored result reused)" if reused else "")
         )
         if verdict == "block":
             return GateOutcome(error=self._blocked(record))
-        named = self.opts.confirm_id  # before anything is published, a pass too
         if named is not None and named != result_id(record):
             return GateOutcome(error=self._other_result(record, named))
         if verdict == "pass":

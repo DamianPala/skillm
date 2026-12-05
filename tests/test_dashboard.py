@@ -1249,6 +1249,8 @@ class TestScanGate:
         _, result = served.post("/api/confirm", body)
         assert result["status"] == "flagged" and nowhere(spec_home, "sigma")
         assert result["scan"]["result_id"] != up["scan"]["result_id"]
+        shown = served.get(f"/api/skill-text?result={result['scan']['text_id']}")
+        assert shown["text"] == (folder / "SKILL.md").read_text()
 
     def test_the_confirm_goes_into_the_gate_with_the_shown_id(
         self,
