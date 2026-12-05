@@ -1,0 +1,171 @@
+"""The CLI through a subprocess, and the fixture's stubs."""
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+import skillm
+from conftest import SKILLM
+
+
+class TestSpecHomeFixture:
+    def test_layout(self, spec_home):
+        home = spec_home.home
+        assert (home / ".claude").is_dir()
+        for rel in ("own/alpha", "own/beta", "gamma"):
+            assert (spec_home.sources / rel / "SKILL.md").is_file()
+        lib = spec_home.library / "lib"
+        for name in ("beta", "delta", "epsilon"):
+            assert (lib / name / "SKILL.md").is_file()
+        assert (lib / ".git").is_dir()
+        log = subprocess.run(
+            ["git", "-C", str(lib), "log", "--oneline"], capture_output=True, text=True
+        )
+        assert len(log.stdout.splitlines()) == 1
+
+    def test_transcript_and_codex_session_exist(self, spec_home):
+        transcripts = list((spec_home.home / ".claude" / "projects").rglob("*.jsonl"))
+        assert len(transcripts) == 1
+        assert '"alpha"' in transcripts[0].read_text()
+        sessions = list((spec_home.home / ".codex" / "sessions").rglob("*.zst"))
+        assert len(sessions) == 1
+        assert sessions[0].stat().st_size > 0
+
+    def test_env_is_cleared(self, bare_home, monkeypatch):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/elsewhere")
+        monkeypatch.setenv("CODEX_HOME", "/elsewhere")
+        assert "CLAUDE_CONFIG_DIR" not in bare_home.env
+        assert "CODEX_HOME" not in bare_home.env
+        assert bare_home.env["HOME"] == str(bare_home.home)
+        assert bare_home.env["PATH"].startswith(str(bare_home.bin_dir))
+
+
+class TestStubs:
+    def _run(self, spec_home, *argv):
+        return subprocess.run(
+            list(argv), env=spec_home.env, capture_output=True, text=True
+        )
+
+    def test_uvx_refuses_delta_only(self, spec_home):
+        lib = spec_home.library / "lib"
+        refused = self._run(
+            spec_home, "uvx", "--from", "x", "y", "scan", str(lib / "delta")
+        )
+        passed = self._run(
+            spec_home, "uvx", "--from", "x", "y", "scan", str(lib / "epsilon")
+        )
+        assert refused.returncode == 1
+        assert passed.returncode == 0
+
+    @pytest.mark.parametrize(
+        ("name", "code", "verdict"),
+        [("beta", 2, "block"), ("epsilon", 3, "incomplete"), ("delta", 0, "pass")],
+    )
+    def test_skilljudge_scan_verdicts(self, spec_home, name, code, verdict):
+        folder = spec_home.library / "lib" / name
+        result = self._run(spec_home, "skilljudge", "scan", str(folder), "--json")
+        assert result.returncode == code
+        data = json.loads(result.stdout)
+        assert data["verdict"] == verdict
+        assert set(data) >= {"verdict", "skill_sha256", "prompt_hash", "arms"}
+        assert set(data["arms"]["stub"]) == {"findings", "notes", "incomplete_reason"}
+
+    def test_skilljudge_hash_tracks_file_contents(self, spec_home):
+        folder = spec_home.library / "lib" / "delta"
+        first = json.loads(
+            self._run(spec_home, "skilljudge", "hash", str(folder)).stdout
+        )
+        assert first["version"] == "0.3.0"
+        assert first["prompt_hash"]
+        (folder / "extra.txt").write_text("x")
+        second = json.loads(
+            self._run(spec_home, "skilljudge", "hash", str(folder)).stdout
+        )
+        assert second["skill_sha256"] != first["skill_sha256"]
+        assert second["prompt_hash"] == first["prompt_hash"]
+
+    def test_skilljudge_bad_input_exits_4(self, spec_home):
+        assert self._run(spec_home, "skilljudge", "scan", "/no/such").returncode == 4
+
+    def test_trash_put_records_and_moves(self, spec_home):
+        victim = spec_home.sources / "gamma"
+        result = self._run(spec_home, "trash-put", str(victim))
+        assert result.returncode == 0
+        assert not victim.exists()
+        assert (spec_home.trash / "gamma" / "SKILL.md").is_file()
+        assert spec_home.trash_calls() == [[str(victim)]]
+
+
+class TestRunner:
+    def test_runs_the_file_next_to_the_tests(self, spec_home):
+        result = spec_home.run("--version")
+        assert result.returncode == 0
+        assert result.stdout.startswith("skillm")
+        assert SKILLM == Path(skillm.__file__).resolve()
+
+    def test_list_sees_the_spec_home(self, spec_home):
+        result = spec_home.run("list")
+        assert result.returncode == 0
+        for name in ("alpha", "beta", "gamma", "delta", "epsilon"):
+            assert name in result.stdout
+
+    def test_skills_dir_moves_sources_not_the_library(self, spec_home, tmp_path):
+        other = tmp_path / "other-sources"
+        (other / "solo").mkdir(parents=True)
+        (other / "solo" / "SKILL.md").write_text("---\nname: solo\n---\n")
+        result = spec_home.run("--skills-dir", str(other), "list")
+        assert result.returncode == 0
+        assert "solo" in result.stdout
+        assert "delta" in result.stdout  # library stays home-derived
+        assert "alpha" not in result.stdout
+
+    def test_no_command_prints_help(self, spec_home):
+        result = spec_home.run()
+        assert result.returncode == 0
+        assert "usage:" in result.stdout
+
+
+class TestParserRegistry:
+    EXPECTED = {
+        "list", "ls", "info", "install", "i", "uninstall", "un", "status", "st",
+        "add", "remove", "rm", "update", "scan", "doctor",
+    }  # fmt: skip
+
+    def test_every_command_and_alias_is_registered(self):
+        parser = skillm.build_parser()
+        sub = next(
+            a
+            for a in parser._actions
+            if a.dest == "command"  # noqa: SLF001
+        )
+        assert set(sub.choices or ()) == self.EXPECTED
+
+    def test_one_builder_per_command(self):
+        names = [fn.__name__ for fn in skillm._PARSER_BUILDERS]  # noqa: SLF001
+        assert all(n.startswith("_add_") and n.endswith("_parser") for n in names)
+        assert len(names) == len(set(names)) == 10
+
+    def test_each_command_has_a_handler(self):
+        parser = skillm.build_parser()
+        parsed = parser.parse_args(["doctor"])
+        assert parsed.func is skillm.cmd_doctor
+
+
+class TestRouterRemoved:
+    def test_router_is_not_a_command(self, spec_home):
+        result = spec_home.run("router")
+        assert result.returncode == 2
+        assert "invalid choice" in result.stderr
+
+    def test_help_does_not_mention_router(self, spec_home):
+        assert "router" not in spec_home.run("--help").stdout.lower()
+
+    def test_no_router_symbols(self):
+        assert not hasattr(skillm, "cmd_router")
+        assert not [n for n in dir(skillm) if n.startswith("ROUTER_")]
+
+    def test_main_takes_an_argv_in_process(self, spec_home, capsys):
+        assert skillm.main(["list", "gamma"]) == 0
+        assert "gamma" in capsys.readouterr().out

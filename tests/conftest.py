@@ -1,0 +1,345 @@
+"""Shared test setup: a fake home, stub tools on PATH, and a CLI runner.
+
+Every test that touches skillm paths goes through `bare_home` or `spec_home`.
+Both set HOME to a folder under pytest's tmp_path, clear the env variables that
+move skill folders, and put stub `uvx`, `skilljudge` and `trash-put` first on
+PATH, so no test reads or writes the real home, the real trash or the network.
+"""
+
+import importlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import skillm  # noqa: E402
+
+SKILLM = Path(__file__).resolve().parent.parent / "skillm.py"
+
+# Env variables that move skill folders, pick keys or redirect the trash.
+CLEARED_ENV = (
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "OPENROUTER_API_KEY",
+    "USERPROFILE",
+)
+
+# --- Stub tools ---
+
+UVX_STUB = """\
+#!{python}
+\"\"\"Stub rule-based scanner: exit 1 for the skill `delta`, 0 for every other.\"\"\"
+import re
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+for cmd in ("scan", "scan-all"):
+    if cmd in args:
+        target = Path(args[args.index(cmd) + 1])
+        break
+else:
+    sys.exit(0)
+if cmd == "scan-all":
+    sys.exit(0)
+skill_md = target / "SKILL.md"
+name = target.name
+if skill_md.is_file():
+    match = re.search(r"^name:\\s*(\\S+)", skill_md.read_text(), re.MULTILINE)
+    if match:
+        name = match.group(1)
+if name == "delta":
+    print("stub scanner: delta refused")
+    sys.exit(1)
+print("stub scanner: ok")
+"""
+
+SKILLJUDGE_STUB = """\
+#!{python}
+\"\"\"Stub skilljudge: `scan` gives block/2 for beta, incomplete/3 for epsilon,
+pass/0 otherwise; `hash` prints a hash of the folder's file contents.\"\"\"
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+
+PROMPT_HASH = "stub-prompt-hash"
+VERDICT_EXIT = {{"pass": 0, "warn": 1, "block": 2, "incomplete": 3}}
+
+
+def folder_hash(folder):
+    digest = hashlib.sha256()
+    for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+        digest.update(str(path.relative_to(folder)).encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def skill_name(folder):
+    skill_md = folder / "SKILL.md"
+    if skill_md.is_file():
+        match = re.search(r"^name:\\s*(\\S+)", skill_md.read_text(), re.MULTILINE)
+        if match:
+            return match.group(1)
+    return folder.name
+
+
+args = sys.argv[1:]
+if len(args) < 2 or args[0] not in ("scan", "hash"):
+    sys.exit(4)
+folder = Path(args[1])
+if not folder.is_dir():
+    sys.exit(4)
+digest = folder_hash(folder)
+if args[0] == "hash":
+    print(json.dumps({{"skill_sha256": digest, "prompt_hash": PROMPT_HASH, "version": "0.3.0"}}))
+    sys.exit(0)
+name = skill_name(folder)
+verdict = {{"beta": "block", "epsilon": "incomplete"}}.get(name, "pass")
+arm = {{"findings": [], "notes": [], "incomplete_reason": None}}
+if verdict == "block":
+    arm["findings"] = ["stub finding for " + name]
+if verdict == "incomplete":
+    arm["incomplete_reason"] = "stub: the reading was cut short"
+if verdict == "pass":
+    arm["notes"] = ["stub note for " + name]
+print(json.dumps({{
+    "verdict": verdict,
+    "skill_sha256": digest,
+    "prompt_hash": PROMPT_HASH,
+    "arms": {{"stub": arm}},
+}}))
+sys.exit(VERDICT_EXIT[verdict])
+"""
+
+TRASH_PUT_STUB = """\
+#!{python}
+\"\"\"Stub trash-put: record the arguments, move each path into the trash folder.\"\"\"
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+trash = Path(os.environ["SKILLM_TEST_TRASH"])
+trash.mkdir(parents=True, exist_ok=True)
+args = sys.argv[1:]
+with open(trash.parent / "trash-put.log", "a", encoding="utf-8") as record:
+    record.write(json.dumps(args) + "\\n")
+for arg in args:
+    if arg.startswith("-"):
+        continue
+    src = Path(arg)
+    if not (src.exists() or src.is_symlink()):
+        print(f"trash-put: cannot trash '{{arg}}'", file=sys.stderr)
+        sys.exit(1)
+    dest = trash / src.name
+    n = 0
+    while dest.exists() or dest.is_symlink():
+        n += 1
+        dest = trash / f"{{src.name}}.{{n}}"
+    shutil.move(str(src), str(dest))
+"""
+
+
+def _write_stub(bin_dir: Path, name: str, template: str) -> None:
+    path = bin_dir / name
+    path.write_text(template.format(python=sys.executable), encoding="utf-8")
+    path.chmod(0o755)
+
+
+# --- Fixture content ---
+
+
+def write_skill(folder: Path, name: str, description: str) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: {description}\n---\n\n# {name}\n",
+        encoding="utf-8",
+    )
+    return folder
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-C",
+            str(repo),
+            *args,
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+
+def _zstd_compress(data: bytes) -> bytes:
+    try:
+        zstd = importlib.import_module("compression.zstd")  # Python 3.14+
+    except ImportError:
+        exe = shutil.which("zstd")
+        if exe is None:
+            pytest.skip(
+                "no zstd support (Python 3.14 or the zstd tool) for the Codex session"
+            )
+        return subprocess.run(
+            [exe, "-q", "-c"], input=data, check=True, capture_output=True
+        ).stdout
+    return zstd.compress(data)
+
+
+def build_spec_home(home: Path) -> None:
+    """Fill `home` with the spec's `<home>` (SPEC.md, Terms).
+
+    A `.claude/` folder; a sources folder with the own repository `own/` holding
+    `alpha` and `beta` and the single skill `gamma`; a library clone `lib/` (a git
+    repository with one commit) holding `beta`, `delta` and `epsilon`; one Claude
+    Code transcript that calls `alpha`; one compressed Codex session that reads
+    `alpha/SKILL.md`. The transcript and session line shapes are placeholders until
+    the usage reader's slice fixes the formats it parses.
+    """
+    (home / ".claude").mkdir(parents=True, exist_ok=True)
+    sources = home / ".agents" / "sources"
+    write_skill(sources / "own" / "alpha", "alpha", "Own skill alpha")
+    write_skill(sources / "own" / "beta", "beta", "Own skill beta")
+    write_skill(sources / "gamma", "gamma", "Single skill gamma")
+
+    lib = home / ".agents" / "_skillm" / "library" / "lib"
+    write_skill(lib / "beta", "beta", "Library skill beta")
+    write_skill(lib / "delta", "delta", "Library skill delta")
+    write_skill(lib / "epsilon", "epsilon", "Library skill epsilon")
+    _git(lib, "init", "-q")
+    _git(lib, "add", "-A")
+    _git(lib, "commit", "-q", "-m", "initial")
+
+    transcript = home / ".claude" / "projects" / "proj" / "session-1.jsonl"
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    call = {
+        "type": "assistant",
+        "message": {
+            "content": [
+                {"type": "tool_use", "name": "Skill", "input": {"skill": "alpha"}}
+            ]
+        },
+    }
+    transcript.write_text(json.dumps(call) + "\n", encoding="utf-8")
+
+    session = (
+        home / ".codex" / "sessions" / "2026" / "12" / "05" / "rollout-1.jsonl.zst"
+    )
+    session.parent.mkdir(parents=True, exist_ok=True)
+    read = {
+        "type": "response_item",
+        "payload": {
+            "type": "function_call",
+            "name": "shell",
+            "arguments": json.dumps(
+                {"command": ["cat", str(sources / "own" / "alpha" / "SKILL.md")]}
+            ),
+        },
+    }
+    session.write_bytes(_zstd_compress((json.dumps(read) + "\n").encode("utf-8")))
+
+
+# --- Fixtures ---
+
+
+@dataclass
+class HomeEnv:
+    """A fake home under tmp_path with stubs on PATH and a CLI runner."""
+
+    scratch: Path
+    home: Path
+    bin_dir: Path
+    trash: Path
+    env: dict[str, str]
+
+    @property
+    def sources(self) -> Path:
+        return self.home / ".agents" / "sources"
+
+    @property
+    def skillm_dir(self) -> Path:
+        return self.home / ".agents" / "_skillm"
+
+    @property
+    def library(self) -> Path:
+        return self.skillm_dir / "library"
+
+    @property
+    def trash_log(self) -> Path:
+        return self.scratch / "trash-put.log"
+
+    def trash_calls(self) -> list[list[str]]:
+        if not self.trash_log.is_file():
+            return []
+        return [json.loads(line) for line in self.trash_log.read_text().splitlines()]
+
+    def run(
+        self,
+        *args: str,
+        cwd: Path | None = None,
+        input_text: str | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        """Run `python <this worktree>/skillm.py ARGS`, never the skillm on PATH."""
+        return subprocess.run(
+            [sys.executable, str(SKILLM), *args],
+            env=self.env,
+            cwd=cwd or self.home,
+            input=input_text,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+
+@pytest.fixture
+def bare_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> HomeEnv:
+    """An empty fake home; HOME, PATH and the cleared env apply in-process too."""
+    scratch = tmp_path / "scratch"
+    home = scratch / "home"
+    bin_dir = scratch / "bin"
+    trash = scratch / "trash"
+    for folder in (home, bin_dir):
+        folder.mkdir(parents=True)
+    _write_stub(bin_dir, "uvx", UVX_STUB)
+    _write_stub(bin_dir, "skilljudge", SKILLJUDGE_STUB)
+    _write_stub(bin_dir, "trash-put", TRASH_PUT_STUB)
+
+    for var in CLEARED_ENV:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("SKILLM_TEST_TRASH", str(trash))
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    monkeypatch.setattr(skillm, "_sources_override", None)
+    return HomeEnv(scratch, home, bin_dir, trash, dict(os.environ))
+
+
+@pytest.fixture
+def spec_home(bare_home: HomeEnv) -> HomeEnv:
+    """The spec's `<home>` built on top of `bare_home`."""
+    build_spec_home(bare_home.home)
+    return bare_home
+
+
+@pytest.fixture(autouse=True)
+def _isolated_home(bare_home: HomeEnv) -> HomeEnv:
+    """Every test runs with the fake home, so none can reach the real one."""
+    return bare_home

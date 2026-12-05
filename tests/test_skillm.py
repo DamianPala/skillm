@@ -52,28 +52,16 @@ def make_skill(
 
 
 @pytest.fixture
-def skills_env(tmp_path):
-    """Temporary skills environment with patched module globals."""
-    skills_dir = tmp_path / "skills"
-    library_dir = tmp_path / "_library"
-    router_dir = skills_dir / "_router"
-    router_file = router_dir / "SKILL.md"
-    skills_dir.mkdir()
-
-    with patch.multiple(
-        skillm,
-        SKILLS_DIR=skills_dir,
-        LIBRARY_DIR=library_dir,
-        ROUTER_DIR=router_dir,
-        ROUTER_FILE=router_file,
-    ):
-        yield {
-            "root": tmp_path,
-            "skills_dir": skills_dir,
-            "library_dir": library_dir,
-            "router_dir": router_dir,
-            "router_file": router_file,
-        }
+def skills_env(bare_home):
+    """Empty fake home (see conftest) with the sources folder created."""
+    paths = skillm.get_paths()
+    paths.sources.mkdir(parents=True)
+    return {
+        "root": bare_home.scratch,
+        "home": bare_home.home,
+        "skills_dir": paths.sources,
+        "library_dir": paths.library,
+    }
 
 
 # ============================================================
@@ -193,75 +181,75 @@ class TestAddUrl:
 
         monkeypatch.setattr(subprocess, "run", fake_run)
 
-    def test_add_url_creates_skill(self, tmp_path, monkeypatch):
+    def test_add_url_creates_skill(self, bare_home, monkeypatch):
         """Download a SKILL.md from URL and verify it's placed correctly."""
         skill_content = (
             "---\nname: test-url-skill\ndescription: A test skill\n---\n# Test\n"
         )
-        monkeypatch.setattr(skillm, "SKILLS_DIR", tmp_path)
+        sources = bare_home.sources
         self._mock_curl(monkeypatch, skill_content)
 
         rc = skillm._add_url("https://example-host.com/skills/test-url-skill.md")
         assert rc == 0
 
-        target = tmp_path / "example-host-com" / "test-url-skill" / "SKILL.md"
+        target = sources / "example-host-com" / "test-url-skill" / "SKILL.md"
         assert target.exists()
         assert target.read_text() == skill_content
 
-    def test_add_url_derives_name_from_filename(self, tmp_path, monkeypatch):
+    def test_add_url_derives_name_from_filename(self, bare_home, monkeypatch):
         """When frontmatter has no name, derive from URL filename."""
         skill_content = "---\ndescription: No name here\n---\n# Test\n"
-        monkeypatch.setattr(skillm, "SKILLS_DIR", tmp_path)
+        sources = bare_home.sources
         self._mock_curl(monkeypatch, skill_content)
 
         rc = skillm._add_url("https://example.com/my-cool-skill.md")
         assert rc == 0
 
-        target = tmp_path / "example-com" / "my-cool-skill" / "SKILL.md"
+        target = sources / "example-com" / "my-cool-skill" / "SKILL.md"
         assert target.exists()
 
-    def test_add_url_fails_if_exists(self, tmp_path, monkeypatch):
+    def test_add_url_fails_if_exists(self, bare_home, monkeypatch):
         """Existing skill without --force returns error."""
         skill_content = "---\nname: existing\ndescription: Already here\n---\n"
-        monkeypatch.setattr(skillm, "SKILLS_DIR", tmp_path)
+        sources = bare_home.sources
 
-        (tmp_path / "example-com" / "existing").mkdir(parents=True)
-        (tmp_path / "example-com" / "existing" / "SKILL.md").write_text("old")
+        (sources / "example-com" / "existing").mkdir(parents=True)
+        (sources / "example-com" / "existing" / "SKILL.md").write_text("old")
 
         self._mock_curl(monkeypatch, skill_content)
 
         rc = skillm._add_url("https://example.com/existing.md", force=False)
         assert rc == 1
-        assert (tmp_path / "example-com" / "existing" / "SKILL.md").read_text() == "old"
+        assert (sources / "example-com" / "existing" / "SKILL.md").read_text() == "old"
 
-    def test_add_url_force_overwrites(self, tmp_path, monkeypatch):
+    def test_add_url_force_overwrites(self, bare_home, monkeypatch):
         """With --force, existing skill is overwritten."""
         new_content = "---\nname: existing\ndescription: Updated\n---\n"
-        monkeypatch.setattr(skillm, "SKILLS_DIR", tmp_path)
+        sources = bare_home.sources
 
-        (tmp_path / "example-com" / "existing").mkdir(parents=True)
-        (tmp_path / "example-com" / "existing" / "SKILL.md").write_text("old")
+        (sources / "example-com" / "existing").mkdir(parents=True)
+        (sources / "example-com" / "existing" / "SKILL.md").write_text("old")
 
         self._mock_curl(monkeypatch, new_content)
 
         rc = skillm._add_url("https://example.com/existing.md", force=True)
         assert rc == 0
         assert (
-            tmp_path / "example-com" / "existing" / "SKILL.md"
+            sources / "example-com" / "existing" / "SKILL.md"
         ).read_text() == new_content
 
-    def test_add_url_rejects_path_traversal(self, tmp_path, monkeypatch):
+    def test_add_url_rejects_path_traversal(self, bare_home, monkeypatch):
         """Name with path traversal characters is sanitized."""
         evil_content = "---\nname: ../../etc/evil\ndescription: Sneaky\n---\n"
-        monkeypatch.setattr(skillm, "SKILLS_DIR", tmp_path)
+        sources = bare_home.sources
         self._mock_curl(monkeypatch, evil_content)
 
         rc = skillm._add_url("https://example.com/evil.md")
         assert rc == 0
         # Name is sanitized: slashes and dots stripped
-        assert not (tmp_path / ".." / ".." / "etc" / "evil").exists()
-        # Skill saved under sanitized name inside SKILLS_DIR
-        target = tmp_path / "example-com" / "etc-evil" / "SKILL.md"
+        assert not (sources / ".." / ".." / "etc" / "evil").exists()
+        # Skill saved under sanitized name inside the sources folder
+        target = sources / "example-com" / "etc-evil" / "SKILL.md"
         assert target.exists()
 
 
@@ -283,11 +271,11 @@ class TestRepoNameFromUrl:
 
 
 class TestHomeShort:
-    def test_replaces_home(self):
-        result = skillm.home_short(Path.home() / "foo" / "bar")
+    def test_replaces_home(self, bare_home):
+        result = skillm.home_short(bare_home.home / "foo" / "bar")
         assert result == "~/foo/bar"
 
-    def test_no_home_prefix(self):
+    def test_no_home_prefix(self, bare_home):
         result = skillm.home_short(Path("/tmp/foo"))
         assert result == "/tmp/foo"
 
@@ -568,8 +556,8 @@ class TestFindProjectRoot:
 
         assert skillm.find_project_root() == tmp_path / "sub"
 
-    def test_returns_none_at_home(self, monkeypatch):
-        monkeypatch.chdir(Path.home())
+    def test_returns_none_at_home(self, bare_home, monkeypatch):
+        monkeypatch.chdir(bare_home.home)
         assert skillm.find_project_root() is None
 
     def test_finds_nearest_git(self, tmp_path, monkeypatch):
@@ -695,20 +683,15 @@ class TestCmdList:
         skillm.cmd_list(args)
         assert "TailWind" in capsys.readouterr().out
 
-    def test_installed_shows_global(self, skills_env, tmp_path, capsys):
+    def test_installed_shows_global(self, skills_env, capsys):
         sd = skills_env["skills_dir"]
         skill = make_skill(sd / "my-skill", name="my-skill", description="desc")
 
-        home = tmp_path / "fakehome"
-        global_dir = home / ".claude" / "skills"
+        global_dir = skills_env["home"] / ".claude" / "skills"
         global_dir.mkdir(parents=True)
         (global_dir / "my-skill").symlink_to(skill)
 
-        with (
-            patch.object(skillm, "find_project_root", return_value=None),
-            patch("pathlib.Path.home", return_value=home),
-            patch.object(skillm, "_HOME", home),
-        ):
+        with patch.object(skillm, "find_project_root", return_value=None):
             args = argparse.Namespace(
                 command="list", query=None, installed=True, verbose=False
             )
@@ -729,16 +712,11 @@ class TestCmdList:
         local_dir.mkdir(parents=True)
         (local_dir / "my-skill").symlink_to(skill)
 
-        home = tmp_path / "fakehome"
-        global_dir = home / ".claude" / "skills"
+        global_dir = skills_env["home"] / ".claude" / "skills"
         global_dir.mkdir(parents=True)
         (global_dir / "my-skill").symlink_to(skill)
 
-        with (
-            patch.object(skillm, "find_project_root", return_value=project),
-            patch("pathlib.Path.home", return_value=home),
-            patch.object(skillm, "_HOME", home),
-        ):
+        with patch.object(skillm, "find_project_root", return_value=project):
             args = argparse.Namespace(
                 command="list", query=None, installed=True, verbose=False
             )
@@ -756,14 +734,7 @@ class TestCmdList:
         link_dir.mkdir(parents=True)
         (link_dir / "broken").symlink_to("/nonexistent")
 
-        home = tmp_path / "fakehome"
-        home.mkdir()
-
-        with (
-            patch.object(skillm, "find_project_root", return_value=project),
-            patch("pathlib.Path.home", return_value=home),
-            patch.object(skillm, "_HOME", home),
-        ):
+        with patch.object(skillm, "find_project_root", return_value=project):
             args = argparse.Namespace(
                 command="list", query=None, installed=True, verbose=False
             )
@@ -782,6 +753,7 @@ class TestSkillPriority:
         library = make_skill(lib / "repo" / "x", name="x", description="library")
         owned_skill = skillm.find_skill(owned)
         lib_skill = skillm.find_skill(library)
+        assert owned_skill and lib_skill
         assert skillm._skill_priority(owned_skill) < skillm._skill_priority(lib_skill)
 
     def test_longer_skill_wins_within_library(self, skills_env):
@@ -793,6 +765,7 @@ class TestSkillPriority:
         (long_path / "SKILL.md").write_text("---\nname: x\n---\n" + "A" * 1000)
         short_skill = skillm.find_skill(short)
         long_skill = skillm.find_skill(long_path)
+        assert short_skill and long_skill
         assert skillm._skill_priority(long_skill) < skillm._skill_priority(short_skill)
 
 
@@ -1045,10 +1018,10 @@ class TestCmdInstall:
         assert (project / ".claude" / "skills" / "my-skill").is_symlink()
         assert (project / ".codex" / "skills" / "my-skill").is_symlink()
 
-    def test_global_install(self, skills_env, tmp_path):
+    def test_global_install(self, skills_env):
         sd = skills_env["skills_dir"]
         make_skill(sd / "my-skill", name="my-skill", description="desc")
-        home = tmp_path / "fakehome"
+        home = skills_env["home"]
         (home / ".claude").mkdir(parents=True)
         (home / ".codex").mkdir()
 
@@ -1060,11 +1033,7 @@ class TestCmdInstall:
             from_repo=None,
             verbose=False,
         )
-        with (
-            patch("pathlib.Path.home", return_value=home),
-            patch.object(skillm, "_HOME", home),
-        ):
-            ret = skillm.cmd_install(args)
+        ret = skillm.cmd_install(args)
 
         assert ret == 0
         assert (home / ".claude" / "skills" / "my-skill").is_symlink()
@@ -1433,11 +1402,11 @@ class TestCmdUninstall:
         assert ret == 0
         assert not (link_dir / "my-skill").exists()
 
-    def test_global_uninstall(self, skills_env, tmp_path):
+    def test_global_uninstall(self, skills_env):
         sd = skills_env["skills_dir"]
         skill = make_skill(sd / "my-skill", name="my-skill", description="desc")
 
-        home = tmp_path / "fakehome"
+        home = skills_env["home"]
         for agent_dir in (".claude", ".codex"):
             link_dir = home / agent_dir / "skills"
             link_dir.mkdir(parents=True)
@@ -1446,11 +1415,7 @@ class TestCmdUninstall:
         args = argparse.Namespace(
             command="uninstall", skills=["my-skill"], is_global=True, verbose=False
         )
-        with (
-            patch("pathlib.Path.home", return_value=home),
-            patch.object(skillm, "_HOME", home),
-        ):
-            ret = skillm.cmd_uninstall(args)
+        ret = skillm.cmd_uninstall(args)
 
         assert ret == 0
         assert not (home / ".claude" / "skills" / "my-skill").exists()
@@ -1509,15 +1474,8 @@ class TestCmdUninstall:
 class TestCmdStatus:
     """Status is an alias for 'list --installed'."""
 
-    def test_delegates_to_list_installed(self, skills_env, tmp_path, capsys):
-        home = tmp_path / "fakehome"
-        home.mkdir()
-
-        with (
-            patch.object(skillm, "find_project_root", return_value=None),
-            patch("pathlib.Path.home", return_value=home),
-            patch.object(skillm, "_HOME", home),
-        ):
+    def test_delegates_to_list_installed(self, skills_env, capsys):
+        with patch.object(skillm, "find_project_root", return_value=None):
             ret = skillm.cmd_status(argparse.Namespace(command="status", verbose=False))
 
         assert ret == 0
@@ -1594,59 +1552,9 @@ class TestCmdScan:
         assert "--verbose" in cmd
 
 
-class TestCmdRouter:
-    def test_dry_run(self, skills_env, capsys):
-        sd = skills_env["skills_dir"]
-        make_skill(sd / "alpha", name="alpha", description="Alpha")
-        make_skill(sd / "beta", name="beta", description="Beta")
-
-        args = argparse.Namespace(command="router", dry_run=True, verbose=False)
-        ret = skillm.cmd_router(args)
-        assert ret == 0
-        out = capsys.readouterr().out
-        assert "# Skill Router" in out
-        assert "alpha:" in out
-        assert "beta:" in out
-
-    def test_write(self, skills_env):
-        sd = skills_env["skills_dir"]
-        make_skill(sd / "alpha", name="alpha", description="Alpha")
-
-        args = argparse.Namespace(command="router", dry_run=False, verbose=False)
-        ret = skillm.cmd_router(args)
-        assert ret == 0
-
-        rf = skills_env["router_file"]
-        assert rf.exists()
-        content = rf.read_text()
-        assert "alpha:" in content
-        assert "name: router" in content
-
-    def test_empty_skills(self, skills_env):
-        args = argparse.Namespace(command="router", dry_run=False, verbose=False)
-        ret = skillm.cmd_router(args)
-        assert ret == 1
-
-    def test_router_sorted(self, skills_env, capsys):
-        sd = skills_env["skills_dir"]
-        make_skill(sd / "z-skill", name="z-skill", description="z")
-        make_skill(sd / "a-skill", name="a-skill", description="a")
-
-        args = argparse.Namespace(command="router", dry_run=True, verbose=False)
-        skillm.cmd_router(args)
-        out = capsys.readouterr().out
-        assert out.index("a-skill") < out.index("z-skill")
-
-
 class TestCmdDoctor:
-    def _run_doctor(self, skills_env, home=None, project=None):
-        fake_home = home or (skills_env["root"] / "fakehome")
-        fake_home.mkdir(exist_ok=True)
-        with (
-            patch("pathlib.Path.home", return_value=fake_home),
-            patch.object(skillm, "_HOME", fake_home),
-            patch.object(skillm, "find_project_root", return_value=project),
-        ):
+    def _run_doctor(self, skills_env, project=None):
+        with patch.object(skillm, "find_project_root", return_value=project):
             return skillm.cmd_doctor(
                 argparse.Namespace(command="doctor", verbose=False)
             )
@@ -1694,12 +1602,11 @@ class TestCmdDoctor:
         assert "No issues found" in out
 
     def test_broken_global_symlink(self, skills_env, capsys):
-        home = skills_env["root"] / "fakehome"
-        link_dir = home / ".claude" / "skills"
+        link_dir = skills_env["home"] / ".claude" / "skills"
         link_dir.mkdir(parents=True)
         (link_dir / "broken").symlink_to("/nonexistent/path")
 
-        ret = self._run_doctor(skills_env, home=home)
+        ret = self._run_doctor(skills_env)
         assert ret == 1
         out = capsys.readouterr().out
         assert "broken link" in out

@@ -1,13 +1,13 @@
 #!/usr/bin/env python
 """Skill manager for AI coding agents.
 
-Manages per-project and global skill installation, library, and router generation.
+Manages per-project and global skill installation and the skill library.
 
 Discovery:    list, info
 Install:      install [-g], uninstall [-g], status
 Library:      add, remove, update
 Security:     scan
-Infra:        router, doctor
+Infra:        doctor
 """
 # PYTHON_ARGCOMPLETE_OK
 
@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 if sys.platform == "win32":
@@ -28,15 +29,107 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 try:
-    import argcomplete
+    import argcomplete  # pyright: ignore[reportMissingImports]  # optional
 except ImportError:
     argcomplete = None
 
-_HOME: Path = Path.home()
-SKILLS_DIR: Path = _HOME / ".agents" / "sources"
-LIBRARY_DIR: Path = _HOME / ".agents" / "_library"
-ROUTER_DIR: Path = SKILLS_DIR / "_router"
-ROUTER_FILE: Path = ROUTER_DIR / "SKILL.md"
+# --- Paths ---
+
+# Set by main() from --skills-dir; None means the default sources folder.
+_sources_override: Path | None = None
+
+
+@dataclass(frozen=True)
+class Paths:
+    """Every location skillm reads or writes, derived from one home folder.
+
+    Build it with get_paths() at call time, never at import, so a changed HOME,
+    CLAUDE_CONFIG_DIR or CODEX_HOME is honoured.
+    """
+
+    home: Path
+    sources: Path
+    claude_config: Path
+    codex_home: Path
+
+    @property
+    def agents(self) -> Path:
+        return self.home / ".agents"
+
+    @property
+    def skillm(self) -> Path:
+        """The one folder skillm writes for itself (spec Terms)."""
+        return self.agents / "_skillm"
+
+    @property
+    def library(self) -> Path:
+        return self.skillm / "library"
+
+    @property
+    def vetted(self) -> Path:
+        return self.skillm / "vetted"
+
+    @property
+    def rescued(self) -> Path:
+        return self.skillm / "rescued"
+
+    @property
+    def shelf_links(self) -> Path:
+        return self.skillm / "shelf"
+
+    @property
+    def lock_file(self) -> Path:
+        return self.skillm / "lock.json"
+
+    @property
+    def shelf_state(self) -> Path:
+        return self.skillm / "shelves.json"
+
+    @property
+    def action_log(self) -> Path:
+        return self.skillm / "actions.jsonl"
+
+    @property
+    def notes(self) -> Path:
+        return self.skillm / "notes.json"
+
+    @property
+    def claude_skills(self) -> Path:
+        """Claude Code folder: $CLAUDE_CONFIG_DIR/skills, else ~/.claude/skills."""
+        return self.claude_config / "skills"
+
+    @property
+    def shared_skills(self) -> Path:
+        return self.agents / "skills"
+
+    @property
+    def old_library(self) -> Path:
+        """Pre-0.2 library place, only read by the layout migration."""
+        return self.agents / "_library"
+
+    @property
+    def old_shelf(self) -> Path:
+        """Pre-0.2 shelf place, only read by the layout migration."""
+        return self.agents / "shelf"
+
+
+def get_paths() -> Paths:
+    home = Path.home()
+    claude_env = os.environ.get("CLAUDE_CONFIG_DIR")
+    codex_env = os.environ.get("CODEX_HOME")
+    return Paths(
+        home=home,
+        sources=_sources_override or home / ".agents" / "sources",
+        claude_config=Path(claude_env) if claude_env else home / ".claude",
+        codex_home=Path(codex_env) if codex_env else home / ".codex",
+    )
+
+
+def set_sources_dir(path: Path | None) -> None:
+    """Override the sources folder (--skills-dir); None restores the default."""
+    global _sources_override
+    _sources_override = path
+
 
 IGNORED_DIRS = {
     "_router",
@@ -69,30 +162,19 @@ AGENT_CONFIGS: dict[str, Path] = {
     "augment": Path(".augment") / "skills",
 }
 
-# Env vars that override the default global skills dir for specific agents.
-_AGENT_ENV_VARS: dict[str, str] = {
-    "claude-code": "CLAUDE_CONFIG_DIR",
-    "codex": "CODEX_HOME",
-}
-
-# Agents whose global path differs from project path (AGENT_CONFIGS).
-_AGENT_GLOBAL_OVERRIDES: dict[str, Path] = {
-    "windsurf": _HOME / ".codeium" / "windsurf" / "skills",
-}
-
 
 def _agent_global_dir(agent: str) -> Path | None:
     """Resolve global skills dir for an agent, respecting env var overrides."""
-    env_var = _AGENT_ENV_VARS.get(agent)
-    if env_var:
-        val = os.environ.get(env_var)
-        if val:
-            return Path(val) / "skills"
-    if agent in _AGENT_GLOBAL_OVERRIDES:
-        return _AGENT_GLOBAL_OVERRIDES[agent]
+    paths = get_paths()
+    if agent == "claude-code":
+        return paths.claude_skills
+    if agent == "codex":
+        return paths.codex_home / "skills"
+    if agent == "windsurf":
+        return paths.home / ".codeium" / "windsurf" / "skills"
     rel = AGENT_CONFIGS.get(agent)
     if rel:
-        return _HOME / rel
+        return paths.home / rel
     return None
 
 
@@ -137,7 +219,7 @@ def find_skill(dir_path: Path) -> Skill | None:
     if desc and desc.startswith('"') and desc.endswith('"'):
         desc = desc[1:-1]
     try:
-        dir_path.resolve().relative_to(LIBRARY_DIR.resolve())
+        dir_path.resolve().relative_to(get_paths().library.resolve())
         source = "library"
     except ValueError:
         source = "local"
@@ -180,8 +262,9 @@ def _skill_priority(skill: Skill) -> tuple[int, int]:
 
 
 def _scan_all_raw() -> list[Skill]:
-    """Scan both SKILLS_DIR and LIBRARY_DIR, no dedup."""
-    return scan_tree(SKILLS_DIR) + scan_tree(LIBRARY_DIR)
+    """Scan the sources folder and the library, no dedup."""
+    paths = get_paths()
+    return scan_tree(paths.sources) + scan_tree(paths.library)
 
 
 def _dedup_skills(raw: list[Skill]) -> list[Skill]:
@@ -211,7 +294,7 @@ def find_all_by_name(name: str) -> list[Skill]:
 def library_repo_name(skill: Skill) -> str | None:
     """Extract library repo dir name from a skill path, or None if not in library."""
     try:
-        rel = skill.path.resolve().relative_to(LIBRARY_DIR.resolve())
+        rel = skill.path.resolve().relative_to(get_paths().library.resolve())
         return rel.parts[0] if rel.parts else None
     except ValueError:
         return None
@@ -223,7 +306,7 @@ def skill_repo_name(skill: Skill) -> str:
     if repo:
         return repo
     try:
-        rel = skill.path.resolve().relative_to(SKILLS_DIR.resolve())
+        rel = skill.path.resolve().relative_to(get_paths().sources.resolve())
         return rel.parts[0] if rel.parts else skill.name
     except ValueError:
         return skill.name
@@ -243,7 +326,7 @@ def library_repo_origin(skill: Skill) -> str | None:
 
 def find_project_root() -> Path | None:
     cwd = Path.cwd()
-    home = _HOME
+    home = get_paths().home
     for parent in [cwd, *cwd.parents]:
         if parent == home:
             return None
@@ -259,7 +342,7 @@ def detect_agents(base: Path) -> dict[str, Path]:
     like $CLAUDE_CONFIG_DIR and $CODEX_HOME.
     """
     found: dict[str, Path] = {}
-    is_global = base == _HOME
+    is_global = base == get_paths().home
     for agent, rel_path in AGENT_CONFIGS.items():
         if is_global:
             skills_dir = _agent_global_dir(agent)
@@ -342,7 +425,7 @@ def symlink_skill(link: Path, target: Path) -> bool:
 
 
 def home_short(p: Path) -> str:
-    return str(p).replace(str(_HOME), "~")
+    return str(p).replace(str(get_paths().home), "~")
 
 
 def _short_path(p: Path) -> str:
@@ -478,7 +561,7 @@ def _list_installed() -> int:
     else:
         print("\nNo project root found (run from a git repo to see local installs).")
 
-    rows = _collect_installed_rows(_HOME)
+    rows = _collect_installed_rows(get_paths().home)
     if not _print_installed_table("Global", rows):
         print("\nGlobal:\n  No skills installed globally.")
 
@@ -538,7 +621,7 @@ def _repo_url(skill: Skill) -> str | None:
     repo_name = library_repo_name(skill)
     if not repo_name:
         return None
-    repo_dir = LIBRARY_DIR / repo_name
+    repo_dir = get_paths().library / repo_name
     if not (repo_dir / ".git").is_dir():
         return None
     result = subprocess.run(
@@ -563,7 +646,7 @@ def _find_installations(s: Skill) -> list[str]:
     root = find_project_root()
     if root:
         scopes.append(("project", root))
-    scopes.append(("global", _HOME))
+    scopes.append(("global", get_paths().home))
 
     for scope, base in scopes:
         for agent, sdir in sorted(detect_agents(base).items()):
@@ -725,7 +808,7 @@ def _resolve_skill(name: str, from_repo: str | None) -> Skill | None:
 
 def cmd_install(args: argparse.Namespace) -> int:
     if args.is_global:
-        agents = detect_agents(_HOME)
+        agents = detect_agents(get_paths().home)
         if not agents:
             log.error("No agents detected")
             return 1
@@ -778,7 +861,7 @@ def cmd_install(args: argparse.Namespace) -> int:
 
 def cmd_uninstall(args: argparse.Namespace) -> int:
     if args.is_global:
-        agents = detect_agents(_HOME)
+        agents = detect_agents(get_paths().home)
         if not agents:
             log.error("No agents detected")
             return 1
@@ -840,7 +923,8 @@ def _add_npx(source: str) -> int:
 
 def _add_git(url: str, force: bool = False) -> int:
     name = repo_name_from_url(url)
-    target = LIBRARY_DIR / name
+    library = get_paths().library
+    target = library / name
 
     if target.exists():
         if not force:
@@ -852,7 +936,7 @@ def _add_git(url: str, force: bool = False) -> int:
         else:
             shutil.rmtree(target)
 
-    LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
+    library.mkdir(parents=True, exist_ok=True)
     log.info(f"Cloning {url} -> library/{name}/")
     result = subprocess.run(
         ["git", "clone", "--depth", "1", url, str(target)],
@@ -879,17 +963,18 @@ def _add_local(path_str: str, force: bool = False) -> int:
         return 1
 
     name = source.name
-    link = SKILLS_DIR / name
+    sources = get_paths().sources
+    link = sources / name
 
     if link.exists() or _is_link(link):
         if not force:
             log.error(
-                f"'{name}' already exists in {home_short(SKILLS_DIR)}/. Use --force to overwrite."
+                f"'{name}' already exists in {home_short(sources)}/. Use --force to overwrite."
             )
             return 1
         _remove_link(link)
 
-    SKILLS_DIR.mkdir(parents=True, exist_ok=True)
+    sources.mkdir(parents=True, exist_ok=True)
     _create_link(link, source)
     log.info(f"Linked {name} -> {home_short(source)}")
     return 0
@@ -926,11 +1011,12 @@ def _add_url(url: str, force: bool = False) -> int:
 
     # Determine where to place it: use URL domain as folder name
     domain = urlparse(url).netloc.replace(".", "-")
-    parent = SKILLS_DIR / domain
+    sources = get_paths().sources
+    parent = sources / domain
     target = parent / name
 
-    # Final safety check: target must be inside SKILLS_DIR
-    if not target.resolve().is_relative_to(SKILLS_DIR.resolve()):
+    # Final safety check: target must be inside the sources folder
+    if not target.resolve().is_relative_to(sources.resolve()):
         log.error(f"Refusing to write outside skills directory: {target}")
         return 1
 
@@ -957,25 +1043,26 @@ def _add_url(url: str, force: bool = False) -> int:
 
 
 def cmd_remove(args: argparse.Namespace) -> int:
-    # Check SKILLS_DIR first, then LIBRARY_DIR
-    target = SKILLS_DIR / args.name
+    # Check the sources folder first, then the library
+    paths = get_paths()
+    target = paths.sources / args.name
     in_skills = target.exists() or _is_link(target)
     if not in_skills:
-        target = LIBRARY_DIR / args.name
+        target = paths.library / args.name
         if not target.exists() and not _is_link(target):
             log.error(f"'{args.name}' not found in skills/ or library/")
             return 1
 
-    # Linked skill repos in SKILLS_DIR: just remove the link
+    # Linked skill repos in the sources folder: just remove the link
     if in_skills and _is_link(target):
         _remove_link(target)
-        log.info(f"Unlinked '{args.name}' from {home_short(SKILLS_DIR)}")
+        log.info(f"Unlinked '{args.name}' from {home_short(paths.sources)}")
         return 0
 
     # Warn if skills from this repo are installed somewhere
     if target.is_dir():
         repo_skills = scan_tree(target, max_depth=2)
-        global_agents = detect_agents(_HOME)
+        global_agents = detect_agents(get_paths().home)
         root = find_project_root()
         local_agents = detect_agents(root) if root else {}
         for s in repo_skills:
@@ -1002,8 +1089,9 @@ def cmd_remove(args: argparse.Namespace) -> int:
 
 
 def cmd_update(args: argparse.Namespace) -> int:
+    library = get_paths().library
     if args.name:
-        target = LIBRARY_DIR / args.name
+        target = library / args.name
         if not target.is_dir():
             log.error(f"'{args.name}' not found in library/")
             return 1
@@ -1012,12 +1100,12 @@ def cmd_update(args: argparse.Namespace) -> int:
             return 1
         dirs = [target]
     else:
-        if not LIBRARY_DIR.is_dir():
+        if not library.is_dir():
             log.info("Library is empty")
             return 0
         dirs = sorted(
             d
-            for d in LIBRARY_DIR.iterdir()
+            for d in library.iterdir()
             if d.is_dir() and not d.is_symlink() and (d / ".git").is_dir()
         )
         if not dirs:
@@ -1078,7 +1166,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
             SCANNER_PKG,
             SCANNER_BIN,
             "scan-all",
-            str(SKILLS_DIR),
+            str(get_paths().sources),
             "--recursive",
         ]
     else:
@@ -1104,36 +1192,6 @@ def cmd_scan(args: argparse.Namespace) -> int:
 
 
 # --- Commands: Infra ---
-
-
-def cmd_router(args: argparse.Namespace) -> int:
-    skills = scan_all()
-    if not skills:
-        log.warning("No skills found")
-        return 1
-
-    lines = [
-        "---",
-        "name: router",
-        'description: "Skill routing table - maps skill names to paths."',
-        "---",
-        "",
-        "# Skill Router",
-        "",
-    ]
-    for s in sorted(skills, key=lambda s: s.name):
-        lines.append(f"{s.name}: {home_short(s.path)}/")
-    lines.append("")
-    content = "\n".join(lines)
-
-    if args.dry_run:
-        print(content)
-        return 0
-
-    ROUTER_DIR.mkdir(parents=True, exist_ok=True)
-    ROUTER_FILE.write_text(content, encoding="utf-8")
-    log.info(f"Router: {ROUTER_FILE} ({len(skills)} skills)")
-    return 0
 
 
 def cmd_doctor(_args: argparse.Namespace) -> int:
@@ -1163,7 +1221,7 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
             issues.append(f"missing description: {s.name} ({skill_repo_name(s)})")
 
     # 2. Broken symlinks in all scopes
-    scopes: list[tuple[str, Path, str]] = [("global", _HOME, " -g")]
+    scopes: list[tuple[str, Path, str]] = [("global", get_paths().home, " -g")]
     root = find_project_root()
     if root:
         scopes.append(("project", root, ""))
@@ -1179,8 +1237,9 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
                     )
 
     # 4. Library dirs with no skills
-    if LIBRARY_DIR.is_dir():
-        for d in sorted(LIBRARY_DIR.iterdir()):
+    library = get_paths().library
+    if library.is_dir():
+        for d in sorted(library.iterdir()):
             if not d.is_dir():
                 continue
             sub = scan_tree(d, max_depth=2)
@@ -1208,12 +1267,123 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
 
 # --- Main ---
 
+# One _add_<cmd>_parser(sub) function per command, registered by the decorator
+# in definition order, so a new command adds a function and touches no shared line.
+_SubParsers = argparse._SubParsersAction  # the type of parser.add_subparsers()
+_PARSER_BUILDERS: list[Callable[[_SubParsers], None]] = []
 
-def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="Skill manager for AI coding agents.",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""\
+
+def _parser_builder(
+    fn: Callable[[_SubParsers], None],
+) -> Callable[[_SubParsers], None]:
+    _PARSER_BUILDERS.append(fn)
+    return fn
+
+
+@_parser_builder
+def _add_list_parser(sub: _SubParsers) -> None:
+    p = sub.add_parser("list", aliases=["ls"], help="list available skills")
+    p.add_argument("query", nargs="?", help="filter by name or description")
+    p.add_argument(
+        "--installed", action="store_true", help="show only installed skills"
+    )
+    p.set_defaults(func=cmd_list)
+
+
+@_parser_builder
+def _add_info_parser(sub: _SubParsers) -> None:
+    p = sub.add_parser("info", help="show skill details")
+    p.add_argument("skill", help="skill name")
+    p.add_argument(
+        "--from", dest="from_repo", help="show specific library repo version"
+    )
+    p.set_defaults(func=cmd_info)
+
+
+@_parser_builder
+def _add_install_parser(sub: _SubParsers) -> None:
+    p = sub.add_parser("install", aliases=["i"], help="install skills")
+    p.add_argument(
+        "-g",
+        "--global",
+        action="store_true",
+        dest="is_global",
+        help="install globally",
+    )
+    p.add_argument(
+        "--force", action="store_true", help="skip security scan for library skills"
+    )
+    p.add_argument(
+        "--from", dest="from_repo", help="pick skill from specific library repo"
+    )
+    p.add_argument("skills", nargs="+", help="skill name(s)")
+    p.set_defaults(func=cmd_install)
+
+
+@_parser_builder
+def _add_uninstall_parser(sub: _SubParsers) -> None:
+    p = sub.add_parser("uninstall", aliases=["un"], help="uninstall skills")
+    p.add_argument(
+        "-g",
+        "--global",
+        action="store_true",
+        dest="is_global",
+        help="uninstall globally",
+    )
+    p.add_argument("skills", nargs="+", help="skill name(s)")
+    p.set_defaults(func=cmd_uninstall)
+
+
+@_parser_builder
+def _add_status_parser(sub: _SubParsers) -> None:
+    p = sub.add_parser("status", aliases=["st"], help="alias for 'list --installed'")
+    p.set_defaults(func=cmd_status)
+
+
+@_parser_builder
+def _add_add_parser(sub: _SubParsers) -> None:
+    p = sub.add_parser("add", help="add skill repo or single skill to library")
+    p.add_argument(
+        "source",
+        help="git URL, owner/repo, local path, or .md URL (single skill)",
+    )
+    p.add_argument("--npx", action="store_true", help="delegate to npx skills add")
+    p.add_argument("--force", action="store_true", help="overwrite existing")
+    p.set_defaults(func=cmd_add)
+
+
+@_parser_builder
+def _add_remove_parser(sub: _SubParsers) -> None:
+    p = sub.add_parser("remove", aliases=["rm"], help="remove from library")
+    p.add_argument("name", help="repo/folder name in library/")
+    p.set_defaults(func=cmd_remove)
+
+
+@_parser_builder
+def _add_update_parser(sub: _SubParsers) -> None:
+    p = sub.add_parser("update", help="update library repos")
+    p.add_argument("name", nargs="?", help="specific repo (default: all)")
+    p.set_defaults(func=cmd_update)
+
+
+@_parser_builder
+def _add_scan_parser(sub: _SubParsers) -> None:
+    p = sub.add_parser("scan", help="scan skill for security issues")
+    p.add_argument("skill", nargs="?", help="skill name")
+    p.add_argument("--all", action="store_true", help="scan all skills")
+    p.add_argument(
+        "--format", choices=["markdown", "json", "sarif"], default="markdown"
+    )
+    p.set_defaults(func=cmd_scan)
+
+
+@_parser_builder
+def _add_doctor_parser(sub: _SubParsers) -> None:
+    p = sub.add_parser("doctor", help="diagnose issues")
+    p.set_defaults(func=cmd_doctor)
+
+
+_EPILOG = """\
 Discovery:
   list [QUERY]              List available skills, optionally filter
   list --installed          Show installed skills (local + global)
@@ -1234,8 +1404,14 @@ Security:
   scan --all [--format FMT] Scan all skills
 
 Infrastructure:
-  router [--dry-run]        Rebuild skill router
-  doctor                    Diagnose issues""",
+  doctor                    Diagnose issues"""
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Skill manager for AI coding agents.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=_EPILOG,
     )
     parser.add_argument(
         "-V", "--version", action="version", version=f"%(prog)s {__version__}"
@@ -1245,123 +1421,34 @@ Infrastructure:
         "--skills-dir",
         type=Path,
         default=None,
-        help="override SKILLS_DIR (default: ~/.agents/sources)",
+        help="override the sources folder (default: ~/.agents/sources)",
     )
-
     sub = parser.add_subparsers(dest="command")
+    for add_parser in _PARSER_BUILDERS:
+        add_parser(sub)
+    return parser
 
-    # Discovery
-    p_list = sub.add_parser("list", aliases=["ls"], help="list available skills")
-    p_list.add_argument("query", nargs="?", help="filter by name or description")
-    p_list.add_argument(
-        "--installed", action="store_true", help="show only installed skills"
-    )
 
-    p_info = sub.add_parser("info", help="show skill details")
-    p_info.add_argument("skill", help="skill name")
-    p_info.add_argument(
-        "--from", dest="from_repo", help="show specific library repo version"
-    )
-
-    # Install / Uninstall
-    p_install = sub.add_parser("install", aliases=["i"], help="install skills")
-    p_install.add_argument(
-        "-g",
-        "--global",
-        action="store_true",
-        dest="is_global",
-        help="install globally",
-    )
-    p_install.add_argument(
-        "--force", action="store_true", help="skip security scan for library skills"
-    )
-    p_install.add_argument(
-        "--from", dest="from_repo", help="pick skill from specific library repo"
-    )
-    p_install.add_argument("skills", nargs="+", help="skill name(s)")
-
-    p_uninstall = sub.add_parser("uninstall", aliases=["un"], help="uninstall skills")
-    p_uninstall.add_argument(
-        "-g",
-        "--global",
-        action="store_true",
-        dest="is_global",
-        help="uninstall globally",
-    )
-    p_uninstall.add_argument("skills", nargs="+", help="skill name(s)")
-
-    sub.add_parser("status", aliases=["st"], help="alias for 'list --installed'")
-
-    # Library
-    p_add = sub.add_parser("add", help="add skill repo or single skill to library")
-    p_add.add_argument(
-        "source",
-        help="git URL, owner/repo, local path, or .md URL (single skill)",
-    )
-    p_add.add_argument("--npx", action="store_true", help="delegate to npx skills add")
-    p_add.add_argument("--force", action="store_true", help="overwrite existing")
-
-    p_remove = sub.add_parser("remove", aliases=["rm"], help="remove from library")
-    p_remove.add_argument("name", help="repo/folder name in library/")
-
-    p_update = sub.add_parser("update", help="update library repos")
-    p_update.add_argument("name", nargs="?", help="specific repo (default: all)")
-
-    # Security
-    p_scan = sub.add_parser("scan", help="scan skill for security issues")
-    p_scan.add_argument("skill", nargs="?", help="skill name")
-    p_scan.add_argument("--all", action="store_true", help="scan all skills")
-    p_scan.add_argument(
-        "--format", choices=["markdown", "json", "sarif"], default="markdown"
-    )
-
-    # Infra
-    p_router = sub.add_parser("router", help="rebuild skill router")
-    p_router.add_argument("--dry-run", action="store_true")
-
-    sub.add_parser("doctor", help="diagnose issues")
-
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
     if argcomplete:
         argcomplete.autocomplete(parser)
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if not args.command:
         parser.print_help()
         return 0
 
     if args.skills_dir:
-        global SKILLS_DIR, LIBRARY_DIR, ROUTER_DIR, ROUTER_FILE
-        SKILLS_DIR = args.skills_dir.resolve()
-        LIBRARY_DIR = SKILLS_DIR.parent / "_library"
-        ROUTER_DIR = SKILLS_DIR / "_router"
-        ROUTER_FILE = ROUTER_DIR / "SKILL.md"
+        set_sources_dir(args.skills_dir.resolve())
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(levelname)s: %(message)s",
     )
 
-    cmds = {
-        "list": cmd_list,
-        "ls": cmd_list,
-        "info": cmd_info,
-        "install": cmd_install,
-        "i": cmd_install,
-        "uninstall": cmd_uninstall,
-        "un": cmd_uninstall,
-        "status": cmd_status,
-        "st": cmd_status,
-        "add": cmd_add,
-        "remove": cmd_remove,
-        "rm": cmd_remove,
-        "update": cmd_update,
-        "scan": cmd_scan,
-        "router": cmd_router,
-        "doctor": cmd_doctor,
-    }
-
-    return cmds[args.command](args)
+    return args.func(args)
 
 
 if __name__ == "__main__":
