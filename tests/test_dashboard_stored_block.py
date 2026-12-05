@@ -133,9 +133,10 @@ class TestStoredBlockOnTheSkillsTab:
         row = blocked_row(served, spec_home, gate)
         clean = {**row, "scan": {**row["scan"], "verdict": "pass"}}
         none = {**row, "scan": None}
+        installed = {**row, "tier": "installed"}  # a blocked update keeps the old copy
         body = (
             f"process.stdout.write(JSON.stringify([render({json.dumps(clean)}), "
-            f"render({json.dumps(none)}, {{}})]));"
+            f"render({json.dumps(none)}, {{}}), render({json.dumps(installed)}, {{}})]));"
         )
         for shown in run_node(page_source(served), body):
             assert shown["tierBox"] is True

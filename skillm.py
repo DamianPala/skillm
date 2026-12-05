@@ -13937,11 +13937,12 @@ function skillNameCell(row) {
   cell.append(el('div', 'mono muted', row.folder));
   return cell;
 }
-// A row whose stored scan is `block` shows as blocked from the first load (R24e,
-// R43): its findings and the SKILL.md control, and no tier control. The prompt it
-// gets has no Close, since nothing would change on reopening.
+// A library row whose stored scan is `block` shows as blocked from the first load
+// (R24e, R43): its findings and the SKILL.md control, and no tier control. The prompt
+// it gets has no Close, since nothing would change on reopening. An installed or
+// shelved row (a blocked `update`, or `--force`) keeps its control, so it can leave.
 function skillStoredBlock(row) {
-  if (!row.scan || row.scan.verdict !== 'block') return null;
+  if (row.tier !== 'library' || !row.scan || row.scan.verdict !== 'block') return null;
   return { kind: 'blocked', stored: true, scan: row.scan, payload: { name: row.name, shown_folder: row.folder } };
 }
 function skillSyncStoredBlock(row, st) {
