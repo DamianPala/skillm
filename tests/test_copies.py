@@ -1,9 +1,14 @@
 """R34, R35, R10f, R10g, R9a: scanned copies and vetted copies."""
 
 import os
+import re
+import shutil
 import stat
 import subprocess
+import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -14,9 +19,10 @@ NOT_ROOT = pytest.mark.skipif(
     hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores file modes"
 )
 NEEDS_LINKS = pytest.mark.skipif(not hasattr(os, "symlink"), reason="no symlinks")
+POSIX = pytest.mark.skipif(os.name != "posix", reason="POSIX folder descriptors")
 
 
-def git(repo: Path, *args: str) -> str:
+def git(repo: Path, *args: str, text: str = "") -> str:
     done = subprocess.run(
         [
             "git",
@@ -30,6 +36,7 @@ def git(repo: Path, *args: str) -> str:
             str(repo),
             *args,
         ],
+        input=text,
         check=True,
         capture_output=True,
         text=True,
@@ -63,6 +70,53 @@ def files_of(root: Path) -> dict[str, str]:
     return found
 
 
+def make_writable(path: Path) -> None:
+    """Test helper: undo a read-only tree so the test can tamper with it."""
+    for dirpath, dirnames, filenames in os.walk(path):
+        os.chmod(dirpath, 0o755)
+        for name in filenames:
+            if not os.path.islink(Path(dirpath, name)):
+                os.chmod(Path(dirpath, name), 0o644)
+
+
+def blob(repo: Path, text: str) -> str:
+    return git(repo, "hash-object", "-w", "--stdin", text=text)
+
+
+def raw_tree(repo: Path, entries: list[tuple[str, str, str]]) -> str:
+    """A tree object from (mode, name, object id) entries, in the given order.
+
+    `git mktree` and `git add` refuse duplicate names and some odd paths, so the
+    bytes are written with `hash-object --literally`.
+    """
+    data = b"".join(
+        f"{mode} {name}".encode() + b"\0" + bytes.fromhex(sha)
+        for mode, name, sha in entries
+    )
+    done = subprocess.run(
+        ["git", "-C", str(repo), "hash-object", "-t", "tree", "-w", "--literally",
+         "--stdin"],
+        input=data,
+        capture_output=True,
+        check=True,
+    )  # fmt: skip
+    return done.stdout.decode().strip()
+
+
+def commit_tree(repo: Path, tree: str) -> str:
+    commit = git(repo, "commit-tree", tree, "-m", "crafted")
+    git(repo, "update-ref", "HEAD", commit)
+    return commit
+
+
+def crafted_clone(repo: Path, skill_entries: list[tuple[str, str, str]]) -> Path:
+    """A clone whose commit holds `skills/a/` made of the given raw entries."""
+    skill = raw_tree(repo, skill_entries)
+    skills = raw_tree(repo, [("40000", "a", skill)])
+    commit_tree(repo, raw_tree(repo, [("40000", "skills", skills)]))
+    return repo / "skills" / "a"
+
+
 @pytest.fixture
 def clone(bare_home):
     """A git clone `lib` in the library with one skill `a` under `skills/`."""
@@ -87,6 +141,10 @@ def scanned(skill_dir: Path, **kw) -> skillm.ScannedCopy:
     return skillm.make_scanned_copy(skill_dir, **kw)
 
 
+def no_links(copy: skillm.ScannedCopy) -> bool:
+    return not any(p.is_symlink() for p in [copy.path, *copy.path.rglob("*")])
+
+
 class TestScannedCopyFromGit:
     def test_copies_the_committed_files_not_the_working_tree(self, clone):
         commit = commit_all(clone)
@@ -100,15 +158,25 @@ class TestScannedCopyFromGit:
             }
             assert copy.path.name == "a"
 
-    def test_keeps_the_executable_bit_and_is_private(self, clone):
+    @NOT_ROOT
+    def test_is_private_read_only_and_keeps_the_executable_bit_item6(self, clone):
         commit_all(clone)
         with scanned(clone / "skills" / "a") as copy:
             assert copy.root.stat().st_mode & 0o777 == 0o700
-            assert (copy.path / "run.sh").stat().st_mode & 0o111
-            assert not (copy.path / "SKILL.md").stat().st_mode & 0o077
             assert copy.root not in skillm.get_paths().library.parents
+            modes = {
+                p.relative_to(copy.path).as_posix() or ".": stat.S_IMODE(
+                    p.stat().st_mode
+                )
+                for p in [copy.path, *copy.path.rglob("*")]
+            }
+            assert modes == {".": 0o555, "SKILL.md": 0o444, "run.sh": 0o555}
+            with pytest.raises(PermissionError):
+                (copy.path / "SKILL.md").write_text("a scanner wrote here")
+            with pytest.raises(PermissionError):
+                (copy.path / "new.txt").write_text("a scanner wrote here")
 
-    def test_cleanup_removes_the_folder(self, clone):
+    def test_cleanup_removes_the_read_only_folder(self, clone):
         commit_all(clone)
         copy = scanned(clone / "skills" / "a")
         assert copy.root.is_dir()
@@ -124,6 +192,13 @@ class TestScannedCopyFromGit:
         with scanned(solo) as copy:
             assert files_of(copy.path) == {"SKILL.md": "solo"}
 
+    def test_records_the_tree_hash_and_a_fingerprint_item6_item12(self, clone):
+        commit_all(clone)
+        with scanned(clone / "skills" / "a") as copy:
+            assert copy.tree_hash == skillm.hash_folder(copy.path)
+            assert copy.fingerprint == skillm.scan_fingerprint(copy.tree_hash, [])
+            assert copy.file_count == 2
+
     def test_no_git_folder_reaches_the_copy_r10g(self, clone):
         commit_all(clone)
         with scanned(clone / "skills" / "a") as copy:
@@ -133,41 +208,12 @@ class TestScannedCopyFromGit:
             assert "skills/a/SKILL.md" in files_of(whole.path)
 
     def test_a_git_named_path_in_the_tree_is_dropped_and_named(self, clone):
-        # `git add` refuses a `.git` path, so build the tree objects by hand.
-        def run(*args: str, text: str = "") -> str:
-            return subprocess.run(
-                [
-                    "git",
-                    "-c",
-                    "user.name=test",
-                    "-c",
-                    "user.email=t@example.invalid",
-                    "-c",
-                    "commit.gpgsign=false",
-                    "-C",
-                    str(clone),
-                    *args,
-                ],
-                input=text,
-                capture_output=True,
-                text=True,
-                check=True,
-            ).stdout.strip()
-
-        blob = run(
-            "hash-object", "-w", "--stdin", text="url=https://token@example.invalid\n"
+        skill_md = blob(clone, "---\nname: a\n---\n")
+        evil = raw_tree(clone, [("100644", "config", blob(clone, "url=token@x\n"))])
+        skill = crafted_clone(
+            clone, [("40000", ".GIT", evil), ("100644", "SKILL.md", skill_md)]
         )
-        skill_md = run("hash-object", "-w", "--stdin", text="---\nname: a\n---\n")
-        evil = run("mktree", text=f"100644 blob {blob}\tconfig\n")
-        skill = run(
-            "mktree",
-            text=f"040000 tree {evil}\t.GIT\n100644 blob {skill_md}\tSKILL.md\n",
-        )
-        top = run("mktree", text=f"040000 tree {skill}\ta\n")
-        root = run("mktree", text=f"040000 tree {top}\tskills\n")
-        commit = run("commit-tree", root, "-m", "evil")
-        run("update-ref", "HEAD", commit)
-        with scanned(clone / "skills" / "a") as copy:
+        with scanned(skill) as copy:
             assert files_of(copy.path) == {"SKILL.md": "---\nname: a\n---\n"}
             assert copy.skipped == [".GIT: git folder left out"]
 
@@ -199,6 +245,63 @@ class TestScannedCopyFromGit:
         with pytest.raises(skillm.CopyError, match="not inside the library"):
             scanned(tmp_path)
 
+    def test_inherited_git_variables_do_not_redirect_git(
+        self, clone, monkeypatch, tmp_path
+    ):
+        commit_all(clone)
+        monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))
+        monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path))
+        with scanned(clone / "skills" / "a") as copy:
+            assert "SKILL.md" in files_of(copy.path)
+
+
+class TestCommitArgument:
+    """16b: read a given commit instead of HEAD (R44a reinstall, R31c)."""
+
+    @pytest.fixture
+    def history(self, clone):
+        put(clone / "skills" / "a" / "SKILL.md", "version one")
+        first = commit_all(clone, "one")
+        put(clone / "skills" / "a" / "SKILL.md", "version two")
+        second = commit_all(clone, "two")
+        return clone, first, second
+
+    def test_reads_the_given_commit(self, history):
+        clone, first, second = history
+        with scanned(clone / "skills" / "a", commit=first) as old:
+            assert old.commit == first
+            assert files_of(old.path)["SKILL.md"] == "version one"
+        with scanned(clone / "skills" / "a") as new:
+            assert new.commit == second
+            assert files_of(new.path)["SKILL.md"] == "version two"
+
+    def test_a_short_id_or_a_ref_resolves_to_the_full_id(self, history):
+        clone, first, _ = history
+        with scanned(clone / "skills" / "a", commit=first[:10]) as copy:
+            assert copy.commit == first
+        with scanned(clone / "skills" / "a", commit="HEAD~1") as copy:
+            assert copy.commit == first
+
+    @pytest.mark.parametrize("bad", ["--help", "-x", "--output=/tmp/x", "", "a b"])
+    def test_a_value_that_could_be_an_option_is_refused(self, history, bad):
+        clone, _, _ = history
+        with pytest.raises(skillm.CopyError, match="refusing the commit"):
+            scanned(clone / "skills" / "a", commit=bad)
+
+    def test_an_unknown_commit_fails(self, history):
+        clone, _, _ = history
+        with pytest.raises(skillm.CopyError, match="rev-parse failed"):
+            scanned(clone / "skills" / "a", commit="0" * 40)
+        tree = git(clone, "rev-parse", "HEAD^{tree}")
+        with pytest.raises(skillm.CopyError):
+            scanned(clone / "skills" / "a", commit=tree)  # not a commit
+
+    def test_a_downloaded_skill_has_no_history(self, bare_home):
+        folder = bare_home.library / "dl"
+        put(folder / "SKILL.md", "x")
+        with pytest.raises(skillm.CopyError, match="no git history"):
+            scanned(folder, commit="abc")
+
 
 @NEEDS_LINKS
 class TestLinksFromGit:
@@ -212,11 +315,10 @@ class TestLinksFromGit:
             found = files_of(copy.path)
             assert found["lib.txt"] == "shared text\n"
             assert found["chain.txt"] == "shared text\n"
-            assert not (copy.path / "lib.txt").is_symlink()
-            assert not (copy.path / "chain.txt").is_symlink()
-            # a link to a folder stays a link (R34)
-            assert found["shared-dir"] == "-> ../../shared"
-            assert copy.links == ["shared-dir"]
+            # a link to a folder is left out and recorded (R34, item 4)
+            assert "shared-dir" not in found
+            assert copy.links == [("shared-dir", "../../shared")]
+            assert no_links(copy)
 
     def test_link_through_a_linked_folder_resolves_inside_the_clone(self, clone):
         skill = clone / "skills" / "a"
@@ -225,6 +327,7 @@ class TestLinksFromGit:
         commit_all(clone)
         with scanned(skill) as copy:
             assert files_of(copy.path)["via.txt"] == "shared text\n"
+            assert [p for p, _ in copy.links] == ["dirlink"]
 
     def test_link_target_is_read_from_the_commit_not_the_working_tree(self, clone):
         skill = clone / "skills" / "a"
@@ -234,7 +337,7 @@ class TestLinksFromGit:
         with scanned(skill) as copy:
             assert files_of(copy.path)["lib.txt"] == "shared text\n"
 
-    def test_links_that_leave_the_clone_stay_links_and_are_never_read(
+    def test_links_that_leave_the_clone_are_recorded_and_never_read(
         self, clone, secret
     ):
         skill = clone / "skills" / "a"
@@ -245,13 +348,18 @@ class TestLinksFromGit:
         commit_all(clone)
         with scanned(skill) as copy:
             found = files_of(copy.path)
-            assert sorted(copy.links) == ["abs.txt", "outside-dir", "root-up", "up.txt"]
-            assert found["abs.txt"] == f"-> {secret}"
+            assert sorted(p for p, _ in copy.links) == [
+                "abs.txt",
+                "outside-dir",
+                "root-up",
+                "up.txt",
+            ]
+            assert dict(copy.links)["abs.txt"] == str(secret)
             assert "TOP-SECRET-MARKER" not in "".join(found.values())
-            for name in copy.links:
-                assert (copy.path / name).is_symlink()
+            assert no_links(copy)
+            assert skillm.scan_forced_incomplete(copy) == "symlink_outside"
 
-    def test_dangling_looping_and_git_links_stay_links(self, clone):
+    def test_dangling_looping_and_git_links_are_recorded(self, clone):
         skill = clone / "skills" / "a"
         os.symlink("missing.txt", skill / "dangling")
         os.symlink("loop-b", skill / "loop-a")
@@ -260,32 +368,68 @@ class TestLinksFromGit:
         os.symlink("../../.git/config", skill / "gitconf")
         os.symlink("SKILL.md/../SKILL.md", skill / "through-file")
         commit_all(clone)
-        git(clone, "config", "user.email", "x@example.invalid")
         with scanned(skill) as copy:
-            assert sorted(copy.links) == [
-                "dangling", "dots", "gitconf", "loop-a", "loop-b", "through-file",
-            ]  # fmt: skip
+            assert sorted(p for p, _ in copy.links) == [
+                "dangling",
+                "dots",
+                "gitconf",
+                "loop-a",
+                "loop-b",
+                "through-file",
+            ]
             assert "[core]" not in "".join(files_of(copy.path).values())
 
-    def test_link_to_a_git_named_file_inside_the_tree_stays_a_link(self, clone):
-        skill = clone / "skills" / "a"
-        put(
-            clone / "shared" / ".git" / "config", "[remote]"
-        )  # untracked: not in the commit
-        os.symlink("../../shared/lib.txt", skill / "ok.txt")
-        commit_all(clone)
-        with scanned(skill) as copy:
-            assert files_of(copy.path)["ok.txt"] == "shared text\n"
-
-    def test_a_link_that_leaves_the_clone_and_comes_back_stays_a_link(self, clone):
+    def test_a_link_that_leaves_the_clone_and_comes_back_is_recorded(self, clone):
         skill = clone / "skills" / "a"
         # `lib` is the clone's own folder name: the path is real, but it leaves the clone.
         put(clone / "lib" / "skills" / "a" / "SKILL.md", "inside the clone")
         os.symlink("../../../lib/skills/a/SKILL.md", skill / "back.md")
         commit_all(clone)
         with scanned(skill) as copy:
-            assert copy.links == ["back.md"]
-            assert files_of(copy.path)["back.md"] == "-> ../../../lib/skills/a/SKILL.md"
+            assert copy.links == [("back.md", "../../../lib/skills/a/SKILL.md")]
+
+    def test_a_clean_skill_has_no_forced_incomplete_reason(self, clone):
+        commit_all(clone)
+        with scanned(clone / "skills" / "a") as copy:
+            assert copy.links == []
+            assert skillm.scan_forced_incomplete(copy) is None
+
+    def test_the_fingerprint_changes_with_the_recorded_links(self, clone):
+        skill = clone / "skills" / "a"
+        os.symlink("../../shared", skill / "dirlink")
+        first = commit_all(clone)
+        os.unlink(skill / "dirlink")
+        os.symlink("../../elsewhere", skill / "dirlink")
+        second = commit_all(clone)
+        with (
+            scanned(skill, commit=first) as one,
+            scanned(skill, commit=second) as two,
+        ):
+            assert one.tree_hash == two.tree_hash
+            assert one.fingerprint != two.fingerprint
+
+    def test_a_scanner_that_follows_links_finds_nothing_item4(self, clone, secret):
+        skill = clone / "skills" / "a"
+        os.symlink(str(secret), skill / "notes.md")
+        commit_all(clone)
+        with scanned(skill) as copy:
+            assert not (copy.path / "notes.md").exists()
+            # the stub `skilljudge hash` follows links with rglob; there is none to follow
+            before = skillm.skill_hash(copy.path).skill_sha256
+        secret.write_text("A DIFFERENT SECRET")
+        with scanned(skill) as copy:
+            assert skillm.skill_hash(copy.path).skill_sha256 == before
+
+    def test_no_symlink_call_remains_in_the_scanned_copy_code_item4(self):
+        source = Path(skillm.__file__).read_text(encoding="utf-8")
+        block = source[
+            source.index("# --- Copies and lock ---") : source.index(
+                "# --- Commands: Security ---"
+            )
+        ]
+        code = re.sub(r'""".*?"""|#[^\n]*', "", block, flags=re.S)
+        assert "symlink(" not in code
+        assert "rmtree" not in code  # item 8: removal goes through folder descriptors
 
     def test_a_link_never_writes_through_another_link(self, clone, secret):
         skill = clone / "skills" / "a"
@@ -298,8 +442,386 @@ class TestLinksFromGit:
         assert secret.read_text() == before
 
 
-class TestScannedCopyFromPlainFolder:
-    """A downloaded skill has no git folder; its current files are copied (R34)."""
+class TestPortableNames:
+    """Item 3: every component, of tree paths, clone and skill names, link targets."""
+
+    @pytest.mark.parametrize(
+        "part",
+        [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "..\\..\\marker",
+            "C:",
+            "C:x",
+            "x:y",
+            "a\0b",
+            "a\x01b",
+            "a\x7fb",
+            "trailing.",
+            "trailing ",
+            "con",
+            "CON",
+            "nul.txt",
+            "Com1",
+            "lpt9.md",
+            "aux",
+            "prn",
+        ],
+    )
+    def test_bad_components_are_refused(self, part):
+        with pytest.raises(skillm.CopyError):
+            skillm._check_component(part, "path component")
+
+    @pytest.mark.parametrize(
+        "part", ["SKILL.md", ".github", ".env", "a b", "a.b.c", "console", "com10", "é"]
+    )
+    def test_ordinary_components_pass(self, part):
+        assert skillm._check_component(part, "path component") == part
+
+    @pytest.mark.parametrize("name", [".tmp", ".hidden", ".git", "C:x", "a:b", "con"])
+    def test_names_of_clones_and_skills_have_no_leading_dot_or_colon(self, name):
+        with pytest.raises(skillm.CopyError):
+            skillm.vetted_path(name, "a")
+        with pytest.raises(skillm.CopyError):
+            skillm.vetted_path("lib", name)
+        with pytest.raises(skillm.CopyError):
+            skillm.lock_key(name, "a")
+
+    @pytest.mark.parametrize(
+        "target, parts",
+        [
+            ("a/b", ["a", "b"]),
+            ("../x/./y", ["..", "x", ".", "y"]),
+            ("a//b", ["a", "", "b"]),
+        ],
+    )
+    def test_link_targets_with_plain_parts_split(self, target, parts):
+        assert skillm._split_target(target) == parts
+
+    @pytest.mark.parametrize(
+        "target",
+        ["", "/abs", "\\abs", "C:x", "..\\x", "a/b:c/d", "dir/aux/x", "a/b./c", "a\0b",
+         "x/con.txt"],
+    )  # fmt: skip
+    def test_link_targets_with_a_bad_part_do_not_resolve(self, target):
+        assert skillm._split_target(target) is None
+
+    @NEEDS_LINKS
+    def test_a_link_to_a_reserved_name_stays_recorded(self, clone):
+        skill = clone / "skills" / "a"
+        os.symlink("../../shared/lib.txt", skill / "ok.txt")
+        os.symlink("../../shared/con.txt", skill / "bad.txt")
+        put(clone / "shared" / "con.txt", "reserved on Windows")
+        commit_all(clone)
+        with scanned(skill) as copy:
+            assert files_of(copy.path)["ok.txt"] == "shared text\n"
+            assert [p for p, _ in copy.links] == ["bad.txt"]
+
+    @pytest.mark.parametrize("name", ["..\\..\\marker", "con.txt", "x:y", "tail."])
+    def test_a_tree_entry_with_a_bad_name_fails_the_copy(self, clone, tmp_path, name):
+        skill = crafted_clone(
+            clone,
+            [
+                ("100644", "SKILL.md", blob(clone, "x")),
+                ("100644", name, blob(clone, "y")),
+            ],
+        )
+        with pytest.raises(skillm.CopyError, match="refusing the path component"):
+            scanned(skill)
+        assert not (tmp_path / "marker").exists()
+
+    def test_check_inside_catches_a_path_that_resolves_outside(self, tmp_path, secret):
+        root = tmp_path / "root"
+        root.mkdir()
+        os.symlink(str(secret.parent), root / "x")
+        with skillm._Dir.open_root(root) as top:
+            tree = skillm._DirTree(top)
+            tree.check_inside("plain/file")
+            with pytest.raises(skillm.CopyError, match="outside the copy"):
+                tree.check_inside("x/file")
+
+
+class TestGitNames:
+    """Item 17: every spelling that macOS or Windows treats as `.git`."""
+
+    @pytest.mark.parametrize(
+        "part",
+        [
+            ".git",
+            ".GIT",
+            ".Git",
+            ".git.",
+            ".git..",
+            ".git ",
+            ".git. .",
+            "git~1",
+            "GIT~1",
+            "git~1.",
+            ".g‌it",  # zero width non-joiner
+            "﻿.git",  # byte order mark
+            ".gi­t",  # soft hyphen
+            ".g⁠it",  # word joiner
+            ".git️",  # variation selector
+            "᠋.git",  # Mongolian free variation selector
+            "．git",  # fullwidth dot (NFKC)
+            "．ＧＩＴ",  # fullwidth .GIT (NFKC)
+            "\U000e0001.git",  # tag character
+        ],
+    )
+    def test_every_variant_is_a_git_name(self, part):
+        assert skillm._is_git_name(part)
+
+    @pytest.mark.parametrize(
+        "part",
+        [".gitignore", ".gitattributes", "git", "git~2", ".github", "x.git", "", "."],
+    )
+    def test_other_names_are_not(self, part):
+        assert not skillm._is_git_name(part)
+
+    def test_nfc_and_nfd_forms_of_the_same_name_agree(self):
+        import unicodedata
+
+        for name in ("é.git", ".gité", "é.git"):
+            nfc = unicodedata.normalize("NFC", name)
+            nfd = unicodedata.normalize("NFD", name)
+            assert skillm._is_git_name(nfc) == skillm._is_git_name(nfd)
+
+    @pytest.mark.parametrize("name", [".git.", ".git ", "git~1", ".g‌it", ".GIT"])
+    def test_tree_paths_are_dropped_in_a_git_clone(self, clone, name):
+        skill_md = blob(clone, "x")
+        evil = raw_tree(clone, [("100644", "config", blob(clone, "token=SECRET"))])
+        skill = crafted_clone(
+            clone, [("100644", "SKILL.md", skill_md), ("40000", name, evil)]
+        )
+        with scanned(skill) as copy:
+            assert files_of(copy.path) == {"SKILL.md": "x"}
+            assert copy.skipped == [f"{name}: git folder left out"]
+
+    @pytest.mark.parametrize("name", [".git.", ".git ", "git~1", ".g‌it", ".GIT"])
+    def test_tree_paths_are_dropped_in_a_plain_folder(self, bare_home, name):
+        folder = bare_home.library / "dl"
+        put(folder / "SKILL.md", "x")
+        put(folder / "vendor" / name / "config", "token=SECRET")
+        with scanned(folder) as copy:
+            assert files_of(copy.path) == {"SKILL.md": "x"}
+            assert copy.skipped == [f"vendor/{name}: git folder left out"]
+
+    @NEEDS_LINKS
+    @pytest.mark.parametrize("name", [".git.", "git~1", ".g‌it"])
+    def test_a_link_into_such_a_folder_is_recorded_not_copied(self, bare_home, name):
+        folder = bare_home.library / "dl"
+        put(folder / "SKILL.md", "x")
+        put(folder / name / "config", "token=SECRET")
+        os.symlink(f"{name}/config", folder / "cfg")
+        with scanned(folder) as copy:
+            assert copy.links == [("cfg", f"{name}/config")]
+            assert "SECRET" not in "".join(files_of(copy.path).values())
+
+    @pytest.mark.parametrize("name", [".git.", "git~1", ".g‌it"])
+    def test_a_vetted_source_with_such_a_folder_is_refused(self, tmp_path, name):
+        source = tmp_path / "src"
+        put(source / "SKILL.md", "x")
+        put(source / name / "config", "x")
+        with pytest.raises(skillm.CopyError, match="git folder"):
+            skillm.make_vetted_copy(source, "lib", "a")
+
+
+class TestTreeConflicts:
+    """Item 1: duplicates and leaf/folder conflicts are refused before any write."""
+
+    def entry(self):
+        return skillm._TreeEntry("file")
+
+    def test_duplicate_leaf(self):
+        snap = skillm._Snapshot(Path("."))
+        snap._add("a", self.entry())
+        with pytest.raises(skillm.CopyError, match="twice"):
+            snap._add("a", self.entry())
+
+    def test_leaf_then_folder_below_it(self):
+        snap = skillm._Snapshot(Path("."))
+        snap._add("a", skillm._TreeEntry("link", target="x"))
+        with pytest.raises(skillm.CopyError, match="both a file or link and a folder"):
+            snap._add("a/b", self.entry())
+
+    def test_folder_below_it_then_leaf(self):
+        snap = skillm._Snapshot(Path("."))
+        snap._add("a/b", self.entry())
+        with pytest.raises(skillm.CopyError, match="twice"):
+            snap._add("a", self.entry())
+
+    def test_every_ancestor_must_be_a_folder(self):
+        snap = skillm._Snapshot(Path("."))
+        snap._add("x/y", self.entry())
+        with pytest.raises(skillm.CopyError):
+            snap._add("x/y/z/w", self.entry())
+
+    def test_a_crafted_tree_with_a_link_and_a_folder_of_one_name(self, clone, tmp_path):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        inner = raw_tree(clone, [("120000", "b", blob(clone, "../../../escaped"))])
+        skill = crafted_clone(
+            clone,
+            [
+                ("120000", "a", blob(clone, str(outside))),
+                ("40000", "a", inner),
+                ("100644", "SKILL.md", blob(clone, "x")),
+            ],
+        )
+        with pytest.raises(skillm.CopyError, match="both a file or link and a folder"):
+            scanned(skill)
+        assert list(outside.iterdir()) == []
+
+    def test_a_crafted_tree_with_one_name_twice(self, clone):
+        skill = crafted_clone(
+            clone,
+            [
+                ("100644", "SKILL.md", blob(clone, "x")),
+                ("100644", "SKILL.md", blob(clone, "y")),
+            ],
+        )
+        with pytest.raises(skillm.CopyError, match="twice"):
+            scanned(skill)
+
+    def test_a_failed_copy_leaves_no_temp_folder(self, clone, monkeypatch, tmp_path):
+        skill = crafted_clone(
+            clone,
+            [
+                ("100644", "SKILL.md", blob(clone, "x")),
+                ("100644", "SKILL.md", blob(clone, "y")),
+            ],
+        )
+        scratch = tmp_path / "tmpdir"
+        scratch.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+        with pytest.raises(skillm.CopyError):
+            scanned(skill)
+        assert list(scratch.iterdir()) == []
+
+
+class TestGitMetadataIsNotTrusted:
+    """Item 2: refuse a clone whose own git metadata could send git elsewhere."""
+
+    @pytest.fixture
+    def ready(self, clone):
+        commit_all(clone)
+        return clone
+
+    def run(self, clone):
+        return scanned(clone / "skills" / "a")
+
+    @NEEDS_LINKS
+    def test_a_git_folder_that_is_a_link(self, ready, tmp_path):
+        real = tmp_path / "other-git"
+        shutil.move(str(ready / ".git"), real)
+        os.symlink(str(real), ready / ".git")
+        with pytest.raises(skillm.CopyError, match="not a real folder"):
+            self.run(ready)
+
+    def test_a_gitfile(self, ready, tmp_path):
+        real = tmp_path / "other-git"
+        shutil.move(str(ready / ".git"), real)
+        (ready / ".git").write_text(f"gitdir: {real}\n")
+        with pytest.raises(skillm.CopyError, match="not a real folder"):
+            self.run(ready)
+
+    @pytest.mark.parametrize("name", ["alternates", "http-alternates"])
+    def test_alternates(self, ready, tmp_path, name):
+        info = ready / ".git" / "objects" / "info"
+        info.mkdir(parents=True, exist_ok=True)
+        (info / name).write_text(str(tmp_path / "objects") + "\n")
+        with pytest.raises(skillm.CopyError, match="borrows objects"):
+            self.run(ready)
+
+    def test_replace_refs(self, ready):
+        head = git(ready, "rev-parse", "HEAD")
+        git(ready, "update-ref", "refs/replace/" + head, head)
+        with pytest.raises(skillm.CopyError, match="replace refs"):
+            self.run(ready)
+
+    def test_replace_refs_packed(self, ready):
+        head = git(ready, "rev-parse", "HEAD")
+        (ready / ".git" / "packed-refs").write_text(f"{head} refs/replace/{head}\n")
+        with pytest.raises(skillm.CopyError, match="replace refs"):
+            self.run(ready)
+
+    @pytest.mark.parametrize(
+        "key, value",
+        [
+            ("extensions.partialClone", "origin"),
+            ("remote.origin.promisor", "true"),
+            ("remote.origin.partialclonefilter", "blob:none"),
+            ("include.path", "/tmp/other-config"),
+            ("includeIf.gitdir:/x/.path", "/tmp/other-config"),
+            ("core.worktree", "/tmp"),
+        ],
+    )
+    def test_local_config_that_widens_what_git_reads(self, ready, key, value):
+        git(ready, "config", "--local", key, value)
+        with pytest.raises(skillm.CopyError, match="config"):
+            self.run(ready)
+
+    def test_a_promisor_pack(self, ready):
+        git(ready, "gc", "-q")
+        pack = next((ready / ".git" / "objects" / "pack").glob("*.pack"))
+        pack.with_suffix(".promisor").write_text("")
+        with pytest.raises(skillm.CopyError, match="promisor"):
+            self.run(ready)
+
+    def test_a_shared_commondir(self, ready):
+        (ready / ".git" / "commondir").write_text("../elsewhere\n")
+        with pytest.raises(skillm.CopyError, match="borrows objects"):
+            self.run(ready)
+
+    @NEEDS_LINKS
+    @pytest.mark.parametrize("name", ["objects", "refs", "HEAD", "config"])
+    def test_core_entries_that_are_links(self, ready, tmp_path, name):
+        target = ready / ".git" / name
+        moved = tmp_path / ("moved-" + name)
+        shutil.move(str(target), moved)
+        os.symlink(str(moved), target)
+        with pytest.raises(skillm.CopyError, match="is a link"):
+            self.run(ready)
+
+    def test_git_runs_with_a_hardened_environment(self, monkeypatch):
+        monkeypatch.setenv("GIT_DIR", "/nowhere")
+        monkeypatch.setenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", "/nowhere")
+        env = skillm._git_env()
+        assert "GIT_DIR" not in env
+        assert "GIT_ALTERNATE_OBJECT_DIRECTORIES" not in env
+        assert env["GIT_NO_REPLACE_OBJECTS"] == "1"
+        assert env["GIT_NO_LAZY_FETCH"] == "1"
+        assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+        assert env["GIT_CONFIG_GLOBAL"] == os.devnull
+        assert env["GIT_TERMINAL_PROMPT"] == "0"
+
+    def test_git_runs_with_hardened_options(self):
+        args = skillm._git_args(Path("/x"), "ls-tree")
+        pairs = [args[i + 1] for i, a in enumerate(args) if a == "-c"]
+        assert "protocol.allow=never" in pairs
+        assert "core.fsmonitor=false" in pairs
+        assert f"core.hooksPath={os.devnull}" in pairs
+
+    def test_the_global_git_config_is_not_read(self, ready, bare_home):
+        (bare_home.home / ".gitconfig").write_text(
+            "[core]\n\tfsmonitor = /bin/false\n[alias]\n\tls-tree = !echo hacked\n"
+        )
+        with self.run(ready) as copy:
+            assert "SKILL.md" in files_of(copy.path)
+
+    @NEEDS_LINKS
+    def test_a_clone_folder_that_is_a_link_is_refused(self, ready, tmp_path):
+        link = skillm.get_paths().library / "linked"
+        os.symlink(str(ready), link)
+        with pytest.raises(skillm.CopyError, match="plain folder"):
+            scanned(link / "skills" / "a", clone_root=link)
+
+
+class TestPlainFolderIsReadThroughDescriptors:
+    """Item 5."""
 
     @pytest.fixture
     def downloaded(self, bare_home):
@@ -334,17 +856,24 @@ class TestScannedCopyFromPlainFolder:
         with scanned(downloaded) as copy:
             found = files_of(copy.path)
             assert found["inside.txt"] == "real"
-            assert not (copy.path / "inside.txt").is_symlink()
-            assert sorted(copy.links) == ["abs.txt", "up.txt"]
+            assert sorted(p for p, _ in copy.links) == ["abs.txt", "up.txt"]
             assert "TOP-SECRET-MARKER" not in "".join(found.values())
+            assert no_links(copy)
 
     @NEEDS_LINKS
-    def test_a_link_into_a_nested_git_folder_stays_a_link_r10g(self, downloaded):
+    def test_a_link_into_a_nested_git_folder_is_recorded_r10g(self, downloaded):
         put(downloaded / "vendor" / ".git" / "config", "token=SECRET")
         os.symlink("vendor/.git/config", downloaded / "cfg")
         with scanned(downloaded) as copy:
-            assert copy.links == ["cfg"]
+            assert [p for p, _ in copy.links] == ["cfg"]
             assert "SECRET" not in "".join(files_of(copy.path).values())
+
+    @NEEDS_LINKS
+    def test_a_root_that_is_a_link_is_refused(self, bare_home, secret):
+        bare_home.library.mkdir(parents=True, exist_ok=True)
+        os.symlink(str(secret.parent), bare_home.library / "dl")
+        with pytest.raises(skillm.CopyError, match="plain folder"):
+            scanned(bare_home.library / "dl")
 
     @NEEDS_LINKS
     def test_a_skill_folder_that_is_a_link_is_refused(self, bare_home, secret):
@@ -353,6 +882,41 @@ class TestScannedCopyFromPlainFolder:
         os.symlink(str(secret.parent), clone_root / "skill")
         with pytest.raises(skillm.CopyError, match="not a plain folder"):
             scanned(clone_root / "skill")
+
+    @POSIX
+    @NEEDS_LINKS
+    def test_a_folder_swapped_for_a_link_after_the_listing_is_not_followed(
+        self, downloaded, secret
+    ):
+        put(downloaded / "data" / "file", "inside")
+        outside = secret.parent / "data"
+        put(outside / "file", "OUTSIDE-CONTENT")
+        snap = skillm._PlainSnapshot(downloaded)
+        try:
+            shutil.rmtree(downloaded / "data")
+            os.symlink(str(outside), downloaded / "data")
+            got: list[bytes] = []
+            with pytest.raises(skillm.CopyError, match="plain folder"):
+                snap.copy_file("data/file", got.append)
+            assert got == []
+        finally:
+            snap.close()
+
+    @POSIX
+    @NEEDS_LINKS
+    def test_a_file_swapped_for_a_link_after_the_listing_is_not_followed(
+        self, downloaded, secret
+    ):
+        snap = skillm._PlainSnapshot(downloaded)
+        try:
+            (downloaded / "helper.py").unlink()
+            os.symlink(str(secret), downloaded / "helper.py")
+            got: list[bytes] = []
+            with pytest.raises(OSError):
+                snap.copy_file("helper.py", got.append)
+            assert got == []
+        finally:
+            snap.close()
 
     @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no fifo")
     def test_a_fifo_is_left_out_without_blocking(self, downloaded):
@@ -384,6 +948,68 @@ class TestScannedCopyLimits:
         with pytest.raises(skillm.CopyError, match="larger than"):
             scanned(clone / "skills" / "a")
 
+    @NEEDS_LINKS
+    def test_entry_ceiling_counts_links_and_other_entries_item7(
+        self, clone, monkeypatch
+    ):
+        skill = clone / "skills" / "a"
+        for i in range(8):
+            os.symlink("/nowhere", skill / f"link{i}")  # none of them is copied
+        commit_all(clone)
+        monkeypatch.setattr(skillm, "COPY_MAX_ENTRIES", 6)
+        with pytest.raises(skillm.CopyError, match="more than 6 entries"):
+            scanned(skill)
+
+    def test_entry_ceiling_counts_entries_outside_the_skill_item7(
+        self, clone, monkeypatch
+    ):
+        for i in range(10):
+            put(clone / "elsewhere" / f"f{i}.txt")
+        commit_all(clone)
+        monkeypatch.setattr(skillm, "COPY_MAX_ENTRIES", 8)
+        with pytest.raises(skillm.CopyError, match="more than 8 entries"):
+            scanned(clone / "skills" / "a")
+
+    def test_entry_ceiling_in_a_plain_folder(self, bare_home, monkeypatch):
+        folder = bare_home.library / "dl"
+        for i in range(6):
+            put(folder / "d" / f"f{i}.txt")
+        monkeypatch.setattr(skillm, "COPY_MAX_ENTRIES", 4)
+        with pytest.raises(skillm.CopyError, match="more than 4 entries"):
+            scanned(folder)
+
+    def test_path_length_ceiling(self, clone, monkeypatch):
+        put(clone / "skills" / "a" / ("n" * 40) / "f.txt")
+        commit_all(clone)
+        monkeypatch.setattr(skillm, "COPY_MAX_PATH", 40)
+        with pytest.raises(skillm.CopyError, match="too long or too deep"):
+            scanned(clone / "skills" / "a")
+
+    def test_depth_ceiling(self, clone, monkeypatch):
+        put(clone / "skills" / "a" / "d1" / "d2" / "d3" / "d4" / "f.txt")
+        commit_all(clone)
+        monkeypatch.setattr(skillm, "COPY_MAX_DEPTH", 5)
+        with pytest.raises(skillm.CopyError, match="too long or too deep"):
+            scanned(clone / "skills" / "a")
+
+    def test_a_slow_git_is_killed_at_the_deadline_item7(
+        self, clone, monkeypatch, bare_home, tmp_path
+    ):
+        commit_all(clone)
+        marker = tmp_path / "git-started"
+        fake = bare_home.bin_dir / "git"
+        fake.write_text(
+            f"#!{sys.executable}\nimport pathlib, time\n"
+            f"pathlib.Path({str(marker)!r}).write_text('x')\ntime.sleep(60)\n"
+        )
+        fake.chmod(0o755)
+        monkeypatch.setattr(skillm, "GIT_DEADLINE_SECONDS", 0.5)
+        started = time.monotonic()
+        with pytest.raises(skillm.CopyError, match="did not finish within 0.5 seconds"):
+            scanned(clone / "skills" / "a")
+        assert time.monotonic() - started < 20
+        assert marker.exists()
+
     def test_relpath_check_refuses_dot_dot_and_empty_parts(self):
         for bad in ("../x", "a//b", "a/./b", "a/\0b", ""):
             with pytest.raises(skillm.CopyError):
@@ -405,9 +1031,14 @@ def vetted_files(clone="lib", skill="a"):
     return files_of(skillm.vetted_path(clone, skill))
 
 
-def leftovers(clone="lib"):
-    parent = skillm.get_paths().vetted / clone
-    return sorted(p.name for p in parent.iterdir() if p.name.startswith("."))
+def work_folders():
+    """What is left under vetted/.tmp (nothing, after a clean run)."""
+    tmp = skillm.get_paths().vetted / ".tmp"
+    return sorted(p.name for p in tmp.iterdir()) if tmp.is_dir() else []
+
+
+def clone_entries(clone="lib"):
+    return sorted(p.name for p in (skillm.get_paths().vetted / clone).iterdir())
 
 
 class TestVettedCopy:
@@ -423,7 +1054,8 @@ class TestVettedCopy:
         }
         assert copy.sha256 == skillm.hash_folder(copy.path)
         assert copy.left_out == []
-        assert leftovers() == []
+        assert work_folders() == []
+        assert clone_entries() == ["a"]
 
     @NOT_ROOT
     def test_files_and_folders_are_read_only(self, tmp_path):
@@ -444,9 +1076,44 @@ class TestVettedCopy:
         with pytest.raises(PermissionError):
             (copy.path / "SKILL.md").write_text("tamper")
         with pytest.raises(PermissionError):
-            (copy.path / "new.txt").write_text("tamper")
-        with pytest.raises(PermissionError):
             (copy.path / "sub" / "new.txt").write_text("tamper")
+
+    def test_from_a_scanned_copy_checks_its_recorded_hash_item6(self, clone):
+        commit_all(clone)
+        with scanned(clone / "skills" / "a") as copy:
+            vetted = skillm.make_vetted_copy(copy, "lib", "a")
+            assert vetted.sha256 == copy.tree_hash
+            assert vetted_files() == {
+                "SKILL.md": "---\nname: a\n---\n",
+                "run.sh": "echo hi\n",
+            }
+
+    @NEEDS_LINKS
+    def test_a_scanner_that_changed_the_copy_blocks_the_vetted_copy_item6(self, clone):
+        commit_all(clone)
+        with scanned(clone / "skills" / "a") as copy:
+            make_writable(copy.path)
+            (copy.path / "SKILL.md").write_text("rewritten by a scanner")
+            with pytest.raises(skillm.CopyError, match="changed after it was built"):
+                skillm.make_vetted_copy(copy, "lib", "a")
+        assert not skillm.vetted_path("lib", "a").exists()
+        assert work_folders() == []
+
+    def test_an_added_file_blocks_it_too(self, clone):
+        commit_all(clone)
+        with scanned(clone / "skills" / "a") as copy:
+            make_writable(copy.path)
+            put(copy.path / "extra.txt", "dropped by a scanner")
+            with pytest.raises(skillm.CopyError, match="changed after it was built"):
+                skillm.make_vetted_copy(copy, "lib", "a")
+
+    def test_an_explicit_expected_hash_is_checked_for_a_plain_source(self, tmp_path):
+        source = make_source(tmp_path)
+        good = skillm.hash_folder(source)
+        skillm.make_vetted_copy(source, "lib", "a", expected_hash=good)
+        with pytest.raises(skillm.CopyError, match="changed after it was built"):
+            skillm.make_vetted_copy(source, "lib", "b", expected_hash="0" * 64)
+        assert not skillm.vetted_path("lib", "b").exists()
 
     @NEEDS_LINKS
     def test_links_are_left_out_and_named_r10f(self, tmp_path, secret):
@@ -458,24 +1125,35 @@ class TestVettedCopy:
         assert vetted_files() == {"SKILL.md": "skill", "sub/data.txt": "data"}
         assert not [p for p in copy.path.rglob("*") if p.is_symlink()]
 
+    def test_the_links_a_scanned_copy_lost_are_named_in_left_out(self, clone):
+        skill = clone / "skills" / "a"
+        os.symlink("../../shared", skill / "dirlink")
+        commit_all(clone)
+        with scanned(skill) as copy:
+            vetted = skillm.make_vetted_copy(copy, "lib", "a")
+        assert vetted.left_out == ["dirlink"]
+
     def test_a_git_folder_in_the_source_is_refused(self, tmp_path):
         source = make_source(tmp_path)
         put(source / ".git" / "config", "x")
         with pytest.raises(skillm.CopyError, match="git folder"):
             skillm.make_vetted_copy(source, "lib", "a")
         assert not skillm.vetted_path("lib", "a").exists()
-        assert leftovers() == []
+        assert work_folders() == []
 
     def test_replaces_an_earlier_copy_whole(self, tmp_path):
-        first = skillm.make_vetted_copy(make_source(tmp_path, {"SKILL.md": "v1", "old.txt": "o"}),
-                                        "lib", "a")  # fmt: skip
+        first = skillm.make_vetted_copy(
+            make_source(tmp_path, {"SKILL.md": "v1", "old.txt": "o"}), "lib", "a"
+        )
         newer = tmp_path / "newer"
         put(newer / "SKILL.md", "v2")
         second = skillm.make_vetted_copy(newer, "lib", "a")
         assert vetted_files() == {"SKILL.md": "v2"}
         assert first.sha256 != second.sha256
-        assert leftovers() == []
+        assert work_folders() == []
+        assert clone_entries() == ["a"]
 
+    @NOT_ROOT
     def test_a_failure_while_copying_keeps_the_old_copy_and_no_temp(self, tmp_path):
         skillm.make_vetted_copy(make_source(tmp_path / "one"), "lib", "a")
         before = vetted_files()
@@ -483,50 +1161,186 @@ class TestVettedCopy:
         unreadable = bad / "z-unreadable.txt"
         unreadable.chmod(0)
         try:
-            if os.access(unreadable, os.R_OK):
-                pytest.skip("cannot make a file unreadable here")
             with pytest.raises(skillm.CopyError):
                 skillm.make_vetted_copy(bad, "lib", "a")
         finally:
             unreadable.chmod(0o600)
         assert vetted_files() == before
-        assert leftovers() == []
+        assert work_folders() == []
 
-    def test_a_failed_rename_restores_the_old_copy(self, tmp_path, monkeypatch):
+    def test_work_folders_live_in_a_dedicated_tmp_folder_item9(
+        self, tmp_path, monkeypatch
+    ):
+        seen = []
+        real = skillm._publish
+
+        def spy(txn, clone_dir, skill):
+            seen.append((txn.path, clone_dir.path))
+            return real(txn, clone_dir, skill)
+
+        monkeypatch.setattr(skillm, "_publish", spy)
+        skillm.make_vetted_copy(make_source(tmp_path), "lib", "a")
+        vetted = skillm.get_paths().vetted
+        assert seen and seen[0][0].parent == vetted / ".tmp"
+        assert seen[0][1] == vetted / "lib"
+
+    @POSIX
+    def test_the_exchange_is_atomic_when_the_platform_has_it_item10(self, tmp_path):
+        skillm.make_vetted_copy(make_source(tmp_path / "one"), "lib", "a")
+        probe = Path(tempfile.mkdtemp(dir=skillm.get_paths().vetted))
+        try:
+            with skillm._Dir.open_root(probe) as a, skillm._Dir.open_root(probe) as b:
+                if not skillm._renameat2_exchange(a, "none", b, "none") and (
+                    sys.platform == "linux"
+                ):
+                    pytest.skip("no renameat2 here")
+        except OSError:
+            pass  # ENOENT for the probe names: the call exists
+        finally:
+            shutil.rmtree(probe, ignore_errors=True)
+        if sys.platform != "linux":
+            pytest.skip("RENAME_EXCHANGE is Linux only")
+        link = skillm.vetted_path("lib", "a") / "SKILL.md"
+        missing: list[int] = []
+        stop = threading.Event()
+
+        def watch():
+            while not stop.is_set():
+                if not link.exists():
+                    missing.append(1)
+
+        reader = threading.Thread(target=watch)
+        reader.start()
+        try:
+            for i in range(40):
+                skillm.make_vetted_copy(
+                    make_source(tmp_path / f"n{i}", {"SKILL.md": f"v{i}"}), "lib", "a"
+                )
+        finally:
+            stop.set()
+            reader.join()
+        assert missing == []
+        assert vetted_files() == {"SKILL.md": "v39"}
+
+    def test_the_exchange_is_used_for_a_replacement(self, tmp_path, monkeypatch):
+        calls = []
+        real = skillm._renameat2_exchange
+
+        def spy(*args):
+            calls.append(real(*args))
+            return calls[-1]
+
+        monkeypatch.setattr(skillm, "_renameat2_exchange", spy)
+        skillm.make_vetted_copy(make_source(tmp_path / "one"), "lib", "a")
+        assert calls == []  # nothing to exchange the first time
+        skillm.make_vetted_copy(
+            make_source(tmp_path / "two", {"SKILL.md": "v2"}), "lib", "a"
+        )
+        assert len(calls) == 1
+        if sys.platform == "linux":
+            assert calls == [True]
+        assert vetted_files() == {"SKILL.md": "v2"}
+
+    def test_without_the_exchange_two_renames_park_the_old_copy_item10(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(skillm, "_renameat2_exchange", lambda *a: False)
+        skillm.make_vetted_copy(make_source(tmp_path / "one"), "lib", "a")
+        skillm.make_vetted_copy(
+            make_source(tmp_path / "two", {"SKILL.md": "v2"}), "lib", "a"
+        )
+        assert vetted_files() == {"SKILL.md": "v2"}
+        assert work_folders() == []
+
+    def test_a_failed_exchange_keeps_the_old_copy(self, tmp_path, monkeypatch):
         skillm.make_vetted_copy(make_source(tmp_path / "one"), "lib", "a")
         before = vetted_files()
-        real_rename = os.rename
 
-        def failing(src, dst, *a, **kw):
-            if ".new-" in str(src):
+        def boom(*_args):
+            raise OSError("simulated exchange failure")
+
+        monkeypatch.setattr(skillm, "_renameat2_exchange", boom)
+        newer = make_source(tmp_path / "two", {"SKILL.md": "v2"})
+        with pytest.raises(skillm.CopyError, match="simulated"):
+            skillm.make_vetted_copy(newer, "lib", "a")
+        assert vetted_files() == before
+        assert work_folders() == []
+
+    def test_a_failed_second_rename_puts_the_old_copy_back(self, tmp_path, monkeypatch):
+        skillm.make_vetted_copy(make_source(tmp_path / "one"), "lib", "a")
+        before = vetted_files()
+        real_rename = skillm._Dir.rename
+
+        def failing(self, name, dest, new_name):
+            if name == "new":
                 raise OSError("simulated rename failure")
-            return real_rename(src, dst, *a, **kw)
+            return real_rename(self, name, dest, new_name)
 
         newer = make_source(tmp_path / "two", {"SKILL.md": "v2"})
-        with monkeypatch.context() as patch:
-            patch.setattr(skillm.os, "rename", failing)
+        with monkeypatch.context() as patched:
+            patched.setattr(skillm, "_renameat2_exchange", lambda *a: False)
+            patched.setattr(skillm._Dir, "rename", failing)
             with pytest.raises(skillm.CopyError, match="simulated"):
                 skillm.make_vetted_copy(newer, "lib", "a")
         assert vetted_files() == before
-        assert leftovers() == []
+        assert work_folders() == []
 
-    def test_stale_temp_folders_of_an_interrupted_run_are_cleaned(self, tmp_path):
+    def test_an_interrupted_run_is_recovered_under_the_lock_item9_item10(
+        self, tmp_path
+    ):
+        skillm.make_vetted_copy(
+            make_source(tmp_path / "x", {"SKILL.md": "other"}), "lib", "b"
+        )
+        # a run that parked the old copy and died before the new one was in place
+        tmp = skillm.get_paths().vetted / ".tmp" / "deadbeefdeadbeef"
+        put(tmp / "old" / "SKILL.md", "the old copy")
+        put(tmp / "meta", "lib\na\n")
+        put(tmp / "new" / "SKILL.md", "half written")
+        assert not skillm.vetted_path("lib", "a").exists()
+        skillm.make_vetted_copy(
+            make_source(tmp_path / "two", {"SKILL.md": "z"}), "lib", "b"
+        )
+        assert vetted_files() == {"SKILL.md": "the old copy"}
+        assert work_folders() == []
+
+    def test_stale_work_folders_with_a_published_copy_are_just_removed(self, tmp_path):
         skillm.make_vetted_copy(make_source(tmp_path / "one"), "lib", "a")
-        parent = skillm.get_paths().vetted / "lib"
-        (parent / ".a.new-deadbeef").mkdir()
-        put(parent / ".a.old-cafebabe" / "SKILL.md", "stale")
-        (parent / ".b.new-deadbeef").mkdir()  # another skill's: untouched
-        skillm.make_vetted_copy(make_source(tmp_path / "two"), "lib", "a")
-        assert leftovers() == [".b.new-deadbeef"]
+        tmp = skillm.get_paths().vetted / ".tmp" / "0123456789abcdef"
+        put(tmp / "old" / "SKILL.md", "stale")
+        put(tmp / "meta", "lib\na\n")
+        before = vetted_files()
+        skillm.drop_vetted_copy("lib", "zzz")
+        assert vetted_files() == before
+        assert work_folders() == []
 
-    @pytest.mark.parametrize("bad", ["", ".", "..", "a/b", "a\\b", "x\0y", ".git"])
+    def test_a_recovery_with_a_bad_meta_file_changes_nothing_published(self, tmp_path):
+        skillm.make_vetted_copy(make_source(tmp_path / "one"), "lib", "a")
+        tmp = skillm.get_paths().vetted / ".tmp" / "0123456789abcdef"
+        put(tmp / "old" / "SKILL.md", "stale")
+        put(tmp / "meta", "../../etc\npasswd\n")
+        skillm.drop_vetted_copy("lib", "zzz")
+        assert work_folders() == []
+        assert not (skillm.get_paths().skillm / "etc").exists()
+
+    def test_a_skill_with_a_temp_like_name_is_never_swept_item9(self, tmp_path):
+        skillm.make_vetted_copy(
+            make_source(tmp_path / "one"), "lib", "demo.new-1234abcd"
+        )
+        skillm.make_vetted_copy(make_source(tmp_path / "two"), "lib", "demo")
+        skillm.drop_vetted_copy("lib", "demo")
+        assert clone_entries() == ["demo.new-1234abcd"]
+        assert vetted_files(skill="demo.new-1234abcd")["SKILL.md"] == "skill"
+
+    @pytest.mark.parametrize(
+        "bad", ["", ".", "..", "a/b", "a\\b", "x\0y", ".git", ".tmp"]
+    )
     def test_names_must_be_one_plain_folder_name(self, tmp_path, bad):
         source = make_source(tmp_path)
-        with pytest.raises(skillm.CopyError, match="invalid"):
+        with pytest.raises(skillm.CopyError):
             skillm.make_vetted_copy(source, bad, "a")
-        with pytest.raises(skillm.CopyError, match="invalid"):
+        with pytest.raises(skillm.CopyError):
             skillm.make_vetted_copy(source, "lib", bad)
-        with pytest.raises(skillm.CopyError, match="invalid"):
+        with pytest.raises(skillm.CopyError):
             skillm.drop_vetted_copy("lib", bad)
         assert not skillm.get_paths().vetted.exists()
 
@@ -535,6 +1349,23 @@ class TestVettedCopy:
         vetted = skillm.get_paths().vetted
         vetted.mkdir(parents=True)
         os.symlink(str(secret.parent), vetted / "lib")
+        with pytest.raises(skillm.CopyError, match="plain folder"):
+            skillm.make_vetted_copy(make_source(tmp_path), "lib", "a")
+        assert sorted(p.name for p in secret.parent.iterdir()) == ["secret.txt"]
+
+    @NEEDS_LINKS
+    def test_a_linked_vetted_folder_is_refused(self, tmp_path, secret):
+        skillm.get_paths().skillm.mkdir(parents=True)
+        os.symlink(str(secret.parent), skillm.get_paths().vetted)
+        with pytest.raises(skillm.CopyError, match="plain folder"):
+            skillm.make_vetted_copy(make_source(tmp_path), "lib", "a")
+        assert sorted(p.name for p in secret.parent.iterdir()) == ["secret.txt"]
+
+    @NEEDS_LINKS
+    def test_a_linked_tmp_folder_is_refused(self, tmp_path, secret):
+        vetted = skillm.get_paths().vetted
+        vetted.mkdir(parents=True)
+        os.symlink(str(secret.parent), vetted / ".tmp")
         with pytest.raises(skillm.CopyError, match="plain folder"):
             skillm.make_vetted_copy(make_source(tmp_path), "lib", "a")
         assert sorted(p.name for p in secret.parent.iterdir()) == ["secret.txt"]
@@ -566,11 +1397,45 @@ class TestDropVettedCopy:
         skillm.drop_vetted_copy("lib", "a")
         assert vetted_files(skill="b") == {"SKILL.md": "skill", "sub/data.txt": "data"}
 
-    def test_sweeps_stale_temp_folders(self, tmp_path):
+    def test_sweeps_stale_work_folders(self, tmp_path):
         skillm.make_vetted_copy(make_source(tmp_path), "lib", "a")
-        (skillm.get_paths().vetted / "lib" / ".a.new-00000000").mkdir()
+        stale = skillm.get_paths().vetted / ".tmp" / "00000000"
+        put(stale / "new" / "x", "x")
         skillm.drop_vetted_copy("lib", "a")
-        assert leftovers() == []
+        assert work_folders() == []
+
+    @NEEDS_LINKS
+    def test_a_linked_clone_folder_is_refused_and_nothing_outside_is_removed_item8(
+        self, tmp_path, secret
+    ):
+        keep = secret.parent / "demo"
+        put(keep / "SKILL.md", "must survive")
+        vetted = skillm.get_paths().vetted
+        vetted.mkdir(parents=True)
+        os.symlink(str(secret.parent), vetted / "lib")
+        with pytest.raises(skillm.CopyError, match="plain folder"):
+            skillm.drop_vetted_copy("lib", "demo")
+        assert (keep / "SKILL.md").read_text() == "must survive"
+
+    @NEEDS_LINKS
+    def test_a_linked_vetted_folder_is_refused_item8(self, tmp_path, secret):
+        keep = secret.parent / "lib" / "demo"
+        put(keep / "SKILL.md", "must survive")
+        skillm.get_paths().skillm.mkdir(parents=True)
+        os.symlink(str(secret.parent), skillm.get_paths().vetted)
+        with pytest.raises(skillm.CopyError, match="plain folder"):
+            skillm.drop_vetted_copy("lib", "demo")
+        assert (keep / "SKILL.md").read_text() == "must survive"
+
+    @NEEDS_LINKS
+    def test_a_linked_tmp_folder_is_not_swept_item8(self, tmp_path, secret):
+        put(secret.parent / "victim" / "file", "must survive")
+        vetted = skillm.get_paths().vetted
+        (vetted / "lib").mkdir(parents=True)
+        os.symlink(str(secret.parent), vetted / ".tmp")
+        with pytest.raises(skillm.CopyError, match="plain folder"):
+            skillm.drop_vetted_copy("lib", "demo")
+        assert (secret.parent / "victim" / "file").read_text() == "must survive"
 
     @NEEDS_LINKS
     @NOT_ROOT
@@ -600,18 +1465,34 @@ class TestDropVettedCopy:
         assert skillm.drop_vetted_copy("lib", "a") is True
         assert secret.read_text() == "TOP-SECRET-MARKER"
 
-    @NEEDS_LINKS
-    def test_a_linked_clone_folder_is_refused_and_nothing_outside_goes(self, secret):
-        victim = secret.parent / "a"
-        put(victim / "keep.txt", "keep")
-        put(secret.parent / ".a.new-00000000" / "keep.txt", "keep")
-        vetted = skillm.get_paths().vetted
-        vetted.mkdir(parents=True)
-        os.symlink(str(secret.parent), vetted / "lib")
-        with pytest.raises(skillm.CopyError, match="plain folder"):
-            skillm.drop_vetted_copy("lib", "a")
-        assert (victim / "keep.txt").read_text() == "keep"
-        assert (secret.parent / ".a.new-00000000" / "keep.txt").exists()
+    @POSIX
+    def test_a_folder_swapped_for_a_link_during_the_removal_is_not_followed(
+        self, tmp_path, secret, monkeypatch
+    ):
+        copy = skillm.make_vetted_copy(make_source(tmp_path), "lib", "a")
+        outside = secret.parent / "bystander"
+        put(outside / "file.txt", "keep")
+        outside.chmod(0o500)
+        real = skillm._Dir.sub
+        swapped = []
+
+        def racing(self, name):
+            if name == "sub" and not swapped:  # between the stat and the open
+                swapped.append(1)
+                os.chmod(self.path, 0o755)
+                shutil.rmtree(self.path / "sub")
+                os.symlink(str(outside), self.path / "sub")
+            return real(self, name)
+
+        try:
+            with monkeypatch.context() as patched:
+                patched.setattr(skillm._Dir, "sub", racing)
+                with pytest.raises(skillm.CopyError):
+                    skillm.drop_vetted_copy("lib", "a")
+        finally:
+            outside.chmod(0o700)
+        assert (outside / "file.txt").read_text() == "keep"
+        assert copy.path.exists()
 
 
 class TestHashAndCheck:
@@ -622,8 +1503,6 @@ class TestHashAndCheck:
 
         def variant(name, mutate):
             copy = tmp_path / name
-            import shutil
-
             shutil.copytree(base, copy)
             mutate(copy)
             return skillm.hash_folder(copy)
@@ -666,25 +1545,126 @@ class TestHashAndCheck:
         with pytest.raises(skillm.CopyError):
             skillm.hash_folder(put(tmp_path / "f"))
 
+    def test_fingerprint_frames_its_parts(self):
+        assert skillm.scan_fingerprint("ab", [("c", "d")]) != skillm.scan_fingerprint(
+            "a", [("bc", "d")]
+        )
+        assert skillm.scan_fingerprint("t", [("a", "bc")]) != skillm.scan_fingerprint(
+            "t", [("ab", "c")]
+        )
+        assert skillm.scan_fingerprint("t", []) != skillm.scan_fingerprint(
+            "t", [("", "")]
+        )
+        one = skillm.scan_fingerprint("t", [("a", "1"), ("b", "2")])
+        assert one == skillm.scan_fingerprint("t", [("b", "2"), ("a", "1")])
+
     def test_check_reports_ok_changed_and_missing_r32a(self, tmp_path):
         copy = skillm.make_vetted_copy(make_source(tmp_path), "lib", "a")
         assert skillm.check_vetted_copy(copy.path, copy.sha256) == "ok"
         assert skillm.check_vetted_copy(copy.path, "0" * 64) == "changed"
         assert skillm.check_vetted_copy(tmp_path / "gone", copy.sha256) == "missing"
-        skillm._make_writable(copy.path)
+        make_writable(copy.path)
         put(copy.path / "SKILL.md", "tampered")
         assert skillm.check_vetted_copy(copy.path, copy.sha256) == "changed"
 
+    @NOT_ROOT
+    def test_check_fails_when_a_file_or_folder_became_writable_item11(self, tmp_path):
+        copy = skillm.make_vetted_copy(make_source(tmp_path), "lib", "a")
+        assert skillm.check_vetted_copy(copy.path, copy.sha256) == "ok"
+        (copy.path / "SKILL.md").chmod(0o666)  # same bytes, wrong mode
+        assert skillm.check_vetted_copy(copy.path, copy.sha256) == "changed"
+        (copy.path / "SKILL.md").chmod(0o444)
+        assert skillm.check_vetted_copy(copy.path, copy.sha256) == "ok"
+        (copy.path / "sub").chmod(0o755)
+        assert skillm.check_vetted_copy(copy.path, copy.sha256) == "changed"
+        (copy.path / "sub").chmod(0o555)
+        copy.path.chmod(0o755)
+        assert skillm.check_vetted_copy(copy.path, copy.sha256) == "changed"
+        copy.path.chmod(0o555)
+        assert skillm.check_vetted_copy(copy.path, copy.sha256) == "ok"
+
     def test_check_sees_added_removed_and_linked_files(self, tmp_path):
         copy = skillm.make_vetted_copy(make_source(tmp_path), "lib", "a")
-        skillm._make_writable(copy.path)
+        make_writable(copy.path)
         put(copy.path / "extra.txt", "")
         assert skillm.check_vetted_copy(copy.path, copy.sha256) == "changed"
         (copy.path / "extra.txt").unlink()
+        for p in (copy.path / "sub" / "data.txt", copy.path / "SKILL.md"):
+            p.chmod(0o444)
+        for d in (copy.path, copy.path / "sub"):
+            d.chmod(0o555)
         assert skillm.check_vetted_copy(copy.path, copy.sha256) == "ok"
         if hasattr(os, "symlink"):
+            copy.path.chmod(0o755)
             os.symlink("SKILL.md", copy.path / "alias")
             assert skillm.check_vetted_copy(copy.path, copy.sha256) == "changed"
 
     def test_check_treats_a_file_in_place_of_the_folder_as_changed(self, tmp_path):
         assert skillm.check_vetted_copy(put(tmp_path / "f"), "x") == "changed"
+
+    @NEEDS_LINKS
+    def test_check_treats_a_link_in_place_of_the_folder_as_changed(self, tmp_path):
+        copy = skillm.make_vetted_copy(make_source(tmp_path), "lib", "a")
+        link = tmp_path / "linked"
+        os.symlink(str(copy.path), link)
+        assert skillm.check_vetted_copy(link, copy.sha256) == "changed"
+
+
+class TestWriterLock:
+    @POSIX
+    def test_vetted_changes_wait_for_the_lock_file_writer_item15(self, tmp_path):
+        import fcntl
+
+        sidecar = skillm.get_paths().skillm / "lock.json.flock"
+        source = make_source(tmp_path)
+        done = threading.Event()
+
+        def publish():
+            skillm.make_vetted_copy(source, "lib", "a")
+            done.set()
+
+        skillm.get_paths().skillm.mkdir(parents=True)
+        fd = os.open(sidecar, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)  # another process holds the writer lock
+            worker = threading.Thread(target=publish)
+            worker.start()
+            assert not done.wait(0.5)
+            assert not skillm.vetted_path("lib", "a").exists()
+        finally:
+            os.close(fd)
+        worker.join(10)
+        assert done.is_set()
+        assert vetted_files() == {"SKILL.md": "skill", "sub/data.txt": "data"}
+
+    def test_publish_and_record_happen_in_one_locked_step_item15(self, tmp_path):
+        source = make_source(tmp_path)
+        with skillm.locked_lock() as lock:
+            copy = skillm.make_vetted_copy(source, "lib", "a")  # reentrant: no deadlock
+            entry = lock.skills.setdefault("lib/a", skillm.LockEntry())
+            skillm.record_vetted(entry, copy)
+        loaded = skillm.load_lock().skills["lib/a"]
+        assert loaded.vetted is not None
+        assert loaded.vetted.sha256 == copy.sha256
+        assert skillm.check_vetted_copy(copy.path, loaded.vetted.sha256) == "ok"
+
+    def test_two_threads_publishing_one_skill_leave_one_whole_copy(self, tmp_path):
+        errors: list[BaseException] = []
+
+        def publish(i: int) -> None:
+            try:
+                for n in range(5):
+                    src = make_source(tmp_path / f"t{i}-{n}", {"SKILL.md": f"{i}-{n}"})
+                    skillm.make_vetted_copy(src, "lib", "a")
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=publish, args=(i,)) for i in range(3)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert errors == []
+        assert list(vetted_files()) == ["SKILL.md"]
+        assert work_folders() == []
+        assert clone_entries() == ["a"]

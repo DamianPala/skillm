@@ -72,15 +72,17 @@ import re
 import sys
 from pathlib import Path
 
-PROMPT_HASH = "stub-prompt-hash"
+PROMPT_HASH = hashlib.sha256(b"stub prompt").hexdigest()
 VERDICT_EXIT = {{"pass": 0, "warn": 1, "block": 2, "incomplete": 3}}
 
 
 def folder_hash(folder):
     digest = hashlib.sha256()
     for path in sorted(p for p in folder.rglob("*") if p.is_file()):
-        digest.update(str(path.relative_to(folder)).encode())
-        digest.update(path.read_bytes())
+        name = str(path.relative_to(folder)).encode()
+        data = path.read_bytes()
+        digest.update(len(name).to_bytes(8, "big") + name)
+        digest.update(len(data).to_bytes(8, "big") + data)
     return digest.hexdigest()
 
 

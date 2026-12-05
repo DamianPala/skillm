@@ -13,6 +13,7 @@ Infra:        doctor, schema
 __version__ = "0.1.0"
 
 import argparse
+import errno
 import hashlib
 import importlib
 import ipaddress
@@ -22,11 +23,14 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
@@ -2916,12 +2920,18 @@ def usage_tokens(skill: Skill, tier: str) -> tuple[int | None, int | None]:
 # ceiling fails with an error, because the hash covers every file (spec R32b).
 COPY_MAX_FILES = 20_000
 COPY_MAX_BYTES = 512 * 1024 * 1024
+COPY_MAX_ENTRIES = 100_000  # every tree entry, copied or not
+COPY_MAX_PATH = 4096  # bytes in one path inside the clone
+COPY_MAX_DEPTH = 64  # folder levels inside the clone
+GIT_DEADLINE_SECONDS = 300.0  # all git work for one scanned copy
+LOCK_MAX_BYTES = 64 * 1024 * 1024
 _LINK_HOPS = 40
 _LINK_TEXT_MAX = 64 * 1024
 _CHUNK = 1024 * 1024
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 _O_BINARY = getattr(os, "O_BINARY", 0)
+_O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 LOCK_VERSION = 1
 
 
@@ -2936,77 +2946,347 @@ def _write_all(fd: int, data: bytes) -> None:
         view = view[written:]
 
 
+# Names: one portable path component (R34, R35)
+
+_WINDOWS_RESERVED = re.compile(r"^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$", re.I)
+# Unicode default-ignorable code points: file systems that drop them make `.g‌it`
+# the same name as `.git`.
+_IGNORABLE = (
+    (0xAD, 0xAD),
+    (0x34F, 0x34F),
+    (0x61C, 0x61C),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
+
+
+def _drop_ignorable(text: str) -> str:
+    return "".join(c for c in text if not any(a <= ord(c) <= b for a, b in _IGNORABLE))
+
+
+def _is_git_name(part: str) -> bool:
+    """True for every spelling macOS or Windows treats as the folder `.git`.
+
+    Ignorable code points, trailing dots and spaces, case, Unicode compatibility
+    forms (NFKC, which includes NFC) and the 8.3 short name `git~1` are all folded.
+    """
+    text = _drop_ignorable(unicodedata.normalize("NFKC", _drop_ignorable(part)))
+    return text.rstrip(". ").casefold() in (".git", "git~1")
+
+
+def _portable_problem(part: str) -> str | None:
+    """Why `part` is not one portable path component, or None when it is."""
+    if part in ("", ".", ".."):
+        return "empty or a dot name"
+    if any(c in part for c in "/\\:") or any(
+        ord(c) < 32 or ord(c) == 127 for c in part
+    ):
+        return "holds a separator, a colon, NUL or a control character"
+    if part[-1] in ". ":
+        return "ends with a dot or a space"
+    if _WINDOWS_RESERVED.match(part):
+        return "is a reserved Windows name"
+    return None
+
+
+def _check_component(part: str, what: str) -> str:
+    problem = _portable_problem(part)
+    if problem:
+        raise CopyError(f"refusing the {what} {part!r}: it {problem}")
+    return part
+
+
 def _check_name(value: str, what: str) -> str:
-    """One path component: no separator, no dot names, no NUL."""
-    bad = (
-        not value
-        or value in (".", "..")
-        or "/" in value
-        or "\\" in value
-        or "\0" in value
-        or value.casefold() == ".git"
-    )
-    if bad:
-        raise CopyError(f"invalid {what} name {value!r}: need one plain folder name")
+    """A clone or skill name: one portable component, no leading dot, not `.git`."""
+    _check_component(value, f"{what} name")
+    if value[0] == "." or _is_git_name(value):
+        raise CopyError(
+            f"refusing the {what} name {value!r}: it starts with a dot or names git"
+        )
     return value
 
 
 def _check_relpath(rel: str) -> None:
     for part in rel.split("/"):
-        if part in ("", ".", "..") or "\0" in part:
-            raise CopyError(
-                f"refusing the path {rel!r}: it is not a plain relative path"
+        _check_component(part, "path component")
+
+
+# Open folders: every step goes through a descriptor, so no link is ever followed
+
+_DIR_FD = all(
+    f in os.supports_dir_fd
+    for f in (os.open, os.stat, os.mkdir, os.unlink, os.rmdir, os.rename, os.readlink)
+)
+_is_junction = getattr(os.path, "isjunction", lambda _p: False)
+
+
+def _writable(mode: int) -> bool:
+    return os.name == "posix" and bool(mode & 0o222)
+
+
+class _Dir:
+    """An open folder. On POSIX each operation is relative to its descriptor with
+    `O_NOFOLLOW`, so a link swapped into a path cannot redirect it; platforms without
+    descriptor-relative calls use checked paths instead (not tested off Linux)."""
+
+    def __init__(self, path: Path, fd: int | None) -> None:
+        self.path = path
+        self.fd = fd
+
+    def __enter__(self) -> "_Dir":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+    def _t(self, name: str) -> str:
+        return name if self.fd is not None else str(self.path / name)
+
+    def _kw(self) -> dict[str, Any]:
+        return {"dir_fd": self.fd} if self.fd is not None else {}
+
+    @staticmethod
+    def _plain_folder_error(path: Path) -> CopyError:
+        return CopyError(f"{path} must be a plain folder, not a link or a file")
+
+    @classmethod
+    def open_root(cls, path: Path) -> "_Dir":
+        path = Path(path)
+        if not _DIR_FD:
+            st = os.lstat(path)
+            if not stat.S_ISDIR(st.st_mode) or _is_junction(path):
+                raise cls._plain_folder_error(path)
+            return cls(path, None)
+        try:
+            fd = os.open(path, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW)
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR, errno.EMLINK):
+                raise cls._plain_folder_error(path) from exc
+            raise
+        return cls(path, fd)
+
+    def sub(self, name: str) -> "_Dir":
+        child = self.path / name
+        if self.fd is None:
+            return _Dir.open_root(child)
+        try:
+            fd = os.open(name, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=self.fd)
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR, errno.EMLINK):
+                raise self._plain_folder_error(child) from exc
+            raise
+        return _Dir(child, fd)
+
+    def make_sub(self, name: str, mode: int = 0o700) -> "_Dir":
+        os.mkdir(self._t(name), mode, **self._kw())
+        return self.sub(name)
+
+    def create(self, name: str, mode: int) -> int:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_BINARY
+        return os.open(self._t(name), flags, mode, **self._kw())
+
+    def open_read(self, name: str) -> int:
+        flags = os.O_RDONLY | _O_NOFOLLOW | _O_NONBLOCK | _O_BINARY
+        fd = os.open(self._t(name), flags, **self._kw())
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise CopyError(f"{self.path / name} is not a regular file")
+        return fd
+
+    def stat(self, name: str) -> os.stat_result:
+        return os.stat(self._t(name), follow_symlinks=False, **self._kw())
+
+    def names(self) -> list[str]:
+        return sorted(os.listdir(self.fd if self.fd is not None else self.path))
+
+    def readlink(self, name: str) -> str:
+        return os.readlink(self._t(name), **self._kw())
+
+    def unlink(self, name: str) -> None:
+        os.unlink(self._t(name), **self._kw())
+
+    def rmdir(self, name: str) -> None:
+        os.rmdir(self._t(name), **self._kw())
+
+    def rename(self, name: str, dest: "_Dir", new_name: str) -> None:
+        if self.fd is None or dest.fd is None:
+            os.rename(self.path / name, dest.path / new_name)
+        else:
+            os.rename(name, new_name, src_dir_fd=self.fd, dst_dir_fd=dest.fd)
+
+    def mode(self) -> int:
+        st = os.fstat(self.fd) if self.fd is not None else os.lstat(self.path)
+        return st.st_mode
+
+    def chmod_self(self, mode: int) -> None:
+        if self.fd is not None:
+            os.fchmod(self.fd, mode)
+        else:
+            os.chmod(self.path, mode)
+
+    def chmod_file(self, name: str, mode: int) -> None:
+        fd = self.open_read(name)
+        try:
+            os.fchmod(fd, mode) if hasattr(os, "fchmod") else os.chmod(
+                self.path / name, mode
             )
+        finally:
+            os.close(fd)
+
+
+def _remove_at(parent: _Dir, name: str, depth: int = 0) -> None:
+    """Remove an entry of an open folder; a link is unlinked, never followed.
+
+    Read-only folders are made writable through their own descriptors, so nothing
+    outside the tree is ever chmod-ed.
+    """
+    if depth > COPY_MAX_DEPTH * 2:
+        raise CopyError(f"{parent.path / name} is nested too deeply to remove")
+    try:
+        st = parent.stat(name)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(st.st_mode):
+        parent.unlink(name)
+        return
+    with parent.sub(name) as child:
+        child.chmod_self(0o700)
+        for entry in child.names():
+            _remove_at(child, entry, depth + 1)
+    parent.rmdir(name)
 
 
 def _remove_tree(path: Path, ignore_errors: bool = False) -> None:
-    """Remove a folder, link or file; read-only folders are made writable first.
-
-    A link is unlinked, never followed, and a link inside the tree is never
-    chmod-ed, so nothing outside the tree changes.
-    """
+    """Remove a folder, link or file at `path` (the parent's own links are trusted)."""
+    parent_path = Path(os.path.realpath(path.parent))
     try:
-        st = os.lstat(path)
-    except FileNotFoundError:
-        return
-    try:
-        if not stat.S_ISDIR(st.st_mode):
-            os.unlink(path)
-            return
-        _make_writable(path)
-        shutil.rmtree(path)
-    except OSError:
+        with _Dir.open_root(parent_path) as parent:
+            _remove_at(parent, path.name)
+    except (OSError, CopyError):
         if not ignore_errors:
             raise
 
 
-def _make_writable(root: Path) -> None:
-    stack = [root]
-    while stack:
-        path = stack.pop()
-        st = os.lstat(path)
-        if stat.S_ISLNK(st.st_mode):
-            continue
+def _make_read_only_dir(folder: _Dir, depth: int = 0) -> None:
+    """Files 0444 (0555 when executable), folders 0555, each folder after its content."""
+    if depth > COPY_MAX_DEPTH * 2:
+        raise CopyError(f"{folder.path} is nested too deeply")
+    for name in folder.names():
+        st = folder.stat(name)
         if stat.S_ISDIR(st.st_mode):
-            os.chmod(path, 0o700)
-            stack.extend(path / name for name in os.listdir(path))
+            with folder.sub(name) as child:
+                _make_read_only_dir(child, depth + 1)
+        elif stat.S_ISREG(st.st_mode):
+            folder.chmod_file(name, 0o555 if st.st_mode & 0o100 else 0o444)
+    folder.chmod_self(0o555)
+
+
+def _make_read_only(path: Path) -> None:
+    with _Dir.open_root(path) as folder:
+        _make_read_only_dir(folder)
+
+
+# Folder hash for the vetted copy (R32a); stdlib only, no skilljudge
+
+
+def hash_folder(folder: Path, require_read_only: bool = False) -> str:
+    """SHA-256 over a folder's names, kinds, executable bits and file bytes.
+
+    Links are hashed by their target text and never followed. Any added, removed,
+    renamed or edited file, link or folder, and a changed executable bit, changes it;
+    timestamps do not. With `require_read_only`, a writable file or folder (POSIX)
+    raises CopyError, which is how the vetted copy's read-only mode is checked (R35).
+    """
+    with _Dir.open_root(folder) as top:
+        if require_read_only and _writable(top.mode()):
+            raise CopyError(f"{folder} is writable")
+        records: list[tuple[str, bytes]] = []
+        _hash_dir(top, "", records, require_read_only, 0)
+    outer = hashlib.sha256()
+    for path, payload in sorted(
+        records, key=lambda r: r[0].encode("utf-8", "surrogateescape")
+    ):
+        raw = path.encode("utf-8", "surrogateescape")
+        outer.update(len(raw).to_bytes(8, "big") + raw + payload)
+    return outer.hexdigest()
+
+
+def _hash_dir(
+    folder: _Dir,
+    prefix: str,
+    records: list[tuple[str, bytes]],
+    read_only: bool,
+    depth: int,
+) -> None:
+    if depth > COPY_MAX_DEPTH * 2:
+        raise CopyError(f"{folder.path} is nested too deeply to hash")
+    for name in folder.names():
+        path = f"{prefix}/{name}" if prefix else name
+        st = folder.stat(name)
+        if stat.S_ISLNK(st.st_mode):
+            target = folder.readlink(name).encode("utf-8", "surrogateescape")
+            records.append((path, b"L" + hashlib.sha256(target).digest()))
+            continue
+        if read_only and _writable(st.st_mode):
+            raise CopyError(f"{folder.path / name} is writable")
+        if stat.S_ISDIR(st.st_mode):
+            records.append((path, b"D" + b"\0" * 32))
+            with folder.sub(name) as child:
+                _hash_dir(child, path, records, read_only, depth + 1)
+        elif stat.S_ISREG(st.st_mode):
+            tag = b"X" if st.st_mode & 0o100 else b"F"
+            records.append((path, tag + _hash_file(folder, name)))
         else:
-            os.chmod(path, 0o600)
+            records.append((path, b"O" + b"\0" * 32))
 
 
-def _make_read_only(root: Path) -> None:
-    """Files 0444 (0555 when executable), folders 0555, the root last."""
-    for dirpath, dirnames, filenames in os.walk(root, topdown=False, followlinks=False):
-        for name in filenames:
-            path = Path(dirpath, name)
-            st = os.lstat(path)
-            if stat.S_ISREG(st.st_mode):
-                os.chmod(path, 0o555 if st.st_mode & 0o100 else 0o444)
-        for name in dirnames:
-            path = Path(dirpath, name)
-            if not stat.S_ISLNK(os.lstat(path).st_mode):
-                os.chmod(path, 0o555)
-    os.chmod(root, 0o555)
+def _hash_file(folder: _Dir, name: str) -> bytes:
+    inner = hashlib.sha256()
+    fd = folder.open_read(name)
+    try:
+        while chunk := os.read(fd, _CHUNK):
+            inner.update(chunk)
+    finally:
+        os.close(fd)
+    return inner.digest()
+
+
+def scan_fingerprint(tree_hash: str, links: Sequence[tuple[str, str]]) -> str:
+    """skillm's own fingerprint of a scanned copy: its tree hash plus the link list.
+
+    Every part is length-prefixed, so no two different copies share a fingerprint
+    through the way names and bytes are joined. Reuse of a stored scan result needs
+    this to match as well as the `skilljudge` hash (R32c, R32e).
+    """
+    digest = hashlib.sha256(b"skillm-scan-fingerprint-v1\0")
+
+    def part(raw: str) -> None:
+        data = raw.encode("utf-8", "surrogateescape")
+        digest.update(len(data).to_bytes(8, "big") + data)
+
+    part(tree_hash)
+    digest.update(len(links).to_bytes(8, "big"))
+    for path, target in sorted(links):
+        part(path)
+        part(target)
+    return digest.hexdigest()
 
 
 # Scanned copy (R34, R10f, R10g)
@@ -3018,33 +3298,90 @@ class _TreeEntry:
     executable: bool = False
     size: int = 0
     sha: str = ""  # git object id; empty for a plain folder
+    target: str = ""  # a link's target text, for a plain folder
 
 
 def _split_target(text: str) -> list[str] | None:
-    """Parts of a relative link target, or None for one that is not relative."""
+    """Parts of a relative link target, or None for one that is not relative.
+
+    Every part other than `.` and `..` must be one portable component, so a target
+    such as `..\\..\\x` or `C:x` never resolves to a file.
+    """
     drive = len(text) >= 2 and text[1] == ":" and text[0].isalpha()
     if not text or text[0] in "/\\" or "\0" in text or drive:
         return None
-    return text.split("/")
+    parts = text.split("/")
+    for part in parts:
+        if part not in ("", ".", "..") and _portable_problem(part):
+            return None
+    return parts
 
 
 class _Snapshot:
-    """The files of one clone as they will be copied; never follows a link."""
+    """An index of one clone's files as they will be copied; never follows a link.
+
+    Subclasses fill it in `__init__` with `_index`. Every entry and folder is checked
+    for duplicates, leaf-versus-folder conflicts and the size ceilings as it arrives.
+    """
 
     def __init__(self, root: Path) -> None:
         self.root = root
-        self.dropped: list[str] = []
+        self._entries: dict[str, _TreeEntry] = {}
+        self._dirs = {""}
+        self._git_paths: list[str] = []
+
+    def _add(self, path: str, entry: _TreeEntry | None) -> None:
+        """Add a leaf (`entry`) or a folder (None) at `path`."""
+        if len(self._entries) + len(self._dirs) >= COPY_MAX_ENTRIES:
+            raise CopyError(f"the clone has more than {COPY_MAX_ENTRIES} entries")
+        if len(os.fsencode(path)) > COPY_MAX_PATH or path.count("/") >= COPY_MAX_DEPTH:
+            raise CopyError(f"the path {path[:80]!r}... is too long or too deep")
+        parts = path.split("/")
+        for i in range(1, len(parts)):
+            prefix = "/".join(parts[:i])
+            if prefix in self._entries:
+                raise CopyError(f"{prefix!r} is both a file or link and a folder")
+            self._dirs.add(prefix)
+        if path in self._entries or (entry is not None and path in self._dirs):
+            raise CopyError(f"{path!r} appears twice in the tree")
+        if entry is None:
+            self._dirs.add(path)
+        else:
+            self._entries[path] = entry
+
+    def _index(self, path: str, entry: _TreeEntry | None) -> bool:
+        """`_add`, except that a path with a `.git` component is only noted.
+
+        Returns False when the path was dropped, so a walk does not descend into it.
+        """
+        parts = path.split("/")
+        hit = next((i for i, p in enumerate(parts) if _is_git_name(p)), None)
+        if hit is None:
+            self._add(path, entry)
+            return True
+        dropped = "/".join(parts[: hit + 1])
+        if dropped not in self._git_paths:
+            self._git_paths.append(dropped)
+        return False
 
     def kind_of(self, rel: str) -> str | None:
         """ "dir", "file", "link", "odd", or None when nothing is there."""
-        raise NotImplementedError
+        found = self._entries.get(rel)
+        if found is not None:
+            return found.kind
+        return "dir" if rel in self._dirs else None
 
     def entry(self, rel: str) -> _TreeEntry:
-        raise NotImplementedError
+        return self._entries[rel]
 
     def paths_under(self, rel: str) -> list[str]:
         """Every non-folder path under the folder `rel`, without git folders."""
-        raise NotImplementedError
+        prefix = rel + "/" if rel else ""
+        return sorted(p for p in self._entries if p.startswith(prefix))
+
+    def dropped_under(self, rel: str) -> list[str]:
+        prefix = rel + "/" if rel else ""
+        return sorted(p for p in self._git_paths if p.startswith(prefix))
 
     def readlink(self, rel: str) -> str:
         raise NotImplementedError
@@ -3098,32 +3435,195 @@ class _Snapshot:
 
 def _blocks_walk(part: str, kind: str | None, todo: list[str]) -> bool:
     """A step that cannot lead to a regular file inside the clone."""
-    if part.casefold() == ".git" or kind is None:
+    if _is_git_name(part) or kind is None:
         return True
     return kind != "dir" and any(p not in ("", ".") for p in todo)
 
 
+# Git, hardened: the clone's own metadata is not trusted (R34)
+
+
+class _Deadline:
+    """One overall time limit for the git work of a scanned copy; kills the process
+    group of every git process it watches when the time is up."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self.expired = False
+        self._procs: list[subprocess.Popen[bytes]] = []
+        self._timer = threading.Timer(seconds, self._fire)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def watch(self, proc: subprocess.Popen[bytes]) -> None:
+        self._procs.append(proc)
+        if self.expired:
+            _kill(proc)
+
+    def _fire(self) -> None:
+        self.expired = True
+        for proc in self._procs:
+            _kill(proc)
+
+    def check(self) -> None:
+        if self.expired:
+            raise CopyError(f"git did not finish within {self.seconds:g} seconds")
+
+    def cancel(self) -> None:
+        self._timer.cancel()
+
+
+def _kill(proc: subprocess.Popen[bytes]) -> None:
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
 def _git_env() -> dict[str, str]:
+    """The environment of every git call: no inherited GIT_* variable, no user or system
+    config, no replace objects, no lazy fetch, no prompt."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env["GIT_TERMINAL_PROMPT"] = "0"
+    env.update(
+        GIT_NO_REPLACE_OBJECTS="1",
+        GIT_NO_LAZY_FETCH="1",
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_TERMINAL_PROMPT="0",
+    )
     return env
 
 
 def _git_args(root: Path, *args: str) -> list[str]:
-    return ["git", "-c", "core.fsmonitor=false", "-C", str(root), *args]
+    return [
+        "git",
+        "-c",
+        "protocol.allow=never",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        f"core.hooksPath={os.devnull}",
+        "-C",
+        str(root),
+        *args,
+    ]
 
 
-def _git_out(root: Path, *args: str) -> bytes:
+def _git_popen(
+    root: Path,
+    args: Sequence[str],
+    stdin: int | None = None,
+    stdout: int | None = None,
+    stderr: int | None = None,
+) -> subprocess.Popen[bytes]:
     try:
-        done = subprocess.run(
-            _git_args(root, *args), capture_output=True, env=_git_env(), check=False
+        return subprocess.Popen(
+            _git_args(root, *args),
+            env=_git_env(),
+            start_new_session=os.name == "posix",
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
         )
     except OSError as exc:
         raise CopyError(f"cannot run git for {root}: {exc}") from exc
-    if done.returncode != 0:
-        detail = done.stderr.decode("utf-8", "replace").strip()[:300]
+
+
+def _git_out(root: Path, args: Sequence[str], deadline: _Deadline) -> bytes:
+    proc = _git_popen(root, args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    deadline.watch(proc)
+    out, err = proc.communicate()
+    deadline.check()
+    if proc.returncode != 0:
+        detail = err.decode("utf-8", "replace").strip()[:300]
         raise CopyError(f"git {args[0]} failed in {root}: {detail}")
-    return done.stdout
+    return out
+
+
+_BAD_CONFIG_KEYS = ("include.", "includeif.")
+
+
+def _config_problem(key: str) -> str | None:
+    if key.startswith(_BAD_CONFIG_KEYS):
+        return "includes another config file"
+    if key in ("extensions.partialclone", "core.worktree"):
+        return f"sets {key}"
+    if key.startswith("remote.") and key.endswith((".promisor", ".partialclonefilter")):
+        return "is a partial clone"
+    return None
+
+
+def _check_git_metadata(clone_root: Path, deadline: _Deadline) -> None:
+    """Refuse a clone whose git metadata could send git outside the clone.
+
+    The `.git` entry must be a real folder (a gitfile or link can name another
+    repository), with no alternates, no replace refs, no promisor setup, no shared
+    `commondir` and no linked core entries.
+    """
+    gitdir = clone_root / ".git"
+    if not stat.S_ISDIR(os.lstat(gitdir).st_mode):
+        raise CopyError(f"{gitdir} is not a real folder (a link or gitfile)")
+    _check_git_entries(gitdir)
+    _check_packed_state(gitdir)
+    listing = _git_out(
+        clone_root, ("config", "--local", "--list", "-z", "--no-includes"), deadline
+    )
+    for record in listing.split(b"\0"):
+        key = record.split(b"\n", 1)[0].decode("utf-8", "replace").lower()
+        problem = _config_problem(key)
+        if problem:
+            raise CopyError(f"{gitdir / 'config'} {problem} ({key})")
+
+
+def _check_git_entries(gitdir: Path) -> None:
+    linkable = ("HEAD", "config", "objects", "refs", "packed-refs", "shallow", "info")
+    for name in (*linkable, "objects/info", "objects/pack"):
+        if os.path.islink(gitdir / name):
+            raise CopyError(f"{gitdir / name} is a link")
+    borrowed = ("objects/info/alternates", "objects/info/http-alternates", "commondir")
+    for name in borrowed:
+        if os.path.lexists(gitdir / name):
+            raise CopyError(
+                f"{gitdir / name} exists: the clone borrows objects elsewhere"
+            )
+    if os.path.lexists(gitdir / "refs" / "replace"):
+        raise CopyError(
+            f"{gitdir / 'refs' / 'replace'} exists: replace refs are refused"
+        )
+
+
+def _check_packed_state(gitdir: Path) -> None:
+    pack = gitdir / "objects" / "pack"
+    if os.path.isdir(pack) and any(n.endswith(".promisor") for n in os.listdir(pack)):
+        raise CopyError(f"{pack} holds a promisor pack: a partial clone is refused")
+    try:
+        fd = os.open(gitdir / "packed-refs", os.O_RDONLY | _O_NOFOLLOW | _O_BINARY)
+    except FileNotFoundError:
+        return
+    try:
+        data = os.read(fd, 16 * 1024 * 1024)
+    finally:
+        os.close(fd)
+    if b"refs/replace/" in data:
+        raise CopyError(f"{gitdir / 'packed-refs'} holds replace refs")
+
+
+def _resolve_commit(clone_root: Path, commit: str | None, deadline: _Deadline) -> str:
+    """The full id of `commit` (default HEAD); a value starting with `-` is refused."""
+    if commit is None:
+        spec = "HEAD^{commit}"
+    else:
+        if commit.startswith("-") or not commit or any(ord(c) < 33 for c in commit):
+            raise CopyError(f"refusing the commit {commit!r}")
+        spec = f"{commit}^{{commit}}"
+    out = _git_out(clone_root, ("rev-parse", "--verify", "--quiet", spec), deadline)
+    sha = out.decode().strip()
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
+        raise CopyError(f"git gave no commit id for {commit or 'HEAD'}")
+    return sha
 
 
 def _git_entry(mode: str, size: str, sha: str) -> _TreeEntry:
@@ -3138,69 +3638,81 @@ def _git_entry(mode: str, size: str, sha: str) -> _TreeEntry:
 class _GitSnapshot(_Snapshot):
     """The committed tree of a clone, read with git plumbing and never checked out."""
 
-    def __init__(self, root: Path, commit: str) -> None:
+    def __init__(self, root: Path, commit: str, deadline: _Deadline) -> None:
         super().__init__(root)
         self.commit = commit
-        self._entries: dict[str, _TreeEntry] = {}
-        self._dirs = {""}
+        self._deadline = deadline
         self._cat: subprocess.Popen[bytes] | None = None
-        raw = _git_out(root, "ls-tree", "-r", "-z", "-l", "--full-tree", commit)
-        for record in raw.split(b"\0"):
-            if not record:
-                continue
-            meta, _, name = record.partition(b"\t")
-            mode, _kind, sha, size = meta.split()
-            path = os.fsdecode(name)
-            size_text = size.decode() if size != b"-" else "0"
-            self._entries[path] = _git_entry(mode.decode(), size_text, sha.decode())
-            parts = path.split("/")
-            self._dirs.update("/".join(parts[:i]) for i in range(1, len(parts)))
+        self._load()
 
-    def kind_of(self, rel: str) -> str | None:
-        found = self._entries.get(rel)
-        if found is not None:
-            return found.kind
-        return "dir" if rel in self._dirs else None
+    def _load(self) -> None:
+        """Stream `git ls-tree`, checking every record against the ceilings."""
+        args = ("ls-tree", "-r", "-z", "-l", "--full-tree", self.commit)
+        proc = _git_popen(
+            self.root, args, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
+        self._deadline.watch(proc)
+        assert proc.stdout is not None and proc.stderr is not None
+        try:
+            pending = b""
+            while chunk := os.read(proc.stdout.fileno(), 65536):
+                *records, pending = (pending + chunk).split(b"\0")
+                for record in records:
+                    self._parse(record)
+                if len(pending) > COPY_MAX_PATH + 200:
+                    raise CopyError("a tree entry is unreasonably long")
+            if pending:
+                self._parse(pending)
+            err = proc.stderr.read(300)
+            proc.wait()
+        except BaseException:
+            _kill(proc)
+            proc.wait()
+            raise
+        finally:
+            proc.stdout.close()
+            proc.stderr.close()
+        self._deadline.check()
+        if proc.returncode != 0:
+            detail = err.decode("utf-8", "replace").strip()
+            raise CopyError(f"git ls-tree failed in {self.root}: {detail}")
 
-    def entry(self, rel: str) -> _TreeEntry:
-        return self._entries[rel]
-
-    def paths_under(self, rel: str) -> list[str]:
-        prefix = rel + "/" if rel else ""
-        kept: list[str] = []
-        for path in sorted(self._entries):
-            if not path.startswith(prefix):
-                continue
-            parts = path.split("/")
-            hit = next((i for i, p in enumerate(parts) if p.casefold() == ".git"), None)
-            if hit is None:
-                kept.append(path)
-            else:
-                dropped = "/".join(parts[: hit + 1])
-                if dropped not in self.dropped:
-                    self.dropped.append(dropped)
-        return kept
+    def _parse(self, record: bytes) -> None:
+        meta, _, name = record.partition(b"\t")
+        fields = meta.split()
+        if len(fields) != 4:
+            raise CopyError("git ls-tree gave an entry skillm cannot read")
+        mode, _kind, sha, size = fields
+        size_text = size.decode() if size != b"-" else "0"
+        entry = _git_entry(mode.decode(), size_text, sha.decode())
+        self._index(os.fsdecode(name), entry)
 
     def _blob(self, sha: str, size: int, sink: Callable[[bytes], None]) -> None:
         if self._cat is None:
-            self._cat = subprocess.Popen(
-                _git_args(self.root, "cat-file", "--batch"),
+            self._cat = _git_popen(
+                self.root,
+                ("cat-file", "--batch"),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                env=_git_env(),
             )
+            self._deadline.watch(self._cat)
         proc = self._cat
         assert proc.stdin is not None and proc.stdout is not None
-        proc.stdin.write(sha.encode() + b"\n")
-        proc.stdin.flush()
-        header = proc.stdout.readline().split()
+        try:
+            proc.stdin.write(sha.encode() + b"\n")
+            proc.stdin.flush()
+            header = proc.stdout.readline().split()
+        except OSError:
+            header = []
         if len(header) != 3 or header[1] != b"blob" or int(header[2]) != size:
+            self._deadline.check()
             raise CopyError(f"git returned an unexpected object for {sha}")
         remaining = size
         while remaining:
             chunk = proc.stdout.read(min(_CHUNK, remaining))
             if not chunk:
+                self._deadline.check()
                 raise CopyError(f"git ended early while reading {sha}")
             sink(chunk)
             remaining -= len(chunk)
@@ -3222,6 +3734,7 @@ class _GitSnapshot(_Snapshot):
         if self._cat is not None:
             if self._cat.stdin is not None:
                 self._cat.stdin.close()
+            _kill(self._cat)
             self._cat.wait()
             if self._cat.stdout is not None:
                 self._cat.stdout.close()
@@ -3229,71 +3742,80 @@ class _GitSnapshot(_Snapshot):
 
 
 class _PlainSnapshot(_Snapshot):
-    """The current files of a downloaded skill's folder."""
+    """The current files of a downloaded skill's folder, read through folder
+    descriptors so no link, not even one swapped in during the walk, is followed."""
 
-    def kind_of(self, rel: str) -> str | None:
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self._top = _Dir.open_root(root)
         try:
-            st = os.lstat(self.root / rel if rel else self.root)
-        except (FileNotFoundError, NotADirectoryError):
-            return None
-        return _plain_kind(st.st_mode)
+            self._walk(self._top, "")
+        except BaseException:
+            self._top.close()
+            raise
 
-    def entry(self, rel: str) -> _TreeEntry:
-        st = os.lstat(self.root / rel)
-        kind = _plain_kind(st.st_mode)
-        return _TreeEntry(kind, bool(st.st_mode & 0o100), st.st_size)
-
-    def paths_under(self, rel: str) -> list[str]:
-        found: list[str] = []
-        stack = [rel]
-        while stack:
-            folder = stack.pop()
-            with os.scandir(self.root / folder if folder else self.root) as listing:
-                for item in listing:
-                    path = f"{folder}/{item.name}" if folder else item.name
-                    if item.name.casefold() == ".git":
-                        self.dropped.append(path)
-                    elif item.is_dir(follow_symlinks=False):
-                        stack.append(path)
-                    else:
-                        found.append(path)
-        return sorted(found)
+    def _walk(self, folder: _Dir, prefix: str) -> None:
+        for name in folder.names():
+            path = f"{prefix}/{name}" if prefix else name
+            st = folder.stat(name)
+            if stat.S_ISDIR(st.st_mode):
+                if self._index(path, None):
+                    with folder.sub(name) as child:
+                        self._walk(child, path)
+            elif stat.S_ISLNK(st.st_mode):
+                target = folder.readlink(name)
+                if len(target) > _LINK_TEXT_MAX:
+                    raise CopyError(f"the link {path} has an unreasonably long target")
+                self._index(path, _TreeEntry("link", size=len(target), target=target))
+            else:
+                kind = "file" if stat.S_ISREG(st.st_mode) else "odd"
+                self._index(
+                    path, _TreeEntry(kind, bool(st.st_mode & 0o100), st.st_size)
+                )
 
     def readlink(self, rel: str) -> str:
-        return os.readlink(self.root / rel)
+        return self._entries[rel].target
 
     def copy_file(self, rel: str, sink: Callable[[bytes], None]) -> None:
-        flags = os.O_RDONLY | _O_NOFOLLOW | _O_NONBLOCK | _O_BINARY
-        fd = os.open(self.root / rel, flags)
+        *folders, name = rel.split("/")
+        opened: list[_Dir] = []
         try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise CopyError(f"{rel} changed while it was copied")
-            while chunk := os.read(fd, _CHUNK):
-                sink(chunk)
+            current = self._top
+            for part in folders:
+                current = current.sub(part)
+                opened.append(current)
+            fd = current.open_read(name)
+            try:
+                while chunk := os.read(fd, _CHUNK):
+                    sink(chunk)
+            finally:
+                os.close(fd)
         finally:
-            os.close(fd)
+            for folder in opened:
+                folder.close()
 
-
-def _plain_kind(mode: int) -> str:
-    if stat.S_ISDIR(mode):
-        return "dir"
-    if stat.S_ISLNK(mode):
-        return "link"
-    return "file" if stat.S_ISREG(mode) else "odd"
+    def close(self) -> None:
+        self._top.close()
 
 
 @dataclass
 class ScannedCopy:
-    """A private copy of one library skill's files, ready for the scans (R34)."""
+    """A private, read-only copy of one library skill's files, ready for the scans (R34).
+
+    The copy never holds a link. A link it resolves inside the clone became a copy of
+    its file; every other link is left out of the tree and recorded in `links` as
+    (path, target text), and the caller marks the result `incomplete` with the reason
+    `symlink_outside` whenever `links` is not empty (R10f, `scan_forced_incomplete`).
+    """
 
     path: Path  # the skill's folder inside `root`, named like the source folder
     root: Path  # the private temporary folder; cleanup() removes it
     commit: str | None  # the commit the files come from; None for a downloaded skill
-    links: list[str] = field(
-        default_factory=list
-    )  # kept as links: scans give incomplete
+    links: list[tuple[str, str]] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)  # left out, with the reason
     file_count: int = 0
+    tree_hash: str = ""  # hash_folder() of `path`, taken right after it was built
+    fingerprint: str = ""  # scan_fingerprint(tree_hash, links)
 
     def cleanup(self) -> None:
         _remove_tree(self.root, ignore_errors=True)
@@ -3303,6 +3825,14 @@ class ScannedCopy:
 
     def __exit__(self, *_exc: object) -> None:
         self.cleanup()
+
+
+def scan_forced_incomplete(copy: ScannedCopy) -> str | None:
+    """The `incomplete_reason` skillm must give a result whatever the judge said.
+
+    A scanned copy that lost links gives `symlink_outside` (R10f); None otherwise.
+    """
+    return "symlink_outside" if copy.links else None
 
 
 def _locate_clone(skill_dir: Path, clone_root: Path | None) -> tuple[Path, str]:
@@ -3327,14 +3857,22 @@ def _locate_clone(skill_dir: Path, clone_root: Path | None) -> tuple[Path, str]:
     return clone_root, "" if rel == "." else rel
 
 
-def _open_snapshot(clone_root: Path) -> tuple[_Snapshot, str | None]:
-    if not clone_root.is_dir():
-        raise CopyError(f"the clone folder {clone_root} does not exist")
+def _open_snapshot(
+    clone_root: Path, commit: str | None, deadline: _Deadline
+) -> tuple[_Snapshot, str | None]:
+    try:
+        st = os.lstat(clone_root)
+    except FileNotFoundError:
+        raise CopyError(f"the clone folder {clone_root} does not exist") from None
+    if not stat.S_ISDIR(st.st_mode):
+        raise CopyError(f"the clone {clone_root} must be a plain folder, not a link")
     if not os.path.lexists(clone_root / ".git"):
+        if commit is not None:
+            raise CopyError(f"{clone_root} has no git history to read {commit!r} from")
         return _PlainSnapshot(clone_root), None
-    raw = _git_out(clone_root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-    commit = raw.decode().strip()
-    return _GitSnapshot(clone_root, commit), commit
+    _check_git_metadata(clone_root, deadline)
+    sha = _resolve_commit(clone_root, commit, deadline)
+    return _GitSnapshot(clone_root, sha, deadline), sha
 
 
 def _require_real_dir(snap: _Snapshot, rel: str) -> None:
@@ -3368,68 +3906,110 @@ class _Budget:
         return write
 
 
-def _copy_one(snap: _Snapshot, src: str, dest: Path, budget: _Budget) -> None:
+class _DirTree:
+    """The folders of a copy being written, each made once and held open."""
+
+    def __init__(self, root: _Dir) -> None:
+        self.root = root
+        self.base = os.path.realpath(root.path)
+        self._open: dict[str, _Dir] = {"": root}
+
+    def folder(self, rel: str) -> _Dir:
+        found = self._open.get(rel)
+        if found is None:
+            parent_rel, _, name = rel.rpartition("/")
+            found = self.folder(parent_rel).make_sub(name)
+            self._open[rel] = found
+        return found
+
+    def check_inside(self, sub: str) -> None:
+        real = os.path.realpath(self.root.path / sub)
+        if not real.startswith(self.base + os.sep):
+            raise CopyError(f"{sub} would be written outside the copy")
+
+    def close(self) -> None:
+        for rel, folder in self._open.items():
+            if rel:
+                folder.close()
+
+
+def _copy_one(
+    snap: _Snapshot, src: str, tree: _DirTree, sub: str, budget: _Budget
+) -> None:
     budget.add_file()
     executable = snap.entry(src).executable
-    os.makedirs(dest.parent, mode=0o700, exist_ok=True)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_BINARY
-    fd = os.open(dest, flags, 0o700 if executable else 0o600)
+    parent_rel, _, name = sub.rpartition("/")
+    fd = tree.folder(parent_rel).create(name, 0o700 if executable else 0o600)
     try:
         snap.copy_file(src, budget.sink(fd))
     finally:
         os.close(fd)
+    tree.check_inside(sub)
 
 
-def _fill_copy(snap: _Snapshot, rel: str, dest: Path, copy: ScannedCopy) -> None:
+def _fill_copy(snap: _Snapshot, rel: str, dest: _Dir, copy: ScannedCopy) -> None:
     _require_real_dir(snap, rel)
     cut = len(rel) + 1 if rel else 0
     budget = _Budget()
     pending: list[str] = []
-    for path in snap.paths_under(rel):
-        sub = path[cut:]
-        _check_relpath(sub)
-        kind = snap.kind_of(path)
-        if kind == "file":
-            _copy_one(snap, path, dest / sub, budget)
-        elif kind == "link":
-            pending.append(path)
-        else:
-            copy.skipped.append(f"{sub}: not a regular file or link, left out")
-    # Links last, so no file is ever written through a link made earlier.
-    for path in pending:
-        sub = path[cut:]
-        target = snap.resolve_to_file(path)
-        if target is not None:
-            _copy_one(snap, target, dest / sub, budget)
-            continue
-        os.makedirs((dest / sub).parent, mode=0o700, exist_ok=True)
-        os.symlink(snap.readlink(path), dest / sub)
-        copy.links.append(sub)
-    copy.skipped.extend(f"{d[cut:]}: git folder left out" for d in snap.dropped)
+    tree = _DirTree(dest)
+    try:
+        for path in snap.paths_under(rel):
+            sub = path[cut:]
+            _check_relpath(sub)
+            kind = snap.kind_of(path)
+            if kind == "file":
+                _copy_one(snap, path, tree, sub, budget)
+            elif kind == "link":
+                pending.append(path)
+            else:
+                copy.skipped.append(f"{sub}: not a regular file or link, left out")
+        for path in pending:
+            sub = path[cut:]
+            target = snap.resolve_to_file(path)
+            if target is not None:
+                _copy_one(snap, target, tree, sub, budget)
+            else:
+                copy.links.append((sub, snap.readlink(path)))
+    finally:
+        tree.close()
+    copy.skipped.extend(
+        f"{d[cut:]}: git folder left out" for d in snap.dropped_under(rel)
+    )
     copy.file_count = budget.files
 
 
-def make_scanned_copy(skill_dir: Path, clone_root: Path | None = None) -> ScannedCopy:
-    """Copy a library skill's files into a new private folder for the scans (R34).
+def make_scanned_copy(
+    skill_dir: Path, clone_root: Path | None = None, commit: str | None = None
+) -> ScannedCopy:
+    """Copy a library skill's files into a new private, read-only folder for the scans.
 
-    Files come from the clone's checked-out commit (read with git plumbing, never
-    from the working tree), or for a downloaded skill, which has no git folder, from
+    Files come from the clone's checked-out commit, or from `commit` when given
+    (R44a, R31c), read with hardened git plumbing and never from the working tree; a
+    downloaded skill, which has no git folder, is read through folder descriptors from
     its current files. A relative link that resolves, inside the clone, to a regular
-    file becomes a copy of that file; every other link stays a link with its original
-    target text and is listed in `links` (R10f). No git folder is copied (R10g), and a
-    file that is neither regular nor a link is left out and named in `skipped`.
-    Nothing outside the clone is ever read through a link. `clone_root` defaults to
-    the first folder under the library that holds `skill_dir`. The caller removes
-    the copy with `cleanup()`.
+    file becomes a copy of that file. Every other link is left out and recorded in
+    `links` (R10f); no link is ever created, and no git folder is copied (R10g). A file
+    that is neither regular nor a link is left out and named in `skipped`. `clone_root`
+    defaults to the first folder under the library that holds `skill_dir`. The copy is
+    made read-only before this returns, with `tree_hash` and `fingerprint` recorded, so
+    a scanner that writes into it is caught when the vetted copy is made. The caller
+    removes the copy with `cleanup()`.
     """
     skill_dir = Path(os.path.abspath(skill_dir))
     root_dir, rel = _locate_clone(skill_dir, clone_root)
-    snap, commit = _open_snapshot(root_dir)
+    _check_component(skill_dir.name, "skill folder name")
+    deadline = _Deadline(GIT_DEADLINE_SECONDS)
+    snap: _Snapshot | None = None
     root = Path(tempfile.mkdtemp(prefix="skillm-scan-"))
-    copy = ScannedCopy(root / skill_dir.name, root, commit)
+    copy = ScannedCopy(root / skill_dir.name, root, None)
     try:
-        copy.path.mkdir(mode=0o700)
-        _fill_copy(snap, rel, copy.path, copy)
+        snap, copy.commit = _open_snapshot(root_dir, commit, deadline)
+        with _Dir.open_root(root) as top, top.make_sub(skill_dir.name) as dest:
+            _fill_copy(snap, rel, dest, copy)
+        copy.tree_hash = hash_folder(copy.path)
+        copy.fingerprint = scan_fingerprint(copy.tree_hash, copy.links)
+        _make_read_only(copy.path)
     except (OSError, ValueError) as exc:
         copy.cleanup()
         raise CopyError(f"cannot copy {skill_dir}: {exc}") from exc
@@ -3437,62 +4017,88 @@ def make_scanned_copy(skill_dir: Path, clone_root: Path | None = None) -> Scanne
         copy.cleanup()
         raise
     finally:
-        snap.close()
+        if snap is not None:
+            snap.close()
+        deadline.cancel()
     return copy
 
 
-# Folder hash for the vetted copy (R32a); stdlib only, no skilljudge
+# Writer lock: one per skillm folder, shared by the lock file and the vetted tree
 
 
-def hash_folder(folder: Path) -> str:
-    """SHA-256 over a folder's names, kinds, executable bits and file bytes.
+class _FileLock:
+    """An exclusive lock between threads (an RLock) and processes (`flock` on a sidecar
+    file), reentrant in a thread so a caller may hold it around skillm's own calls."""
 
-    Links are hashed by their target text and never followed. Any added, removed,
-    renamed or edited file, link or folder, and a changed executable bit, changes it;
-    timestamps and write permissions do not.
-    """
-    if not stat.S_ISDIR(os.lstat(folder).st_mode):
-        raise CopyError(f"{folder} is not a plain folder")
-    records: list[tuple[str, bytes]] = []
-    stack = [""]
-    while stack:
-        rel = stack.pop()
-        with os.scandir(folder / rel if rel else folder) as listing:
-            for item in listing:
-                path = f"{rel}/{item.name}" if rel else item.name
-                kind, digest = _hash_item(folder / path)
-                records.append((path, kind + digest))
-                if kind == b"D":
-                    stack.append(path)
-    outer = hashlib.sha256()
-    for path, payload in sorted(
-        records, key=lambda r: r[0].encode("utf-8", "surrogateescape")
-    ):
-        raw = path.encode("utf-8", "surrogateescape")
-        outer.update(len(raw).to_bytes(8, "big") + raw + payload)
-    return outer.hexdigest()
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._rlock = threading.RLock()
+        self._depth = 0
+        self._fd: int | None = None
+
+    def __enter__(self) -> "_FileLock":
+        self._rlock.acquire()
+        try:
+            if self._depth == 0:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(self.path, os.O_RDWR | os.O_CREAT | _O_NOFOLLOW, 0o600)
+                try:
+                    if sys.platform != "win32":
+                        fcntl.flock(fd, fcntl.LOCK_EX)
+                except BaseException:
+                    os.close(fd)
+                    raise
+                self._fd = fd
+            self._depth += 1
+        except BaseException:
+            self._rlock.release()
+            raise
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._depth -= 1
+        if self._depth == 0 and self._fd is not None:
+            os.close(self._fd)  # closing the file releases the flock
+            self._fd = None
+        self._rlock.release()
 
 
-def _hash_item(path: Path) -> tuple[bytes, bytes]:
-    st = os.lstat(path)
-    if stat.S_ISDIR(st.st_mode):
-        return b"D", b"\0" * 32
-    if stat.S_ISLNK(st.st_mode):
-        target = os.readlink(path).encode("utf-8", "surrogateescape")
-        return b"L", hashlib.sha256(target).digest()
-    if not stat.S_ISREG(st.st_mode):
-        return b"O", b"\0" * 32
-    inner = hashlib.sha256()
-    fd = os.open(path, os.O_RDONLY | _O_NOFOLLOW | _O_NONBLOCK | _O_BINARY)
+_FILE_LOCKS: dict[str, _FileLock] = {}
+_FILE_LOCKS_GUARD = threading.Lock()
+
+
+def _file_lock(path: Path) -> _FileLock:
+    with _FILE_LOCKS_GUARD:
+        return _FILE_LOCKS.setdefault(str(path), _FileLock(path))
+
+
+def _lock_sidecar(path: Path) -> Path:
+    return path.with_name(path.name + ".flock")
+
+
+def _writer_lock() -> _FileLock:
+    """The lock that orders every writer of the lock file and the vetted tree."""
+    return _file_lock(_lock_sidecar(get_paths().lock_file))
+
+
+def _fsync_dir(path: Path) -> None:
+    if os.name != "posix":
+        return
     try:
-        while chunk := os.read(fd, _CHUNK):
-            inner.update(chunk)
+        fd = os.open(path, os.O_RDONLY | _O_DIRECTORY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
     finally:
         os.close(fd)
-    return (b"X" if st.st_mode & 0o100 else b"F"), inner.digest()
 
 
 # Vetted copy (R35, R9a)
+
+_TMP = ".tmp"  # work folders under vetted/; no skill name can start with a dot
 
 
 def vetted_path(clone: str, skill: str) -> Path:
@@ -3502,6 +4108,12 @@ def vetted_path(clone: str, skill: str) -> Path:
     return get_paths().vetted / clone / skill
 
 
+def vetted_path_for_key(key: str) -> Path:
+    """The vetted folder of a lock key; the lock file never says where a copy lives."""
+    clone, _, skill = key.partition("/")
+    return vetted_path(clone, skill)
+
+
 @dataclass(frozen=True)
 class VettedCopy:
     path: Path
@@ -3509,60 +4121,59 @@ class VettedCopy:
     left_out: list[str]  # links of the scanned copy that the vetted copy does not hold
 
 
-def _ensure_real_dir(path: Path) -> None:
-    """Create the folder; refuse one that is a link or a file."""
+def _open_vetted_root(create: bool) -> _Dir | None:
+    """The vetted folder, opened without following a link; None when absent."""
+    path = get_paths().vetted
+    if create:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.mkdir(path, 0o755)
+        except FileExistsError:
+            pass
     try:
-        os.mkdir(path)
+        return _Dir.open_root(path)
+    except FileNotFoundError:
+        return None
+
+
+def _sub_or_make(parent: _Dir, name: str) -> _Dir:
+    try:
+        return parent.sub(name)
+    except FileNotFoundError:
+        pass
+    try:
+        parent.make_sub(name, 0o755).close()
     except FileExistsError:
         pass
-    if not stat.S_ISDIR(os.lstat(path).st_mode):
-        raise CopyError(f"{path} must be a plain folder, not a link or a file")
+    return parent.sub(name)
 
 
-def _temp_pattern(skill: str) -> re.Pattern[str]:
-    return re.compile(rf"^\.{re.escape(skill)}\.(new|old)-[0-9a-f]{{8}}$")
+def _copy_tree_into(
+    src: _Dir, dst: _Dir, left_out: list[str], prefix: str = "", depth: int = 0
+) -> None:
+    """Copy regular files and folders; links are left out and listed by path."""
+    if depth > COPY_MAX_DEPTH * 2:
+        raise CopyError(f"{src.path} is nested too deeply to copy")
+    for name in src.names():
+        path = f"{prefix}/{name}" if prefix else name
+        st = src.stat(name)
+        if _is_git_name(name):
+            raise CopyError(f"{path}: a git folder in a copy that is to be vetted")
+        if stat.S_ISLNK(st.st_mode):
+            left_out.append(path)
+        elif stat.S_ISDIR(st.st_mode):
+            with src.sub(name) as s, dst.make_sub(name) as d:
+                _copy_tree_into(s, d, left_out, path, depth + 1)
+        elif stat.S_ISREG(st.st_mode):
+            _copy_regular(src, dst, name, bool(st.st_mode & 0o100))
+        else:
+            raise CopyError(f"{path}: neither a regular file, a folder nor a link")
 
 
-def _remove_stale(parent: Path, skill: str) -> None:
-    """Remove temporary folders an interrupted run of this skill left beside the copy."""
-    pattern = _temp_pattern(skill)
-    for name in os.listdir(parent):
-        if pattern.match(name):
-            _remove_tree(parent / name, ignore_errors=True)
-
-
-def _copy_for_vetting(source: Path, dest: Path) -> list[str]:
-    """Copy regular files and folders; links are left out and returned by path."""
-    left_out: list[str] = []
-    stack = [""]
-    while stack:
-        rel = stack.pop()
-        with os.scandir(source / rel if rel else source) as listing:
-            items = sorted(listing, key=lambda item: item.name)
-        for item in items:
-            path = f"{rel}/{item.name}" if rel else item.name
-            st = item.stat(follow_symlinks=False)
-            if item.name.casefold() == ".git":
-                raise CopyError(f"{path}: a git folder in a copy that is to be vetted")
-            if stat.S_ISLNK(st.st_mode):
-                left_out.append(path)
-            elif stat.S_ISDIR(st.st_mode):
-                os.mkdir(dest / path, 0o700)
-                stack.append(path)
-            elif stat.S_ISREG(st.st_mode):
-                _copy_regular(source / path, dest / path, bool(st.st_mode & 0o100))
-            else:
-                raise CopyError(f"{path}: neither a regular file, a folder nor a link")
-    return sorted(left_out)
-
-
-def _copy_regular(src: Path, dest: Path, executable: bool) -> None:
-    src_fd = os.open(src, os.O_RDONLY | _O_NOFOLLOW | _O_NONBLOCK | _O_BINARY)
+def _copy_regular(src: _Dir, dst: _Dir, name: str, executable: bool) -> None:
+    src_fd = src.open_read(name)
     try:
-        if not stat.S_ISREG(os.fstat(src_fd).st_mode):
-            raise CopyError(f"{src} changed while it was copied")
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_BINARY
-        dest_fd = os.open(dest, flags, 0o700 if executable else 0o600)
+        dest_fd = dst.create(name, 0o700 if executable else 0o600)
         try:
             while chunk := os.read(src_fd, _CHUNK):
                 _write_all(dest_fd, chunk)
@@ -3572,87 +4183,250 @@ def _copy_regular(src: Path, dest: Path, executable: bool) -> None:
         os.close(src_fd)
 
 
-def _swap_in(new: Path, dest: Path) -> None:
-    """Put `new` at `dest`: the old copy is renamed aside first, restored on failure.
+def _renameat2_exchange(
+    first: _Dir, first_name: str, second: _Dir, second_name: str
+) -> bool:
+    """Swap two entries in one atomic step (Linux `renameat2` with RENAME_EXCHANGE).
 
-    A reader sees the old copy, then (for the two renames) no copy, then the new one,
-    never a half-written folder.
+    False when this platform or kernel cannot; the caller then uses two renames.
     """
-    old = None
-    if os.path.lexists(dest):
-        old = dest.parent / f".{dest.name}.old-{os.urandom(4).hex()}"
-        os.rename(dest, old)
+    if sys.platform != "linux" or first.fd is None or second.fd is None:
+        return False
+    import ctypes
+
     try:
-        os.rename(new, dest)
-    except OSError:
-        if old is not None:
-            os.rename(old, dest)
-        raise
-    if old is not None:
-        _remove_tree(old, ignore_errors=True)
+        func = ctypes.CDLL(None, use_errno=True).renameat2
+    except (OSError, AttributeError):
+        return False
+    func.argtypes = [
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_uint,
+    ]
+    func.restype = ctypes.c_int
+    rename_exchange = 2
+    ok = func(
+        first.fd,
+        os.fsencode(first_name),
+        second.fd,
+        os.fsencode(second_name),
+        rename_exchange,
+    )
+    if ok == 0:
+        return True
+    err = ctypes.get_errno()
+    if err in (errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EPERM):
+        return False
+    raise OSError(err, os.strerror(err))
 
 
-def make_vetted_copy(source: Path, clone: str, skill: str) -> VettedCopy:
+def _publish(txn: _Dir, clone_dir: _Dir, skill: str) -> None:
+    """Put `txn/new` at `clone_dir/skill` so a reader never sees a half-written copy.
+
+    With no earlier copy: one rename. With one: an atomic exchange where the platform
+    has it (the old copy then sits in `txn/new`), else the old copy is parked as
+    `txn/old`, which the next run puts back if the published path is missing. A folder
+    that changes parent needs its own write bit, so the top folders are made writable
+    for the owner just for the move and read-only again right after; the files inside
+    stay read-only throughout.
+    """
+    with txn.sub("new") as new:
+        try:
+            old = clone_dir.sub(skill)
+        except FileNotFoundError:
+            old = None
+        try:
+            new.chmod_self(0o755)
+            if old is not None:
+                old.chmod_self(0o755)
+            _move_into_place(txn, clone_dir, skill, old is not None)
+        except BaseException:
+            if old is not None:
+                old.chmod_self(0o555)  # the old copy is back at the published path
+            raise
+        finally:
+            if old is not None:
+                old.close()
+        new.chmod_self(0o555)
+
+
+def _move_into_place(txn: _Dir, clone_dir: _Dir, skill: str, replacing: bool) -> None:
+    if not replacing:
+        txn.rename("new", clone_dir, skill)
+    elif not _renameat2_exchange(txn, "new", clone_dir, skill):
+        clone_dir.rename(skill, txn, "old")
+        try:
+            txn.rename("new", clone_dir, skill)
+        except OSError:
+            txn.rename("old", clone_dir, skill)
+            raise
+
+
+def _read_small(folder: _Dir, name: str) -> str:
+    fd = folder.open_read(name)
+    try:
+        return os.read(fd, 4096).decode("utf-8", "replace")
+    finally:
+        os.close(fd)
+
+
+def _recover_tmp(vetted: _Dir) -> None:
+    """Under the writer lock: finish or discard what an interrupted run left behind.
+
+    A work folder that parked an old copy as `old` while its published path is gone
+    gets the old copy back; every work folder is then removed.
+    """
+    try:
+        tmp = vetted.sub(_TMP)
+    except FileNotFoundError:
+        return
+    with tmp:
+        for token in tmp.names():
+            try:
+                with tmp.sub(token) as txn:
+                    _restore_parked(vetted, txn)
+            except (OSError, CopyError):
+                pass
+            try:
+                _remove_at(tmp, token)
+            except (OSError, CopyError):
+                pass
+
+
+def _restore_parked(vetted: _Dir, txn: _Dir) -> None:
+    if "old" not in txn.names() or "meta" not in txn.names():
+        return
+    clone, _, skill = _read_small(txn, "meta").partition("\n")
+    _check_name(clone, "clone")
+    _check_name(skill.strip(), "skill")
+    with _sub_or_make(vetted, clone) as clone_dir:
+        try:
+            clone_dir.stat(skill.strip())
+        except FileNotFoundError:
+            txn.rename("old", clone_dir, skill.strip())
+
+
+def make_vetted_copy(
+    source: "ScannedCopy | Path",
+    clone: str,
+    skill: str,
+    expected_hash: str | None = None,
+) -> VettedCopy:
     """Make `vetted/<clone>/<skill>` from a scanned copy that passed (R35).
 
-    The copy is built in a hidden folder beside its final place from the scanned
-    copy's own files (not from the clone), made read-only, then renamed into place,
-    replacing any earlier vetted copy of the skill. A link of the scanned copy is left
-    out and named in `left_out` (R10f). On any failure the earlier copy stays and no
-    temporary folder is left.
+    The copy is built in a work folder under `vetted/.tmp/`, from the scanned copy's own
+    files (not from the clone), made read-only, checked against the hash taken when the
+    scanned copy was built (`expected_hash`, or a ScannedCopy's `tree_hash`; a mismatch
+    means a scanner or another process changed the files and fails the call), then
+    published in one atomic step, replacing any earlier vetted copy of the skill (see
+    `_publish`). Links of the source are left out and named in `left_out` (R10f). On
+    any failure the earlier copy stays. Runs under the writer lock.
     """
+    if isinstance(source, ScannedCopy):
+        source_path = source.path
+        expected_hash = expected_hash or source.tree_hash or None
+        known_links = [path for path, _ in source.links]
+    else:
+        source_path, known_links = Path(source), []
     dest = vetted_path(clone, skill)
-    os.makedirs(dest.parent.parent.parent, exist_ok=True)
-    _ensure_real_dir(dest.parent.parent)
-    _ensure_real_dir(dest.parent)
-    _remove_stale(dest.parent, skill)
-    temp = dest.parent / f".{skill}.new-{os.urandom(4).hex()}"
-    os.mkdir(temp, 0o700)
     try:
-        left_out = _copy_for_vetting(Path(source), temp)
-        digest = hash_folder(temp)
-        _make_read_only(temp)
-        _swap_in(temp, dest)
-    except (OSError, ValueError) as exc:
-        _remove_tree(temp, ignore_errors=True)
+        with _writer_lock():
+            digest, left_out = _build_and_publish(
+                source_path, clone, skill, expected_hash
+            )
+    except OSError as exc:
         raise CopyError(f"cannot make the vetted copy {dest}: {exc}") from exc
-    except BaseException:
-        _remove_tree(temp, ignore_errors=True)
-        raise
-    return VettedCopy(dest, digest, left_out)
+    return VettedCopy(dest, digest, sorted({*left_out, *known_links}))
+
+
+def _build_and_publish(
+    source: Path, clone: str, skill: str, expected_hash: str | None
+) -> tuple[str, list[str]]:
+    vetted = _open_vetted_root(create=True)
+    assert vetted is not None
+    with vetted:
+        _recover_tmp(vetted)
+        with (
+            _sub_or_make(vetted, _TMP) as tmp,
+            _sub_or_make(vetted, clone) as clone_dir,
+        ):
+            token = os.urandom(8).hex()
+            txn = tmp.make_sub(token)
+            try:
+                with txn:
+                    digest, left_out = _stage(source, txn, clone, skill, expected_hash)
+                    _publish(txn, clone_dir, skill)
+            finally:
+                try:
+                    _remove_at(tmp, token)
+                except (OSError, CopyError):
+                    pass
+        _fsync_dir(vetted.path / clone)
+    return digest, left_out
+
+
+def _stage(
+    source: Path, txn: _Dir, clone: str, skill: str, expected_hash: str | None
+) -> tuple[str, list[str]]:
+    """Write `txn/new` (the copy, read-only, hash checked) and `txn/meta`."""
+    fd = txn.create("meta", 0o600)
+    try:
+        _write_all(fd, f"{clone}\n{skill}\n".encode())
+    finally:
+        os.close(fd)
+    left_out: list[str] = []
+    with _Dir.open_root(source) as src, txn.make_sub("new") as new:
+        _copy_tree_into(src, new, left_out)
+        _make_read_only_dir(new)
+    digest = hash_folder(txn.path / "new", require_read_only=True)
+    if expected_hash is not None and digest != expected_hash:
+        raise CopyError(
+            "the scanned copy changed after it was built (a scanner or another "
+            "process wrote to it): the vetted copy is not made"
+        )
+    return digest, sorted(left_out)
 
 
 def drop_vetted_copy(clone: str, skill: str) -> bool:
     """Remove a skill's vetted copy; True when one was there (R9a).
 
-    Dropping the copy does not touch the lock file: the caller calls `clear_vetted`
-    on the lock entry, which keeps the scan results. Clear the lock entry first, so a
-    crash leaves an orphan folder rather than a lock entry for a missing copy.
+    Refuses when `vetted/` or `vetted/<clone>` is a link, and removes through folder
+    descriptors only, so nothing outside the vetted tree is touched. It does not touch
+    the lock file: the caller calls `clear_vetted` on the lock entry, which keeps the
+    scan results, preferably first, so a crash leaves an orphan folder rather than a
+    lock entry for a missing copy. Runs under the writer lock.
     """
-    dest = vetted_path(clone, skill)
-    for folder in (dest.parent.parent, dest.parent):
-        try:
-            if not stat.S_ISDIR(os.lstat(folder).st_mode):
-                raise CopyError(
-                    f"{folder} must be a plain folder, not a link or a file"
-                )
-        except FileNotFoundError:
+    vetted_path(clone, skill)
+    with _writer_lock():
+        vetted = _open_vetted_root(create=False)
+        if vetted is None:
             return False
-    _remove_stale(dest.parent, skill)
-    existed = os.path.lexists(dest)
-    try:
-        _remove_tree(dest)
-    except OSError as exc:
-        raise CopyError(f"cannot remove the vetted copy {dest}: {exc}") from exc
-    return existed
+        with vetted:
+            _recover_tmp(vetted)
+            try:
+                clone_dir = vetted.sub(clone)
+            except FileNotFoundError:
+                return False
+            with clone_dir:
+                existed = skill in clone_dir.names()
+                try:
+                    _remove_at(clone_dir, skill)
+                except OSError as exc:
+                    raise CopyError(
+                        f"cannot remove the vetted copy of {skill}: {exc}"
+                    ) from exc
+            return existed
 
 
 def check_vetted_copy(path: Path, expected_hash: str) -> str:
-    """R32a: "ok", "changed" or "missing", from the stdlib hash alone."""
+    """R32a: "ok", "changed" or "missing", from the stdlib hash alone.
+
+    A file or folder that is writable counts as changed: the copy must stay read-only.
+    """
     try:
-        if not stat.S_ISDIR(os.lstat(path).st_mode):
-            return "changed"
-        actual = hash_folder(path)
+        actual = hash_folder(path, require_read_only=True)
     except FileNotFoundError:
         return "missing"
     except (OSError, CopyError):
@@ -3679,10 +4453,21 @@ STORABLE_INCOMPLETE_REASONS = frozenset(
         "refusal",
     }
 )
+_HEX64 = re.compile(r"[0-9a-f]{64}")
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _is_iso_time(text: Any) -> bool:
+    if not isinstance(text, str) or not text:
+        return False
+    try:
+        datetime.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
 
 
 @dataclass
@@ -3695,6 +4480,7 @@ class RuleScanRecord:
     output: str
     time: str
     commit: str | None = None
+    fingerprint: str = ""  # scan_fingerprint() of the scanned copy it ran on
 
 
 @dataclass
@@ -3709,6 +4495,7 @@ class ModelScanRecord:
     time: str
     commit: str | None = None
     confirmed_at: str | None = None
+    fingerprint: str = ""  # scan_fingerprint() of the scanned copy it ran on
 
     @property
     def findings(self) -> list[Any]:
@@ -3725,7 +4512,8 @@ class ModelScanRecord:
 
 @dataclass
 class VettedRecord:
-    folder: str
+    """The vetted copy's hash; its folder is derived from the lock key, never stored."""
+
     sha256: str
     time: str
     commit: str | None = None
@@ -3807,8 +4595,7 @@ def _opt_str(data: dict[str, Any], key: str, where: str) -> str | None:
 
 
 def _rule_from_json(data: Any, where: str) -> RuleScanRecord:
-    names = {"skill_sha256", "passed", "version", "output", "time", "commit"}
-    data = _strict(data, names, where)
+    data = _strict(data, set(RuleScanRecord.__dataclass_fields__), where)
     return RuleScanRecord(
         _get(data, "skill_sha256", (str,), where),
         _get(data, "passed", (bool,), where),
@@ -3816,31 +4603,46 @@ def _rule_from_json(data: Any, where: str) -> RuleScanRecord:
         _get(data, "output", (str,), where, empty_ok=True),
         _get(data, "time", (str,), where),
         _opt_str(data, "commit", where),
+        _get(data, "fingerprint", (str,), where),
     )
 
 
+def model_record_problem(record: ModelScanRecord) -> str | None:
+    """Why a model-scan record is invalid, or None; one check for load, save, confirm."""
+    if record.verdict not in VERDICTS:
+        return f"unknown verdict {record.verdict!r}"
+    if record.verdict == "incomplete" and not incomplete_is_storable(record.arms):
+        return "an incomplete result needs a gap or refusal reason (R10i)"
+    if record.confirmed_at is not None:
+        if record.verdict not in ("warn", "incomplete"):
+            return f"a {record.verdict} result cannot be confirmed"
+        if not _is_iso_time(record.confirmed_at):
+            return f"confirmed_at {record.confirmed_at!r} is not an ISO timestamp"
+    return None
+
+
 def _model_from_json(data: Any, where: str) -> ModelScanRecord:
-    names = set(ModelScanRecord.__dataclass_fields__)
-    data = _strict(data, names, where)
-    verdict = _get(data, "verdict", (str,), where)
-    if verdict not in VERDICTS:
-        raise _bad(f"{where}.verdict", f"unknown verdict {verdict!r}")
-    return ModelScanRecord(
+    data = _strict(data, set(ModelScanRecord.__dataclass_fields__), where)
+    record = ModelScanRecord(
         _get(data, "skill_sha256", (str,), where),
-        verdict,
+        _get(data, "verdict", (str,), where),
         _get(data, "prompt_hash", (str,), where),
         _get(data, "skilljudge_version", (str,), where),
         _arms_from_json(data.get("arms"), f"{where}.arms"),
         _get(data, "time", (str,), where),
         _opt_str(data, "commit", where),
         _opt_str(data, "confirmed_at", where),
+        _get(data, "fingerprint", (str,), where),
     )
+    problem = model_record_problem(record)
+    if problem:
+        raise _bad(where, problem)
+    return record
 
 
 def _vetted_from_json(data: Any, where: str) -> VettedRecord:
     data = _strict(data, set(VettedRecord.__dataclass_fields__), where)
     return VettedRecord(
-        _get(data, "folder", (str,), where),
         _get(data, "sha256", (str,), where),
         _get(data, "time", (str,), where),
         _opt_str(data, "commit", where),
@@ -3880,17 +4682,51 @@ def lock_from_json(data: Any) -> Lock:
     return lock
 
 
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    found: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in found:
+            raise ValueError(f"duplicate key {key!r}")
+        found[key] = value
+    return found
+
+
+def _read_lock_bytes(path: Path) -> bytes | None:
+    """The lock file's bytes; None when absent. A link, a special file, a file of
+    another user or an oversize file is refused."""
+    flags = os.O_RDONLY | _O_NOFOLLOW | _O_NONBLOCK | _O_BINARY
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise LockFileError(
+            f"cannot open the lock file {path} (a link is refused): {exc}"
+        ) from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise LockFileError(f"the lock file {path} is not a regular file")
+        if hasattr(os, "getuid") and st.st_uid != os.getuid():
+            raise LockFileError(f"the lock file {path} belongs to another user")
+        if st.st_size > LOCK_MAX_BYTES:
+            raise LockFileError(f"the lock file {path} is larger than {LOCK_MAX_BYTES}")
+        chunks = []
+        while chunk := os.read(fd, _CHUNK):
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
 def load_lock(path: Path | None = None) -> Lock:
     """Read the lock file; a missing file is an empty lock, a corrupt one an error."""
     path = path or get_paths().lock_file
-    try:
-        raw = path.read_bytes()
-    except FileNotFoundError:
+    raw = _read_lock_bytes(path)
+    if raw is None:
         return Lock()
-    except OSError as exc:
-        raise LockFileError(f"cannot read the lock file {path}: {exc}") from exc
     try:
-        return lock_from_json(json.loads(raw))
+        return lock_from_json(json.loads(raw, object_pairs_hook=_no_duplicate_keys))
     except (ValueError, LockFileError) as exc:
         raise LockFileError(
             f"{path}: {exc}. skillm does not reset it: repair the file, or move it "
@@ -3899,13 +4735,21 @@ def load_lock(path: Path | None = None) -> Lock:
 
 
 def save_lock(lock: Lock, path: Path | None = None) -> None:
-    """Write the lock file atomically: a temporary file beside it, then a rename."""
+    """Write the lock file atomically: a temporary file beside it, then a rename.
+
+    The same validation as `load_lock` runs first, so an invalid record never reaches
+    the file; the folder is synced after the rename.
+    """
     path = path or get_paths().lock_file
     payload = {
         "version": LOCK_VERSION,
         "skills": {key: asdict(entry) for key, entry in sorted(lock.skills.items())},
     }
     text = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    try:
+        lock_from_json(json.loads(text))
+    except LockFileError as exc:
+        raise LockFileError(f"refusing to save an invalid lock: {exc}") from exc
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".lock-", suffix=".tmp")
     try:
@@ -3921,28 +4765,24 @@ def save_lock(lock: Lock, path: Path | None = None) -> None:
         except FileNotFoundError:
             pass
         raise
+    _fsync_dir(path.parent)
 
 
 @contextmanager
 def locked_lock(path: Path | None = None) -> Iterator[Lock]:
-    """Load the lock file under an advisory lock, yield it, save it on a clean exit.
+    """Load the lock file under the writer lock, yield it, save it on a clean exit.
 
     The lock is held on a sidecar file, since `save_lock` replaces the lock file itself;
-    it orders skillm processes (the CLI and the dashboard) and is a no-op off POSIX.
-    Keep the block short: never run a scan while holding it.
+    it orders skillm processes and threads (the CLI and the dashboard), is reentrant in
+    a thread, and is the same lock `make_vetted_copy` and `drop_vetted_copy` take, so a
+    caller can publish a vetted copy and record it in one locked step. It is a no-op
+    across processes off POSIX. Keep the block short: never run a scan while holding it.
     """
     path = path or get_paths().lock_file
-    path.parent.mkdir(parents=True, exist_ok=True)
-    sidecar = path.with_name(path.name + ".flock")
-    fd = os.open(sidecar, os.O_RDWR | os.O_CREAT | _O_NOFOLLOW, 0o600)
-    try:
-        if sys.platform != "win32":
-            fcntl.flock(fd, fcntl.LOCK_EX)
+    with _file_lock(_lock_sidecar(path)):
         lock = load_lock(path)
         yield lock
         save_lock(lock, path)
-    finally:
-        os.close(fd)  # closing the file releases the lock
 
 
 def _normalize_arms(arms: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -3958,9 +4798,10 @@ def _normalize_arms(arms: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def incomplete_is_storable(arms: dict[str, dict[str, Any]]) -> bool:
-    """R10i: an `incomplete` from a gap or a refusal is stored; from a failed call, not."""
-    reasons = (arm.get("incomplete_reason") for arm in arms.values())
-    return all(r is None or r in STORABLE_INCOMPLETE_REASONS for r in reasons)
+    """R10i: an `incomplete` is stored only with at least one reason, all of them a gap
+    or a refusal; a failed call (`transport`, ...) or no reason at all is not."""
+    reasons = [r for arm in arms.values() if (r := arm.get("incomplete_reason"))]
+    return bool(reasons) and all(r in STORABLE_INCOMPLETE_REASONS for r in reasons)
 
 
 def record_model_scan(
@@ -3971,15 +4812,15 @@ def record_model_scan(
     prompt_hash: str,
     skilljudge_version: str,
     arms: dict[str, Any],
+    fingerprint: str,
     commit: str | None = None,
 ) -> ModelScanRecord:
     """Store a new model-scan result on `entry`; an earlier confirmation is dropped (R32c).
 
-    The caller must not store a failure (R10i); `incomplete_is_storable` tells which.
+    `fingerprint` is the scanned copy's `scan_fingerprint`. An invalid result, such as
+    an `incomplete` from a failed call (R10i), raises ValueError and stores nothing.
     """
-    if verdict not in VERDICTS:
-        raise ValueError(f"unknown verdict {verdict!r}")
-    entry.model_scan = ModelScanRecord(
+    record = ModelScanRecord(
         skill_sha256,
         verdict,
         prompt_hash,
@@ -3987,8 +4828,14 @@ def record_model_scan(
         _normalize_arms(arms),
         _now(),
         commit,
+        None,
+        fingerprint,
     )
-    return entry.model_scan
+    problem = model_record_problem(record)
+    if problem or not fingerprint:
+        raise ValueError(problem or "a model-scan result needs the copy's fingerprint")
+    entry.model_scan = record
+    return record
 
 
 def confirm_model_scan(entry: LockEntry, when: str | None = None) -> None:
@@ -3996,7 +4843,14 @@ def confirm_model_scan(entry: LockEntry, when: str | None = None) -> None:
     record = entry.model_scan
     if record is None or record.verdict not in ("warn", "incomplete"):
         raise ValueError("only a stored warn or incomplete result can be confirmed")
-    record.confirmed_at = when or _now()
+    stamp = when or _now()
+    if not _is_iso_time(stamp):
+        raise ValueError(f"{stamp!r} is not an ISO timestamp")
+    candidate = ModelScanRecord(**{**asdict(record), "confirmed_at": stamp})
+    problem = model_record_problem(candidate)
+    if problem:
+        raise ValueError(problem)
+    record.confirmed_at = stamp
 
 
 def record_vetted(
@@ -4005,9 +4859,7 @@ def record_vetted(
     commit: str | None = None,
     skill_sha256: str | None = None,
 ) -> None:
-    entry.vetted = VettedRecord(
-        str(copy.path), copy.sha256, _now(), commit, skill_sha256
-    )
+    entry.vetted = VettedRecord(copy.sha256, _now(), commit, skill_sha256)
 
 
 def clear_vetted(entry: LockEntry) -> None:
@@ -4019,12 +4871,18 @@ def clear_vetted(entry: LockEntry) -> None:
 
 
 def rule_scan_reusable(
-    record: RuleScanRecord | None, skill_sha256: str, scanner_version: str
+    record: RuleScanRecord | None,
+    skill_sha256: str,
+    scanner_version: str,
+    fingerprint: str,
 ) -> bool:
-    """A stored rule-scan result, passing or not, while the files and the version match."""
+    """A stored rule-scan result, passing or not, while the files, skillm's fingerprint
+    and the scanner version all match."""
     return (
         record is not None
+        and bool(fingerprint)
         and record.skill_sha256 == skill_sha256
+        and record.fingerprint == fingerprint
         and record.version == scanner_version
     )
 
@@ -4034,9 +4892,13 @@ def model_scan_reusable(
     skill_sha256: str,
     prompt_hash: str,
     skilljudge_version: str,
+    fingerprint: str,
 ) -> bool:
-    """A `pass` while the files match; any other verdict only while prompt and version do too."""
-    if record is None or record.skill_sha256 != skill_sha256:
+    """A `pass` while the files match (both hashes); any other verdict only while the
+    prompt and version do too."""
+    if record is None or not fingerprint or record.fingerprint != fingerprint:
+        return False
+    if record.skill_sha256 != skill_sha256:
         return False
     if record.verdict == "pass":
         return True
@@ -4048,7 +4910,7 @@ def model_scan_reusable(
 
 def model_scan_cleared(record: ModelScanRecord | None) -> bool:
     """True when the stored result lets the skill in: a `pass`, or a confirmed flag (R10j)."""
-    if record is None:
+    if record is None or model_record_problem(record):
         return False
     if record.verdict == "pass":
         return True
@@ -4070,7 +4932,11 @@ class SkillHash:
 
 
 def skill_hash(folder: Path, timeout: float = 120.0) -> SkillHash:
-    """Run `skilljudge hash <folder>` from PATH (no model call, no `--source-root`)."""
+    """Run `skilljudge hash <folder>` from PATH (no model call, no `--source-root`).
+
+    Both hashes must be 64 lowercase hex digits and the version a short printable
+    string, else the output is refused.
+    """
     exe = shutil.which("skilljudge")
     if exe is None:
         raise SkillHashError(
@@ -4094,15 +4960,24 @@ def skill_hash(folder: Path, timeout: float = 120.0) -> SkillHash:
     if done.returncode != 0:
         raise SkillHashError(f"skilljudge hash exited {done.returncode} for {folder}")
     try:
-        data = json.loads(done.stdout)
-        fields = [data[k] for k in ("skill_sha256", "prompt_hash", "version")]
+        data = json.loads(done.stdout, object_pairs_hook=_no_duplicate_keys)
+        sha, prompt, version = (
+            data[k] for k in ("skill_sha256", "prompt_hash", "version")
+        )
     except (ValueError, KeyError, TypeError) as exc:
         raise SkillHashError(
             f"skilljudge hash printed no usable JSON hash line: {exc}"
         ) from exc
-    if not all(isinstance(f, str) and f for f in fields):
-        raise SkillHashError("skilljudge hash printed empty or non-text hash fields")
-    return SkillHash(*fields)
+    hashes_ok = all(isinstance(h, str) and _HEX64.fullmatch(h) for h in (sha, prompt))
+    version_ok = (
+        isinstance(version, str) and 0 < len(version) <= 64 and version.isprintable()
+    )
+    if not (hashes_ok and version_ok):
+        raise SkillHashError(
+            "skilljudge hash printed an invalid hash line: skill_sha256 and "
+            "prompt_hash must be 64 lowercase hex digits and version short printable text"
+        )
+    return SkillHash(sha, prompt, version)
 
 
 # --- Commands: Security ---

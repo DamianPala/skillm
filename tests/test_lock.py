@@ -6,6 +6,8 @@ import re
 import stat
 import subprocess
 import sys
+import threading
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +15,10 @@ import pytest
 
 import skillm
 
+H1 = "1" * 64
+H2 = "2" * 64
+H3 = "3" * 64
+FP = "f" * 64
 ARMS = {
     "main": {"findings": ["f1"], "notes": ["n1"], "incomplete_reason": None},
     "second": {"findings": [], "notes": [], "incomplete_reason": "oversize"},
@@ -21,11 +27,12 @@ ARMS = {
 
 def model_args(**over: Any) -> dict[str, Any]:
     args: dict[str, Any] = dict(
-        skill_sha256="sha-1",
+        skill_sha256=H1,
         verdict="warn",
-        prompt_hash="ph-1",
+        prompt_hash=H2,
         skilljudge_version="0.3.0",
         arms=ARMS,
+        fingerprint=FP,
         commit="c0ffee",
     )
     args.update(over)
@@ -35,19 +42,31 @@ def model_args(**over: Any) -> dict[str, Any]:
 def full_entry() -> skillm.LockEntry:
     entry = skillm.LockEntry(repo_url="https://example.invalid/r.git")
     entry.rule_scan = skillm.RuleScanRecord(
-        "sha-1",
+        H1,
         False,
         "1.2.3",
         "refused: reason",
         "2026-12-05T10:00:00+00:00",
         "c0ffee",
+        FP,
     )
     skillm.record_model_scan(entry, **model_args())
     skillm.confirm_model_scan(entry, "2026-12-05T11:00:00+00:00")
-    entry.vetted = skillm.VettedRecord(
-        "/h/vetted/lib/a", "vh", "2026-12-05T12:00:00+00:00", "c0ffee", "sha-0"
-    )
+    entry.vetted = skillm.VettedRecord("vh", "2026-12-05T12:00:00+00:00", "c0ffee", H3)
     return entry
+
+
+def saved_json(entry: skillm.LockEntry | None = None) -> dict[str, Any]:
+    skillm.save_lock(skillm.Lock({"lib/a": entry or full_entry()}))
+    return json.loads(skillm.get_paths().lock_file.read_text(encoding="utf-8"))
+
+
+def write_lock(data: Any) -> Path:
+    path = skillm.get_paths().lock_file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = data if isinstance(data, str) else json.dumps(data)
+    path.write_text(text, encoding="utf-8")
+    return path
 
 
 class TestLockFile:
@@ -73,7 +92,7 @@ class TestLockFile:
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
         data = json.loads(path.read_text(encoding="utf-8"))
         assert data["version"] == skillm.LOCK_VERSION
-        assert data["skills"]["lib/a"]["model_scan"]["skill_sha256"] == "sha-1"
+        assert data["skills"]["lib/a"]["model_scan"]["skill_sha256"] == H1
 
     def test_save_leaves_no_temp_file(self, bare_home):
         skillm.save_lock(skillm.Lock())
@@ -100,7 +119,7 @@ class TestLockFile:
 
     def test_an_empty_rule_scan_output_round_trips(self, bare_home):
         entry = skillm.LockEntry()
-        entry.rule_scan = skillm.RuleScanRecord("s", True, "1.0", "", "t")
+        entry.rule_scan = skillm.RuleScanRecord("s", True, "1.0", "", "t", None, FP)
         skillm.save_lock(skillm.Lock({"lib/a": entry}))
         assert skillm.load_lock().skills["lib/a"] == entry
 
@@ -190,6 +209,176 @@ class TestLockFile:
             skillm.lock_key("lib", "../a")
 
 
+class TestLockFileTrust:
+    """Item 13: how lock.json is opened; item 14: one validation for load and save."""
+
+    def test_a_link_in_place_of_the_lock_file_is_refused_item13(
+        self, bare_home, tmp_path
+    ):
+        real = tmp_path / "real-lock.json"
+        real.write_text('{"version": 1, "skills": {}}', encoding="utf-8")
+        path = skillm.get_paths().lock_file
+        path.parent.mkdir(parents=True)
+        os.symlink(real, path)
+        with pytest.raises(skillm.LockFileError, match="link is refused"):
+            skillm.load_lock()
+        with pytest.raises(skillm.LockFileError):
+            with skillm.locked_lock():
+                pass
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no fifo")
+    def test_a_special_file_is_refused_without_blocking_item13(self, bare_home):
+        path = skillm.get_paths().lock_file
+        path.parent.mkdir(parents=True)
+        os.mkfifo(path)
+        with pytest.raises(skillm.LockFileError, match="not a regular file"):
+            skillm.load_lock()
+
+    @pytest.mark.skipif(not hasattr(os, "getuid"), reason="no owners")
+    def test_a_file_of_another_user_is_refused_item13(self, bare_home, monkeypatch):
+        write_lock({"version": 1, "skills": {}})
+        with monkeypatch.context() as patched:
+            patched.setattr(skillm.os, "getuid", lambda: os.stat(".").st_uid + 1)
+            with pytest.raises(skillm.LockFileError, match="another user"):
+                skillm.load_lock()
+
+    def test_an_oversize_file_is_refused_item13(self, bare_home, monkeypatch):
+        write_lock('{"version": 1, "skills": {}}' + " " * 100)
+        monkeypatch.setattr(skillm, "LOCK_MAX_BYTES", 50)
+        with pytest.raises(skillm.LockFileError, match="larger than"):
+            skillm.load_lock()
+
+    def test_the_vetted_folder_is_never_read_from_the_file_item13(self, bare_home):
+        data = saved_json()
+        data["skills"]["lib/a"]["vetted"]["folder"] = "/etc"
+        write_lock(data)
+        with pytest.raises(skillm.LockFileError, match="unknown field"):
+            skillm.load_lock()
+
+    def test_the_vetted_folder_follows_the_key_item13(self):
+        key = skillm.lock_key("lib", "a")
+        clone, _, skill = key.partition("/")
+        assert (
+            skillm.vetted_path(clone, skill) == skillm.get_paths().vetted / "lib" / "a"
+        )
+        assert skillm.vetted_path_for_key(key) == skillm.vetted_path("lib", "a")
+
+    def test_duplicate_keys_are_refused_item14(self, bare_home):
+        path = write_lock(
+            '{"version": 1, "skills": {"lib/a": {}, "lib/a": {"repo_url": "x"}}}'
+        )
+        with pytest.raises(skillm.LockFileError, match="duplicate key"):
+            skillm.load_lock()
+        write_lock('{"version": 1, "version": 1, "skills": {}}')
+        with pytest.raises(skillm.LockFileError, match="duplicate key"):
+            skillm.load_lock()
+        assert path.exists()
+
+    def corrupt(self, mutate):
+        data = saved_json()
+        mutate(data["skills"]["lib/a"]["model_scan"])
+        write_lock(data)
+
+    def test_an_incomplete_without_an_allowed_reason_is_refused_on_load_item14(
+        self, bare_home
+    ):
+        def mutate(record):
+            record["verdict"] = "incomplete"
+            record["arms"] = {
+                "m": {"findings": [], "notes": [], "incomplete_reason": None}
+            }
+            record["confirmed_at"] = None
+
+        self.corrupt(mutate)
+        with pytest.raises(skillm.LockFileError, match="gap or refusal"):
+            skillm.load_lock()
+
+    def test_a_transport_failure_cannot_be_stored_item14(self, bare_home):
+        def mutate(record):
+            record["verdict"] = "incomplete"
+            record["arms"] = {
+                "m": {"findings": [], "notes": [], "incomplete_reason": "transport"}
+            }
+
+        self.corrupt(mutate)
+        with pytest.raises(skillm.LockFileError, match="gap or refusal"):
+            skillm.load_lock()
+
+    @pytest.mark.parametrize("stamp", ["yesterday", "", "2026-13-45", "12:00", 5])
+    def test_a_confirmation_time_that_is_not_iso_is_refused_item14(
+        self, bare_home, stamp
+    ):
+        self.corrupt(lambda record: record.update(confirmed_at=stamp))
+        with pytest.raises(skillm.LockFileError):
+            skillm.load_lock()
+
+    @pytest.mark.parametrize("verdict", ["pass", "block"])
+    def test_a_confirmed_pass_or_block_is_refused_item14(self, bare_home, verdict):
+        self.corrupt(lambda record: record.update(verdict=verdict))
+        with pytest.raises(skillm.LockFileError, match="cannot be confirmed"):
+            skillm.load_lock()
+
+    def test_save_refuses_what_load_would_refuse_item14(self, bare_home):
+        skillm.save_lock(skillm.Lock({"lib/a": full_entry()}))
+        path = skillm.get_paths().lock_file
+        before = path.read_bytes()
+        bad = full_entry()
+        assert bad.model_scan is not None
+        bad.model_scan.confirmed_at = "yesterday"
+        with pytest.raises(skillm.LockFileError, match="refusing to save"):
+            skillm.save_lock(skillm.Lock({"lib/a": bad}))
+        bad = full_entry()
+        assert bad.model_scan is not None
+        bad.model_scan.verdict = "block"
+        with pytest.raises(skillm.LockFileError, match="refusing to save"):
+            skillm.save_lock(skillm.Lock({"lib/a": bad}))
+        assert path.read_bytes() == before
+        assert sorted(p.name for p in path.parent.iterdir()) == ["lock.json"]
+
+    def test_a_save_syncs_the_folder_after_the_rename_item15(
+        self, bare_home, monkeypatch
+    ):
+        order: list[str] = []
+        real_replace, real_sync = os.replace, skillm._fsync_dir
+        monkeypatch.setattr(
+            skillm.os,
+            "replace",
+            lambda a, b: (order.append("replace"), real_replace(a, b)),
+        )
+        monkeypatch.setattr(
+            skillm,
+            "_fsync_dir",
+            lambda p: (order.append(f"sync {p.name}"), real_sync(p)),
+        )
+        skillm.save_lock(skillm.Lock())
+        assert order == ["replace", f"sync {skillm.get_paths().skillm.name}"]
+
+    def test_two_threads_changing_the_lock_lose_no_update_item15(self, bare_home):
+        errors: list[BaseException] = []
+
+        def add(i: int) -> None:
+            try:
+                for n in range(8):
+                    with skillm.locked_lock() as lock:
+                        lock.skills[f"lib/s{i}-{n}"] = skillm.LockEntry(repo_url="u")
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=add, args=(i,)) for i in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert errors == []
+        assert len(skillm.load_lock().skills) == 32
+
+    def test_the_lock_is_reentrant_in_one_thread_item15(self, bare_home):
+        with skillm.locked_lock() as outer:
+            outer.skills["lib/a"] = skillm.LockEntry()
+            with skillm.locked_lock() as inner:  # must not deadlock
+                assert inner is not outer
+
+
 class TestRecords:
     def test_record_model_scan_keeps_the_fields_and_drops_extras(self):
         entry = skillm.LockEntry()
@@ -214,7 +403,7 @@ class TestRecords:
     def test_a_new_result_drops_the_confirmation(self):
         entry = full_entry()
         assert entry.model_scan and entry.model_scan.confirmed_at
-        skillm.record_model_scan(entry, **model_args(skill_sha256="sha-2"))
+        skillm.record_model_scan(entry, **model_args(skill_sha256=H3))
         assert entry.model_scan.confirmed_at is None
         assert not skillm.model_scan_cleared(entry.model_scan)
 
@@ -222,12 +411,30 @@ class TestRecords:
         with pytest.raises(ValueError):
             skillm.record_model_scan(skillm.LockEntry(), **model_args(verdict="maybe"))
 
+    def test_a_result_needs_the_copys_fingerprint_item12(self):
+        with pytest.raises(ValueError, match="fingerprint"):
+            skillm.record_model_scan(skillm.LockEntry(), **model_args(fingerprint=""))
+
+    def test_an_incomplete_without_an_allowed_reason_is_refused_item14(self):
+        for arms in (
+            {},
+            {"m": {"incomplete_reason": None}},
+            {"m": {"incomplete_reason": "transport"}},
+        ):
+            entry = skillm.LockEntry()
+            with pytest.raises(ValueError, match="gap or refusal"):
+                skillm.record_model_scan(
+                    entry, **model_args(verdict="incomplete", arms=arms)
+                )
+            assert entry.model_scan is None
+
     @pytest.mark.parametrize("verdict", ["pass", "block"])
     def test_only_warn_and_incomplete_can_be_confirmed(self, verdict):
         entry = skillm.LockEntry()
         skillm.record_model_scan(entry, **model_args(verdict=verdict))
         with pytest.raises(ValueError):
             skillm.confirm_model_scan(entry)
+        assert entry.model_scan is not None and entry.model_scan.confirmed_at is None
         with pytest.raises(ValueError):
             skillm.confirm_model_scan(skillm.LockEntry())
 
@@ -239,23 +446,36 @@ class TestRecords:
         assert entry.rule_scan is not None
         assert entry.repo_url
 
-    def test_record_vetted_takes_path_hash_and_commit(self, tmp_path):
+    def test_record_vetted_takes_hash_and_commit_and_stores_no_folder_item13(
+        self, tmp_path
+    ):
         entry = skillm.LockEntry()
         copy = skillm.VettedCopy(tmp_path / "v", "hh", [])
         skillm.record_vetted(entry, copy, "abc", "sj")
         assert entry.vetted is not None
         vetted = entry.vetted
-        assert (vetted.folder, vetted.sha256, vetted.commit, vetted.skill_sha256) == (
-            str(tmp_path / "v"),
+        assert (vetted.sha256, vetted.commit, vetted.skill_sha256) == (
             "hh",
             "abc",
             "sj",
         )
+        assert "folder" not in asdict(vetted)
+        assert str(tmp_path) not in json.dumps(asdict(entry))
+
+    def test_confirm_takes_only_an_iso_timestamp_item14(self):
+        entry = skillm.LockEntry()
+        skillm.record_model_scan(entry, **model_args())
+        with pytest.raises(ValueError, match="ISO"):
+            skillm.confirm_model_scan(entry, "yesterday")
+        assert entry.model_scan is not None and entry.model_scan.confirmed_at is None
+        skillm.confirm_model_scan(entry, "2026-12-05T11:00:00+00:00")
+        assert entry.model_scan.confirmed_at == "2026-12-05T11:00:00+00:00"
 
     @pytest.mark.parametrize(
         "reasons, storable",
         [
-            ([None], True),
+            ([None], False),
+            ([], False),
             (["oversize", "symlink_outside"], True),
             (["nested_git", "unreadable", "missing_skill_md", "refusal"], True),
             (["transport"], False),
@@ -269,47 +489,79 @@ class TestRecords:
         assert skillm.incomplete_is_storable(arms) is storable
 
 
-def model(verdict, sha="s", prompt="p", version="v", confirmed=None):
+def model(verdict, sha="s", prompt="p", version="v", confirmed=None, fp="fp"):
     return skillm.ModelScanRecord(
-        sha, verdict, prompt, version, {}, "t", None, confirmed
+        sha, verdict, prompt, version, {}, "t", None, confirmed, fp
     )
 
 
 class TestReuse:
-    def test_rule_scan_needs_the_same_files_and_scanner_version_r32e(self):
+    def test_rule_scan_needs_the_same_files_fingerprint_and_version_r32e(self):
         for passed in (True, False):
-            record = skillm.RuleScanRecord("s", passed, "1.0", "out", "t")
-            assert skillm.rule_scan_reusable(record, "s", "1.0")
-            assert not skillm.rule_scan_reusable(record, "other", "1.0")
-            assert not skillm.rule_scan_reusable(record, "s", "1.1")
-        assert not skillm.rule_scan_reusable(None, "s", "1.0")
+            record = skillm.RuleScanRecord("s", passed, "1.0", "out", "t", None, "fp")
+            assert skillm.rule_scan_reusable(record, "s", "1.0", "fp")
+            assert not skillm.rule_scan_reusable(record, "other", "1.0", "fp")
+            assert not skillm.rule_scan_reusable(record, "s", "1.1", "fp")
+            assert not skillm.rule_scan_reusable(record, "s", "1.0", "other-fp")
+            assert not skillm.rule_scan_reusable(record, "s", "1.0", "")
+        assert not skillm.rule_scan_reusable(None, "s", "1.0", "fp")
+
+    def test_a_record_without_a_fingerprint_is_never_reused_item12(self):
+        old = skillm.RuleScanRecord("s", True, "1.0", "out", "t")
+        assert not skillm.rule_scan_reusable(old, "s", "1.0", "")
+        assert not skillm.rule_scan_reusable(old, "s", "1.0", "fp")
+        assert not skillm.model_scan_reusable(model("pass", fp=""), "s", "p", "v", "")
 
     def test_a_pass_survives_a_prompt_or_version_change_r32c(self):
         record = model("pass")
-        assert skillm.model_scan_reusable(record, "s", "p", "v")
-        assert skillm.model_scan_reusable(record, "s", "new-prompt", "v")
-        assert skillm.model_scan_reusable(record, "s", "p", "new-version")
-        assert not skillm.model_scan_reusable(record, "changed-files", "p", "v")
+        assert skillm.model_scan_reusable(record, "s", "p", "v", "fp")
+        assert skillm.model_scan_reusable(record, "s", "new-prompt", "v", "fp")
+        assert skillm.model_scan_reusable(record, "s", "p", "new-version", "fp")
+        assert not skillm.model_scan_reusable(record, "changed-files", "p", "v", "fp")
+
+    def test_a_matching_judge_hash_is_not_enough_item12(self):
+        # a link target changed: skilljudge's hash is the same, skillm's fingerprint is not
+        for verdict in ("pass", "warn", "block"):
+            record = model(verdict, confirmed="t" if verdict == "warn" else None)
+            assert skillm.model_scan_reusable(record, "s", "p", "v", "fp")
+            assert not skillm.model_scan_reusable(record, "s", "p", "v", "other-fp")
 
     @pytest.mark.parametrize("verdict", ["warn", "incomplete", "block"])
     def test_other_verdicts_need_prompt_and_version_to_match_too(self, verdict):
         record = model(verdict, confirmed="t")
-        assert skillm.model_scan_reusable(record, "s", "p", "v")
-        assert not skillm.model_scan_reusable(record, "s", "new-prompt", "v")
-        assert not skillm.model_scan_reusable(record, "s", "p", "new-version")
-        assert not skillm.model_scan_reusable(record, "changed", "p", "v")
+        assert skillm.model_scan_reusable(record, "s", "p", "v", "fp")
+        assert not skillm.model_scan_reusable(record, "s", "new-prompt", "v", "fp")
+        assert not skillm.model_scan_reusable(record, "s", "p", "new-version", "fp")
+        assert not skillm.model_scan_reusable(record, "changed", "p", "v", "fp")
 
     def test_never_scanned_is_not_reusable(self):
-        assert not skillm.model_scan_reusable(None, "s", "p", "v")
+        assert not skillm.model_scan_reusable(None, "s", "p", "v", "fp")
 
     def test_what_clears_a_skill_r10j(self):
         assert skillm.model_scan_cleared(model("pass"))
         assert not skillm.model_scan_cleared(model("warn"))
-        assert skillm.model_scan_cleared(model("warn", confirmed="t"))
+        assert skillm.model_scan_cleared(
+            model("warn", confirmed="2026-12-05T11:00:00+00:00")
+        )
         assert not skillm.model_scan_cleared(model("incomplete"))
-        assert skillm.model_scan_cleared(model("incomplete", confirmed="t"))
-        assert not skillm.model_scan_cleared(model("block", confirmed="t"))
+        assert not skillm.model_scan_cleared(
+            model("block", confirmed="2026-12-05T11:00:00+00:00")
+        )
         assert not skillm.model_scan_cleared(None)
+
+    def test_what_clears_a_skill_ignores_a_bad_record_item14(self):
+        assert not skillm.model_scan_cleared(model("warn", confirmed="yesterday"))
+        assert not skillm.model_scan_cleared(
+            model("pass", confirmed="2026-12-05T11:00:00+00:00")
+        )
+        assert not skillm.model_scan_cleared(
+            model("incomplete", confirmed="2026-12-05T11:00:00+00:00")
+        )
+        stored = model("incomplete", confirmed="2026-12-05T11:00:00+00:00")
+        stored.arms = {
+            "m": {"findings": [], "notes": [], "incomplete_reason": "oversize"}
+        }
+        assert skillm.model_scan_cleared(stored)
 
 
 # --- skilljudge hash ---
@@ -338,7 +590,7 @@ class TestSkillHash:
         (folder / "SKILL.md").write_text("x", encoding="utf-8")
         got = skillm.skill_hash(folder)
         assert got.version == "0.3.0"
-        assert got.prompt_hash == "stub-prompt-hash"
+        assert re.fullmatch("[0-9a-f]{64}", got.prompt_hash)
         assert len(got.skill_sha256) == 64
         assert skillm.skill_hash(folder) == got
 
@@ -347,10 +599,11 @@ class TestSkillHash:
         write_stub(
             only_stub,
             f"open({str(record)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
-            "print(json.dumps({'skill_sha256': 'a', 'prompt_hash': 'b', 'version': 'c', 'x': 1}))",
+            f"print(json.dumps({{'skill_sha256': {H1!r}, 'prompt_hash': {H2!r}, "
+            "'version': 'c', 'x': 1}))",
         )
         got = skillm.skill_hash(tmp_path)
-        assert (got.skill_sha256, got.prompt_hash, got.version) == ("a", "b", "c")
+        assert (got.skill_sha256, got.prompt_hash, got.version) == (H1, H2, "c")
         assert json.loads(record.read_text()) == ["hash", str(tmp_path)]
 
     def test_exit_4_is_a_clear_error(self, bare_home, tmp_path):
@@ -367,20 +620,68 @@ class TestSkillHash:
             skillm.skill_hash(tmp_path)
 
     @pytest.mark.parametrize(
-        "body",
+        "body, needle",
         [
-            "print('not json')",
-            "print('[]')",
-            "print(json.dumps({'skill_sha256': 'a'}))",
-            "print(json.dumps({'skill_sha256': 'a', 'prompt_hash': '', 'version': 'c'}))",
-            "print(json.dumps({'skill_sha256': 1, 'prompt_hash': 'b', 'version': 'c'}))",
-            "",
+            ("print('not json')", "no usable JSON"),
+            ("print('[]')", "no usable JSON"),
+            ("print(json.dumps({'skill_sha256': 'a'}))", "no usable JSON"),
+            ("", "no usable JSON"),
+            ("print(json.dumps({'skill_sha256': 1, 'prompt_hash': 'b', 'version': 'c'}))", "invalid"),
+            ("print(json.dumps({'skill_sha256': 'a', 'prompt_hash': 'b', 'version': 'c'}))", "invalid"),
+        ],
+    )  # fmt: skip
+    def test_unusable_output_fails(self, only_stub, tmp_path, body, needle):
+        write_stub(only_stub, body)
+        with pytest.raises(skillm.SkillHashError, match=needle):
+            skillm.skill_hash(tmp_path)
+
+    @pytest.mark.parametrize(
+        "sha, prompt, version",
+        [
+            ("A" * 64, "b" * 64, "v1"),  # upper case
+            ("a" * 63, "b" * 64, "v1"),  # short
+            ("a" * 65, "b" * 64, "v1"),  # long
+            ("a" * 64 + "\n", "b" * 64, "v1"),  # trailing newline
+            ("g" * 64, "b" * 64, "v1"),  # not hex
+            ("a" * 64, "", "v1"),
+            ("a" * 64, "b" * 64, ""),
+            ("a" * 64, "b" * 64, "v" * 65),
+            ("a" * 64, "b" * 64, "v\x1b[31m"),  # control character
+            ("a" * 64, "b" * 64, 7),
         ],
     )
-    def test_unusable_output_fails(self, only_stub, tmp_path, body):
-        write_stub(only_stub, body)
-        with pytest.raises(skillm.SkillHashError, match="usable|empty"):
+    def test_a_malformed_hash_or_version_is_refused_item12(
+        self, only_stub, tmp_path, sha, prompt, version
+    ):
+        line = json.dumps(
+            {"skill_sha256": sha, "prompt_hash": prompt, "version": version}
+        )
+        write_stub(only_stub, f"print({line!r})")
+        with pytest.raises(skillm.SkillHashError, match="invalid hash line"):
             skillm.skill_hash(tmp_path)
+
+    def test_duplicate_keys_in_the_hash_line_are_refused_item12(
+        self, only_stub, tmp_path
+    ):
+        line = (
+            '{"skill_sha256": "' + "a" * 64 + '", "skill_sha256": "' + "b" * 64 + '", '
+            '"prompt_hash": "' + "c" * 64 + '", "version": "v"}'
+        )
+        write_stub(only_stub, f"print({line!r})")
+        with pytest.raises(skillm.SkillHashError, match="no usable JSON"):
+            skillm.skill_hash(tmp_path)
+
+    def test_the_conftest_stub_frames_names_and_contents_item12(
+        self, bare_home, tmp_path
+    ):
+        one, two = tmp_path / "one", tmp_path / "two"
+        for folder, name, text in ((one, "ab", "c"), (two, "a", "bc")):
+            folder.mkdir()
+            (folder / "SKILL.md").write_text("x", encoding="utf-8")
+            (folder / name).write_text(text, encoding="utf-8")
+        assert (
+            skillm.skill_hash(one).skill_sha256 != skillm.skill_hash(two).skill_sha256
+        )
 
     def test_timeout_fails_clearly(self, only_stub, tmp_path):
         write_stub(only_stub, "import time; time.sleep(30)")
