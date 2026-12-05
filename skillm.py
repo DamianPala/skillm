@@ -35,7 +35,7 @@ import time
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 
 if sys.platform != "win32":
@@ -940,6 +940,9 @@ register_command_meta(
 
 # --- Data ---
 
+# Skill.source of a skill found only in a project root install folder (R19)
+SOURCE_PROJECT = "project"
+
 
 @dataclass
 class Skill:
@@ -956,8 +959,12 @@ class Skill:
 
     @property
     def origin(self) -> str:
-        """`third-party` for a library skill, `own` for every other (Terms, D99)."""
-        return "third-party" if self.source == "library" else "own"
+        """`third-party` for a library skill, `project` for one found only in the
+        project root's install folders (a cloned repo controls them, R19), `own` for
+        every other (Terms, D99)."""
+        if self.source == "library":
+            return "third-party"
+        return "project" if self.source == SOURCE_PROJECT else "own"
 
 
 # --- Core ---
@@ -1225,7 +1232,7 @@ def _skill_priority(skill: Skill) -> tuple[int, int]:
     Owned (non-library) skills win over library. Within same source,
     longer SKILL.md wins (more content = more complete).
     """
-    source_rank = 0 if skill.source != "library" else 1
+    source_rank = {"library": 1, SOURCE_PROJECT: 2}.get(skill.source, 0)
     skill_file = skill.path / "SKILL.md"
     size = skill_file.stat().st_size if skill_file.is_file() else 0
     return (source_rank, -size)
@@ -9681,33 +9688,37 @@ def _folder_entries(folder: Path) -> list[Path]:
 
 
 def _extra_candidates(name: str, known: set[str]) -> list[Skill]:
-    """Skills called `name` on a shelf or in an install folder that the three roots
-    do not hold: they count as own (R19). A library skill is never found this way."""
-    places: list[Path] = []
+    """Skills on a shelf or in an install folder, matched by the entry's name and never
+    by the `name` in a SKILL.md, since a cloned repo controls the project install
+    folders (R19). They count as own, or as `project` below the project root. A
+    library skill is never found this way."""
+    places: list[tuple[Path, str]] = []
     state = load_shelf_state()
     if isinstance(state, ShelfState) and name in state.entries:
-        places.append(Path(state.entries[name].folder))
-    for _scope, folder in _scope_folders():
-        places += _folder_entries(folder)
+        places.append((Path(state.entries[name].folder), "local"))
+    for scope, folder in _scope_folders():
+        source = SOURCE_PROJECT if scope == "project" else "local"
+        places += [(e, source) for e in _folder_entries(folder) if e.name == name]
     found: list[Skill] = []
-    for place in places:
+    for place, source in places:
         real = _real(place)
         if real in known or _inside_managed_copies(real) or not os.path.isdir(real):
             continue
         skill = find_skill(Path(real))
-        if skill is not None and name in (skill.name, place.name):
+        if skill is not None:
             known.add(real)
-            found.append(skill)
+            found.append(replace(skill, name=name, source=source))
     return found
 
 
 def find_candidates(name: str) -> list[Skill]:
-    """Every skill the lookup rule sees under `name` (R19): the sources folder, the
-    rescued folder, the library, the shelves, and the global and project install
-    folders, one entry per real folder."""
+    """The skills the lookup rule sees under `name` (R19): those of the sources
+    folder, the rescued folder and the library; only when there is none, the shelf
+    entry and the install folders' entries of that name, one per real folder."""
     found = [s for s in _scan_all_raw() if s.name == name]
-    known = {_real(s.path) for s in found}
-    return found + _extra_candidates(name, known)
+    if found:
+        return found
+    return _extra_candidates(name, set())
 
 
 def pick_skill(
@@ -9744,6 +9755,36 @@ def _install_command(skill: Skill) -> list[str]:
     if skill.name.startswith("-"):
         argv.append("--")
     return [*argv, skill.name]
+
+
+def _linked_vetted_copy(folder: Path) -> bool:
+    """Whether an install folder entry or a shelf entry links to this vetted copy."""
+    target = _real(folder)
+    state = load_shelf_state()
+    if isinstance(state, ShelfState) and any(
+        _real(e.folder) == target for e in state.entries.values()
+    ):
+        return True
+    return any(
+        _real(entry) == target
+        for _scope, root in _scope_folders()
+        for entry in _folder_entries(root)
+    )
+
+
+def _unrecorded_error(skill: Skill) -> CliError:
+    """R19b: the vetted copy is there but the lock holds no hash for it, so it cannot
+    be checked and is not handed out."""
+    argv = ["skillm", "doctor"]
+    return CliError(
+        KIND_NOT_INSTALLED,
+        f"'{skill.name}' is installed, but its vetted copy has no recorded hash; "
+        "run `skillm doctor`",
+        hint="Without a recorded hash the copy cannot be checked, so nothing is "
+        "handed out",
+        next_argv=argv,
+        context={"skill": skill.name},
+    )
 
 
 def _not_vetted_error(skill: Skill, record: ModelScanRecord | None) -> CliError:
@@ -9815,6 +9856,8 @@ def _vetted_folder(skill: Skill) -> Path | CliError:
         )
     record = entry.vetted if entry else None
     if entry is None or record is None:
+        if _linked_vetted_copy(folder):
+            return _unrecorded_error(skill)
         return _not_vetted_error(skill, entry.model_scan if entry else None)
     state = check_vetted_copy(folder, record.sha256)
     return folder if state == "ok" else _changed_error(skill, state)
@@ -10684,10 +10727,10 @@ def doctor_items() -> list[DoctorItem]:
 
 
 def doctor_document(items: Sequence[DoctorItem]) -> dict[str, object]:
-    """`doctor --json` (R44): the items, with their counts."""
+    """`doctor --json` (R44): the checks, with the counts of problems and notes."""
     problems = sum(1 for i in items if i.severity == SEVERITY_PROBLEM)
     return {
-        "items": [i.as_dict() for i in items],
+        "checks": [i.as_dict() for i in items],
         "problems": problems,
         "notes": len(items) - problems,
     }
@@ -10699,7 +10742,7 @@ def _item_line(item: Mapping[str, Any]) -> str:
 
 
 def _doctor_text(doc: Mapping[str, Any]) -> str:
-    items: list[dict[str, Any]] = doc["items"]
+    items: list[dict[str, Any]] = doc["checks"]
     problems = [i for i in items if i["severity"] == SEVERITY_PROBLEM]
     notes = [i for i in items if i["severity"] == SEVERITY_NOTE]
     lines = [""]
@@ -10789,7 +10832,7 @@ _ROW_REQUIRED = [
 ]
 _SKILL_ROW_PROPERTIES: dict[str, object] = {
     "name": {"type": "string"},
-    "origin": {"type": "string", "enum": ["own", "third-party"]},
+    "origin": {"type": "string", "enum": ["own", "third-party", "project"]},
     "source": {"type": "string"},
     "folder": _NULL_STR,
     "tier": {
@@ -10872,9 +10915,9 @@ _INFO_SCHEMA: dict[str, object] = {
 }
 _DOCTOR_SCHEMA: dict[str, object] = {
     "type": "object",
-    "required": ["items", "problems", "notes"],
+    "required": ["checks", "problems", "notes"],
     "properties": {
-        "items": {
+        "checks": {
             "type": "array",
             "items": {
                 "type": "object",
@@ -10906,7 +10949,7 @@ register_command_meta(
             "properties": {
                 "name": {"type": "string"},
                 "path": {"type": "string"},
-                "origin": {"type": "string", "enum": ["own", "third-party"]},
+                "origin": {"type": "string", "enum": ["own", "third-party", "project"]},
             },
         },
         output_description=(
@@ -11220,7 +11263,7 @@ _ROW_SCHEMA: dict[str, object] = {
         "tier": {"type": "string", "enum": ["installed", "shelved", "leftover"]},
         "shelf": {"type": ["string", "null"]},
         "leftover": {"type": "boolean"},
-        "origin": {"type": "string", "enum": ["own", "third-party"]},
+        "origin": {"type": "string", "enum": ["own", "third-party", "project"]},
         "description": {"type": ["string", "null"]},
         "folder": {"type": "string"},
         "real_folder": {"type": "boolean"},

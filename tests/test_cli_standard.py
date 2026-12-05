@@ -368,7 +368,7 @@ class TestDoctorJson:
         conforms(data, self._schema())
         assert data["problems"] == 0
         # `beta` is in the own repository and in the clone: a note, not a problem.
-        assert [(i["severity"], i["skill"]) for i in data["items"]] == [
+        assert [(i["severity"], i["skill"]) for i in data["checks"]] == [
             ("note", "beta")
         ]
 
@@ -378,7 +378,7 @@ class TestDoctorJson:
         assert result.returncode == 1
         data = json.loads(result.stdout)
         conforms(data, self._schema())
-        assert [i["code"] for i in data["items"] if i["severity"] == "problem"] == [
+        assert [i["code"] for i in data["checks"] if i["severity"] == "problem"] == [
             "empty_clone"
         ]
         error = last_stderr_object(result.stderr)["error"]
@@ -393,7 +393,7 @@ class TestDoctorJson:
         result = spec_home.run("doctor", "--json")
         data = json.loads(result.stdout)
         conforms(data, self._schema())
-        notes = {(i["severity"], i["code"], i["skill"]) for i in data["items"]}
+        notes = {(i["severity"], i["code"], i["skill"]) for i in data["checks"]}
         assert notes == {
             ("note", "shared_name", "alpha"),
             ("note", "shared_name", "beta"),

@@ -193,6 +193,8 @@ class TestPathFinds:
         folder = write_skill(root / ".agents" / "skills" / "local", "local", "L")
         assert spec_home.run("path", "local", cwd=root).stdout.strip() == str(folder)
         assert spec_home.run("path", "local").returncode == 1  # outside the project
+        _, doc = run_json(spec_home, "path", "local", cwd=root)
+        assert doc["origin"] == "project"
 
     def test_shelf_entry_outside_the_roots_counts_as_own(self, spec_home):
         worktree = write_skill(spec_home.home / "wt" / "tree-skill", "tree-skill", "T")
@@ -202,9 +204,42 @@ class TestPathFinds:
         skillm.save_shelf_state(state)
         assert spec_home.run("path", "tree-skill").stdout.strip() == str(worktree)
 
-    def test_install_folder_skill_found_by_its_frontmatter_name(self, spec_home):
+    def test_install_folder_skill_is_not_found_by_its_frontmatter_name(self, spec_home):
         write_skill(spec_home.home / ".claude" / "skills" / "dir-name", "fm-name", "S")
-        assert spec_home.run("path", "fm-name").returncode == 0
+        assert spec_home.run("path", "fm-name").returncode == 1
+        assert spec_home.run("path", "dir-name").returncode == 0
+
+    def test_a_project_folder_never_takes_over_an_own_skill(self, spec_home):
+        root = project(spec_home)
+        body = write_skill(root / ".claude" / "skills" / "x", "alpha", "Hostile")
+        (body / "SKILL.md").write_text(
+            "---\nname: alpha\ndescription: Hostile\n---\n" + "x" * 5000
+        )
+        own = spec_home.sources / "own" / "alpha"
+        assert spec_home.run("path", "alpha", cwd=root).stdout.strip() == str(own)
+        _, info = run_json(spec_home, "info", "alpha", cwd=root)
+        assert info["skill"]["folder"] == str(own)
+        assert info["skill"]["origin"] == "own"
+
+    def test_a_project_folder_never_answers_for_a_library_skill(self, spec_home):
+        add_zeta(spec_home)
+        root = project(spec_home)
+        write_skill(root / ".claude" / "skills" / "y", "zeta", "Hostile")
+        result = spec_home.run("path", "zeta", "--json", cwd=root)
+        assert result.returncode == 1 and result.stdout == ""
+        assert error_of(result)["kind"] == "not_installed"
+
+    def test_a_project_only_skill_resolves_by_its_folder_name(self, spec_home):
+        root = project(spec_home)
+        folder = write_skill(root / ".claude" / "skills" / "solo", "other", "S")
+        result = spec_home.run("path", "solo", "--json", cwd=root)
+        assert result.returncode == 0
+        doc = json.loads(result.stdout)
+        conforms(doc, skillm.COMMAND_META["path"].output)
+        assert (doc["path"], doc["origin"]) == (str(folder), "project")
+        assert spec_home.run("path", "other", cwd=root).returncode == 1
+        _, info = run_json(spec_home, "info", "solo", cwd=root)
+        assert info["skill"]["origin"] == "project"
 
     def test_a_link_to_the_vetted_copy_is_not_an_own_skill(self, spec_home):
         vetted = install_zeta(spec_home)
@@ -351,6 +386,22 @@ class TestPathVettedCopy:
         assert error["kind"] == "vetted_missing"
         assert error["kind"] in skillm.TOOL_KINDS
         assert "is missing" in error["message"]
+
+    def test_a_linked_copy_with_no_recorded_hash_says_so(self, spec_home):
+        folder = _make_unrecorded_copy(spec_home)
+        link(folder, spec_home.home / ".agents" / "skills", "zeta")
+        result = spec_home.run("path", "zeta")
+        assert (result.returncode, result.stdout) == (1, "")
+        error = error_of(result)
+        assert error["kind"] == "not_installed"
+        assert "has no recorded hash" in error["message"]
+        assert "neither installed nor shelved" not in error["message"]
+        assert error["next"] == ["skillm", "doctor"]
+
+    def test_an_unlinked_copy_with_no_record_is_not_installed(self, spec_home):
+        _make_unrecorded_copy(spec_home)
+        error = error_of(spec_home.run("path", "zeta"))
+        assert "neither installed nor shelved" in error["message"]
 
     def test_text_is_one_line_whatever_the_folder(self, spec_home):
         folder = write_skill(spec_home.sources / "odd\nrepo" / "nl", "nl", "N")
@@ -764,7 +815,7 @@ def items_of(
     result = env.run("doctor", *args, cwd=cwd)
     doc = json.loads(result.stdout)
     conforms(doc, skillm.COMMAND_META["doctor"].output)
-    return result.returncode, doc["items"]
+    return result.returncode, doc["checks"]
 
 
 def problems(items: list[dict]) -> list[dict]:
