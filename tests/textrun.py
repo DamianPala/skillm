@@ -6,14 +6,19 @@ stdout; stdin and stderr stay pipes, so errors are still the JSON object of F2b.
 """
 
 import os
-import pty
 import subprocess
 import sys
 
+import pytest
 from conftest import SKILLM, HomeEnv
 
 
 def run_text(env: HomeEnv, *args: str) -> subprocess.CompletedProcess[str]:
+    # `pty` is POSIX only: imported here, so the test modules still load elsewhere
+    if os.name != "posix":
+        pytest.skip("the text view needs a pseudo-terminal")
+    import pty
+
     master, slave = pty.openpty()
     try:
         proc = subprocess.Popen(

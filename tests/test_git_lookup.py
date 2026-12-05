@@ -2,6 +2,7 @@
 name, so a `git` in the current directory or a relative PATH entry never runs)."""
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -19,7 +20,8 @@ class TestGitIsFoundInAbsolutePathEntriesOnly:
         planted.mkdir()
         marker = tmp_path / "ran"
         stub = planted / "git"
-        stub.write_text(f"#!/bin/sh\ntouch {marker}\n")
+        # absolute interpreter: with only relative PATH entries a `touch` is not found
+        stub.write_text(f"#!{sys.executable}\nopen({str(marker)!r}, 'w').close()\n")
         stub.chmod(0o755)
         monkeypatch.chdir(planted)
         monkeypatch.setenv("PATH", os.pathsep.join([".", "", "relative-bin"]))
@@ -48,6 +50,7 @@ class TestGitIsFoundInAbsolutePathEntriesOnly:
     def test_the_remote_url_lookup_does_not_run_it_either(
         self, only_relative_path, bare_home
     ):
+        (bare_home.library / "lib" / ".git").mkdir(parents=True)  # reach the git call
         skill = skillm.Skill(
             name="x", path=bare_home.library / "lib" / "x", description="d"
         )
