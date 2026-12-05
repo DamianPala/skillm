@@ -255,32 +255,26 @@ class TestRemoveLock:
     def _lock(self, env: HomeEnv) -> Path:
         return env.skillm_dir / "lock.json"
 
+    def _write(self, env: HomeEnv, keys: list[str]) -> None:
+        entry = {"repo_url": "https://example.invalid/x.git"}
+        data = {"version": 1, "skills": {key: entry for key in keys}}
+        self._lock(env).write_text(json.dumps(data))
+
     def test_only_the_clone_prefix_is_dropped(self, bare_home: HomeEnv):
         clone = bare_home.library / "lib"
         write_skill(clone / "skills", "skills", "named like the lock member")
         write_skill(clone / "beta", "beta", "d")
-        lock = {
-            "version": 1,
-            "skills": {
-                "lib/skills": {"h": 1},
-                "lib/beta": {"h": 2},
-                "lib2/beta": {"h": 3},
-                "beta": {"h": 4},
-            },
-            "skills-extra": {"keep": True},
-        }
-        self._lock(bare_home).write_text(json.dumps(lock))
+        self._write(
+            bare_home, ["lib/skills", "lib/beta", "lib2/beta", "libb/skills", "beta/x"]
+        )
         assert _remove("lib") == 0
         left = json.loads(self._lock(bare_home).read_text())
-        assert left == {
-            "version": 1,
-            "skills": {"lib2/beta": {"h": 3}, "beta": {"h": 4}},
-            "skills-extra": {"keep": True},
-        }
+        assert sorted(left["skills"]) == ["beta/x", "lib2/beta", "libb/skills"]
+        assert left["version"] == 1
 
     def test_the_lock_is_written_atomically_with_mode_0600(self, bare_home: HomeEnv):
         write_skill(bare_home.library / "lib" / "delta", "delta", "d")
-        self._lock(bare_home).write_text(json.dumps({"skills": {"lib/delta": {}}}))
+        self._write(bare_home, ["lib/delta"])
         self._lock(bare_home).chmod(0o644)
         assert _remove("lib") == 0
         assert stat.S_IMODE(self._lock(bare_home).stat().st_mode) == 0o600
@@ -291,6 +285,23 @@ class TestRemoveLock:
         self._lock(bare_home).write_text("{broken")
         assert _remove("lib") == 1
         assert (bare_home.library / "lib").is_dir()
+        assert self._lock(bare_home).read_text() == "{broken"
+
+    def test_a_lock_in_the_old_free_form_refuses(self, bare_home: HomeEnv):
+        write_skill(bare_home.library / "lib" / "delta", "delta", "d")
+        self._lock(bare_home).write_text(json.dumps({"skills": {"lib/delta": {}}}))
+        assert _remove("lib") == 1
+        assert (bare_home.library / "lib").is_dir()
+
+    def test_a_source_link_is_removed_whatever_the_lock_holds(
+        self, bare_home: HomeEnv, tmp_path: Path
+    ):
+        own = tmp_path / "own"
+        write_skill(own / "delta", "delta", "d")
+        _link(bare_home.sources / "own", own)
+        bare_home.skillm_dir.mkdir(parents=True, exist_ok=True)
+        self._lock(bare_home).write_text("{broken")
+        assert _remove("own") == 0
         assert self._lock(bare_home).read_text() == "{broken"
 
 

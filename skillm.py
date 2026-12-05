@@ -183,6 +183,27 @@ def append_action_log(
         os.close(fd)
 
 
+def read_action_log() -> list[dict[str, Any]]:
+    """The action log's records, oldest first (R26a).
+
+    A missing log is an empty list and a malformed line is skipped. A log that exists
+    but cannot be read raises OSError, so a caller that needs every record can refuse.
+    """
+    try:
+        text = get_paths().action_log.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return []
+    records: list[dict[str, Any]] = []
+    for line in text.splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            records.append(record)
+    return records
+
+
 IGNORED_DIRS = {
     "_router",
     "_dev",
@@ -1092,6 +1113,8 @@ def managed_folder_problems() -> list[str]:
 
 
 def find_skill(dir_path: Path) -> Skill | None:
+    if _is_git_name(dir_path.name):
+        return None
     skill_file = dir_path / "SKILL.md"
     in_library = _in_library(dir_path)
     if in_library and (skill_file.is_symlink() or library_chain_problem()):
@@ -1133,6 +1156,8 @@ def scan_tree(base: Path, depth: int = 0, max_depth: int = 3) -> list[Skill]:
     skills: list[Skill] = []
     for item in sorted(base.iterdir()):
         if not item.is_dir() or item.name in IGNORED_DIRS or item.name.startswith("."):
+            continue
+        if _is_git_name(item.name):
             continue
         if skip_links and item.is_symlink():
             continue
@@ -2577,26 +2602,19 @@ def _logged_install_folders() -> tuple[list[Path], list[str]]:
     A missing log is fine; one that exists but cannot be read is reported, since
     the check would otherwise miss the projects it names.
     """
-    log_file = get_paths().action_log
     try:
-        text = log_file.read_text(encoding="utf-8", errors="replace")
-    except FileNotFoundError:
-        return [], []
+        records = read_action_log()
     except OSError as err:
+        log_file = get_paths().action_log
         return [], [
             f"  cannot read the action log {home_short(log_file)}: {err.strerror}"
         ]
     folders: list[Path] = []
-    for line in text.splitlines():
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(record, dict) or record.get("action") != "install":
-            continue
+    for record in records:
         folder = record.get("folder")
-        if isinstance(folder, str) and os.path.isabs(folder):
-            folders.append(Path(os.path.normpath(folder)))
+        if record.get("action") == "install" and isinstance(folder, str):
+            if os.path.isabs(folder):
+                folders.append(Path(os.path.normpath(folder)))
     return folders, []
 
 
@@ -2724,46 +2742,9 @@ def _remove_blockers(roots: list[Path], shelf_strings: set[str]) -> list[str]:
     return blockers
 
 
-def _load_lock() -> dict | None:
-    """The lock file as a dict; empty without a file, None when it cannot be read."""
-    lock_file = get_paths().lock_file
-    if not lock_file.is_file():
-        return {}
-    try:
-        data = json.loads(lock_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
-
-
-def _drop_lock_entries(lock: dict, clone: str) -> bool:
-    """Delete the clone's keys, `<clone>/<skill>`, from `lock["skills"]` (R32, F5).
-
-    `clone` is one validated folder name; the match is its exact prefix, never a
-    name read from a frontmatter. True when anything went.
-    """
-    skills = lock.get("skills")
-    if not isinstance(skills, dict):
-        return False
-    doomed = [k for k in skills if isinstance(k, str) and k.startswith(f"{clone}/")]
-    for key in doomed:
-        del skills[key]
-    return bool(doomed)
-
-
-def _write_lock(lock: dict) -> None:
-    """Write the lock file atomically with mode 0600 (temp file, then replace)."""
-    lock_file = get_paths().lock_file
-    tmp = lock_file.with_name(lock_file.name + ".tmp")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-    with os.fdopen(os.open(tmp, flags, 0o600), "w", encoding="utf-8") as handle:
-        handle.write(json.dumps(lock, indent=2, ensure_ascii=False) + "\n")
-    os.replace(tmp, lock_file)
-
-
 def skills_in_folder(folder: Path) -> list[Skill]:
     """The skills inside one top-level entry of a root: itself, or those below it (R1)."""
-    if folder.is_symlink() and _in_library(folder):
+    if _is_git_name(folder.name) or (folder.is_symlink() and _in_library(folder)):
         return []
     own = find_skill(folder)
     return [own] if own else scan_tree(folder, max_depth=2)
@@ -2794,20 +2775,45 @@ def _in_use(name: str, roots: list[Path]) -> bool | None:
     return bool(blockers)
 
 
-def _drop_clone_extras(name: str, vetted: Path, lock: dict) -> bool:
-    """Trash the clone's vetted copies and drop its lock entries (R50)."""
-    if vetted.exists() or vetted.is_symlink():
-        if not make_writable(vetted) or not trash_path(vetted):
-            return False
-    if _drop_lock_entries(lock, name):
-        _write_lock(lock)
-    return True
+def _vetted_skills_of(clone: str) -> list[str]:
+    """The skill folders under `vetted/<clone>`, listed without following a link."""
+    vetted = _open_vetted_root(create=False)
+    if vetted is None:
+        return []
+    with vetted:
+        try:
+            clone_dir = vetted.sub(clone)
+        except FileNotFoundError:
+            return []
+        with clone_dir:
+            return sorted(clone_dir.names())
+
+
+def _drop_clone_extras(clone: str) -> None:
+    """Drop the clone's vetted copies, then its lock entries, in one locked step (R50).
+
+    The copies go first, so a crash leaves an orphan folder rather than a lock entry
+    for a missing copy. Raises CopyError or LockFileError, leaving the lock file as it
+    was.
+    """
+    _check_name(clone, "clone")
+    with locked_lock() as lock:
+        for skill in _vetted_skills_of(clone):
+            drop_vetted_copy(clone, skill)
+        for key in [k for k in lock.skills if k.partition("/")[0] == clone]:
+            del lock.skills[key]
+        try:
+            os.rmdir(get_paths().vetted / clone)
+        except OSError:
+            pass
 
 
 def cmd_remove(args: argparse.Namespace) -> int:
     """Remove a source link or a library clone, refusing while it is in use (R50)."""
     name = args.name
-    found = _find_removable(name) if safe_folder_name(name) else None
+    found = None
+    if safe_folder_name(name) and not _is_git_name(name):
+        found = _find_removable(name)
     if not found:
         log.error(f"'{name}' not found in the sources folder or the library")
         return 1
@@ -2816,17 +2822,23 @@ def cmd_remove(args: argparse.Namespace) -> int:
         return 1
 
     vetted = get_paths().vetted / name if is_clone else None
-    lock = _load_lock() if is_clone else {}
-    if lock is None:
-        log.error("remove: the lock file cannot be read; nothing changed")
+    try:
+        if is_clone:
+            load_lock()  # an unreadable lock file stops remove before any change
+    except LockFileError as err:
+        log.error(f"remove: {err}; nothing changed")
         return 1
     skills = skills_in_folder(entry)
     if _in_use(name, _removal_roots(entry, vetted)) is not False:
         return 1
     names = [s.name for s in skills] or [name]
     # Extras first: a failure then leaves the clone in place, so a rerun finds it.
-    if vetted is not None and not _drop_clone_extras(name, vetted, lock):
-        return 1
+    if is_clone:
+        try:
+            _drop_clone_extras(name)
+        except (CopyError, LockFileError, OSError) as err:
+            log.error(f"remove: {err}; the clone is kept")
+            return 1
     if not trash_path(entry):
         return 1
     for skill_name in names:

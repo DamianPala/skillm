@@ -4,7 +4,6 @@ import argparse
 import json
 import logging
 import os
-import stat
 import subprocess
 from pathlib import Path
 
@@ -421,7 +420,7 @@ def _link(link: Path, target: Path) -> None:
 
 def _vetted_copy(env: HomeEnv, clone: str, skill: str) -> Path:
     folder = write_skill(env.skillm_dir / "vetted" / clone / skill, skill, "vetted")
-    for path in (folder / "SKILL.md", folder, folder.parent):
+    for path in (folder / "SKILL.md", folder):  # the clone folder stays writable
         path.chmod(path.stat().st_mode & ~0o222)
     return folder
 
@@ -496,16 +495,18 @@ class TestRemove:
         assert not target_dir.exists()
         assert spec_home.trash_calls() == [["--", str(target_dir)]]
 
-    def test_a_clone_goes_to_the_trash_with_vetted_copy_and_lock_entries(
+    def test_a_clone_goes_to_the_trash_and_its_vetted_copy_and_lock_entries_go(
         self, spec_home: HomeEnv
     ):
         _vetted_copy(spec_home, "lib", "delta")
+        _vetted_copy(spec_home, "other", "kappa")
+        entry = {"repo_url": "https://example.invalid/x.git"}
         lock = {
             "version": 1,
             "skills": {
-                "lib/delta": {"hash": "a"},
-                "lib/epsilon": {"hash": "b"},
-                "other/kappa": {"hash": "c"},
+                "lib/delta": entry,
+                "lib/epsilon": entry,
+                "other/kappa": entry,
             },
         }
         lock_file = spec_home.skillm_dir / "lock.json"
@@ -513,18 +514,29 @@ class TestRemove:
         assert _remove("lib") == 0
         assert not (spec_home.library / "lib").exists()
         assert not (spec_home.skillm_dir / "vetted" / "lib").exists()
+        assert (spec_home.skillm_dir / "vetted" / "other" / "kappa").is_dir()
         assert (spec_home.trash / "lib" / "delta" / "SKILL.md").is_file()
-        assert (spec_home.trash / "lib.1" / "delta" / "SKILL.md").is_file()
         left = json.loads(lock_file.read_text())
-        assert left == {"version": 1, "skills": {"other/kappa": {"hash": "c"}}}
+        assert list(left["skills"]) == ["other/kappa"]
 
-    def test_vetted_copy_is_restorable_not_just_gone(self, spec_home: HomeEnv):
-        vetted = _vetted_copy(spec_home, "lib", "delta")
-        assert not os.access(vetted, os.W_OK)
+    def test_a_clone_without_a_lock_file_removes_its_vetted_copy(
+        self, spec_home: HomeEnv
+    ):
+        _vetted_copy(spec_home, "lib", "delta")
         assert _remove("lib") == 0
-        trashed = spec_home.trash / "lib" / "delta"  # vetted copy goes first
-        assert (trashed / "SKILL.md").is_file()
-        assert trashed.stat().st_mode & stat.S_IWUSR
+        assert not (spec_home.skillm_dir / "vetted" / "lib").exists()
+
+    def test_a_linked_vetted_folder_refuses_and_changes_nothing(
+        self, spec_home: HomeEnv, tmp_path: Path
+    ):
+        outside = tmp_path / "outside"
+        write_skill(outside / "delta", "delta", "d")
+        vetted = spec_home.skillm_dir / "vetted"
+        vetted.mkdir(parents=True)
+        _link(vetted / "lib", outside)
+        assert _remove("lib") == 1
+        assert (spec_home.library / "lib" / "delta").is_dir()
+        assert (outside / "delta" / "SKILL.md").is_file()
 
     def test_the_change_is_logged_once_per_skill(self, spec_home: HomeEnv):
         assert _remove("lib") == 0
