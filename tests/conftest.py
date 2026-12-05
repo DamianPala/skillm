@@ -68,8 +68,9 @@ print("stub scanner: ok")
 
 SKILLJUDGE_STUB = """\
 #!{python}
-\"\"\"Stub skilljudge: `scan` gives block/2 for beta, incomplete/3 for epsilon,
-pass/0 otherwise; `hash` prints a hash of the folder's file contents.\"\"\"
+\"\"\"Stub skilljudge: `scan` gives block/2 for beta, incomplete/3 for epsilon and for a
+folder without SKILL.md (reason missing_skill_md), pass/0 otherwise; `hash` prints a
+hash of the folder's file contents.\"\"\"
 import hashlib
 import json
 import re
@@ -113,11 +114,15 @@ if args[0] == "hash":
     sys.exit(0)
 name = skill_name(folder)
 verdict = {{"beta": "block", "epsilon": "incomplete"}}.get(name, "pass")
+if not (folder / "SKILL.md").is_file():
+    verdict = "incomplete"  # like the real tool: a folder without SKILL.md
 arm = {{"findings": [], "notes": [], "incomplete_reason": None}}
 if verdict == "block":
     arm["findings"] = ["stub finding for " + name]
 if verdict == "incomplete":
-    arm["incomplete_reason"] = "oversize"
+    arm["incomplete_reason"] = (
+        "oversize" if (folder / "SKILL.md").is_file() else "missing_skill_md"
+    )
 if verdict == "pass":
     arm["notes"] = ["stub note for " + name]
 print(json.dumps({{

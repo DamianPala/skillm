@@ -4,7 +4,7 @@
 Manages per-project and global skill installation and the skill library.
 
 Discovery:    list, info
-Install:      install, uninstall
+Install:      install, uninstall, confirm
 Shelves:      shelve, unshelve
 Library:      add, remove, update
 Infra:        doctor, schema
@@ -309,7 +309,12 @@ STANDARD_KINDS = frozenset(
 )
 # Tool-defined kinds (unprefixed, never one of STANDARD_KINDS).
 KIND_ISSUES_FOUND = "issues_found"  # doctor found problems
-TOOL_KINDS = frozenset({KIND_ISSUES_FOUND})
+KIND_SCAN_BLOCKED = "scan_blocked"  # a scan refused the skill; no confirmation helps
+KIND_SCAN_FLAGGED = "scan_flagged"  # a warn or incomplete result waits for the owner
+KIND_SCAN_FAILED = "scan_failed"  # a scan gave no result; retry, nothing was stored
+TOOL_KINDS = frozenset(
+    {KIND_ISSUES_FOUND, KIND_SCAN_BLOCKED, KIND_SCAN_FLAGGED, KIND_SCAN_FAILED}
+)
 
 # R46: the line every `--yes` refusal carries, so an agent asks the owner first.
 ASK_OWNER_LINE = "ask the owner in this conversation before re-running with `--yes`"
@@ -813,6 +818,7 @@ _LINK_CALL_SCHEMA: dict[str, object] = {
                     "ok": {"type": "boolean"},
                     "target": {"type": "string"},
                     "unshelved_from": {"type": "string"},
+                    "notes": {"type": "array", "items": {"type": "string"}},
                     "links": {"type": "array", "items": _LINK_RESULT_SCHEMA},
                     "error": {
                         "type": "object",
@@ -820,6 +826,7 @@ _LINK_CALL_SCHEMA: dict[str, object] = {
                         "properties": {
                             "kind": {"type": "string"},
                             "message": {"type": "string"},
+                            "hint": {"type": "string"},
                         },
                     },
                 },
@@ -832,6 +839,7 @@ register_command_meta(
     "install",
     CommandMeta(
         effects="idempotent",
+        confirm=True,
         output=_LINK_CALL_SCHEMA,
         output_description=(
             "One entry per named skill, each with one link result per install "
@@ -839,7 +847,39 @@ register_command_meta(
             "replaced, would_replace, not_a_link, failed; `not_a_link` is a "
             "warning, not a failure); also written when a skill failed."
         ),
-        exit_codes={"1": "failure: at least one named skill failed (R10a)"},
+        exit_codes={
+            "1": "failure: at least one named skill failed (R10a), or a library "
+            "skill was named without --yes (R46)"
+        },
+    ),
+)
+register_command_meta(
+    "confirm",
+    CommandMeta(
+        effects="idempotent",
+        confirm=True,
+        output={
+            "type": "object",
+            "required": ["skill", "verdict", "changed", "dry_run"],
+            "properties": {
+                "skill": {"type": "string"},
+                "verdict": {
+                    "type": "string",
+                    "enum": ["pass", "warn", "block", "incomplete"],
+                },
+                "confirmed_at": {"type": ["string", "null"]},
+                "changed": {"type": "boolean"},
+                "dry_run": {"type": "boolean"},
+            },
+        },
+        output_description=(
+            "The confirmation of the skill's last stored warn or incomplete scan "
+            "result; `changed` is false when it was already confirmed or under "
+            "--dry-run."
+        ),
+        exit_codes={
+            "1": "failure: no stored result to confirm, a pass or a block, or no --yes"
+        },
     ),
 )
 register_command_meta(
@@ -1686,30 +1726,6 @@ def cmd_info(args: argparse.Namespace) -> int:
 # --- Commands: Install / Uninstall ---
 
 
-def run_security_scan(skill_path: Path) -> tuple[bool, str]:
-    """Run security scan on a skill. Returns (passed, output)."""
-    if not shutil.which("uvx"):
-        return True, ""  # skip scan if uvx unavailable
-    result = subprocess.run(
-        [
-            "uvx",
-            "--from",
-            SCANNER_PKG,
-            SCANNER_BIN,
-            "scan",
-            str(skill_path),
-            "--fail-on-severity",
-            "medium",
-            "--format",
-            "summary",
-        ],
-        capture_output=True,
-        text=True,
-    )
-    output = result.stdout + result.stderr
-    return result.returncode == 0, output.strip()
-
-
 def resolve_skill(name: str, from_repo: str | None) -> Skill | CliError:
     """Resolve a skill name to one skill by the shared-name rule (R3, R3a, R3b).
 
@@ -1763,35 +1779,25 @@ def _shared_name_error(name: str, matches: list[Skill]) -> CliError:
 
 @dataclass(frozen=True)
 class TargetOptions:
-    """What `prepare_target` needs from the command line."""
+    """What `prepare_target` and the scan gate need from the command line."""
 
-    force: bool = False
-
-
-def _prepare_library_target(skill: Skill, opts: TargetOptions) -> Path | CliError:
-    """The prototype's library path: scan the clone's own folder, then link it.
-
-    Slice 6 replaces this function with the vetted-copy flow (R34, R35, R10 to
-    R10k); nothing else in the install commands changes when it does.
-    """
-    if not opts.force:
-        passed, output = run_security_scan(skill.path)
-        if not passed:
-            hint = "Use --force to install anyway"
-            return CliError(
-                KIND_OPERATION_FAILED,
-                f"'{skill.name}': the security scan found issues (MEDIUM+), skipped",
-                hint=f"{output}\n{hint}" if output else hint,
-                context={"scan_output": output},
-            )
-    return skill.path.resolve()
+    force: bool = False  # skip both scans (R10, R10b)
+    confirm: bool = False  # --confirm: confirm a stored flagged result this run reuses
+    eu: bool = False  # --eu: the model scan goes to OpenRouter's EU endpoint (R10e)
+    command: str = "install"  # the command a printed `--confirm --yes` repeats
+    repeat_flags: tuple[str, ...] = ()  # the flags of this run the repeat carries
 
 
 def prepare_target(skill: Skill, opts: TargetOptions) -> Path | CliError:
     """The folder an install folder links to: an own skill's resolved real folder
-    (R7); for a library skill whatever `_prepare_library_target` makes ready."""
+    (R7); for a library skill its vetted copy, made by the scan gate (R10 to R35).
+
+    A library skill needs `--yes` (R46): the gate refuses without it, and the caller
+    asks the owner first with `require_library_yes`.
+    """
     if skill.source == "library":
-        return _prepare_library_target(skill, opts)
+        outcome = scan_gate(skill, opts)
+        return outcome.error or outcome.target  # type: ignore[return-value]
     return skill.path.resolve()
 
 
@@ -1908,6 +1914,7 @@ class SkillResult:
     error: CliError | None = None
     links: list[LinkResult] = field(default_factory=list)
     unshelved_from: str | None = None  # the topic a global install took it off (R11d)
+    notes: list[str] = field(default_factory=list)  # scan results, left-out links
 
     @property
     def failure(self) -> CliError | None:
@@ -1930,9 +1937,17 @@ class SkillResult:
             data["target"] = str(self.target)
         if self.unshelved_from is not None:
             data["unshelved_from"] = self.unshelved_from
+        if self.notes:
+            data["notes"] = list(self.notes)
         failure = self.failure
         if failure:
-            data["error"] = {"kind": failure.kind, "message": failure.message}
+            error: dict[str, object] = {
+                "kind": failure.kind,
+                "message": failure.message,
+            }
+            if failure.hint:
+                error["hint"] = failure.hint
+            data["error"] = error
         return data
 
 
@@ -2086,15 +2101,33 @@ def _failure_error(command: str, results: list[SkillResult]) -> CliError | None:
     return CliError(
         kind,
         f"{command} failed for {len(failed)} of {len(results)} skills",
-        hint="\n".join(f"{name}: {err.message}" for name, err in failed if err),
+        hint="\n".join(_failed_lines(failed)),
         context={
             "failed": [
-                {"skill": name, "kind": err.kind, "message": err.message}
+                {
+                    "skill": name,
+                    "kind": err.kind,
+                    "message": err.message,
+                    **({"hint": err.hint} if err.hint else {}),
+                }
                 for name, err in failed
                 if err
             ]
         },
     )
+
+
+def _failed_lines(failed: Sequence[tuple[str, CliError | None]]) -> list[str]:
+    """One line per failed skill, with its hint (the findings, the command that
+    confirms a flagged result) indented below it."""
+    lines: list[str] = []
+    for name, err in failed:
+        if err is None:
+            continue
+        lines.append(f"{name}: {err.message}")
+        if err.hint:
+            lines.extend(f"  {line}" for line in err.hint.splitlines())
+    return lines
 
 
 _LINK_TEXT = {
@@ -2132,6 +2165,7 @@ def _report(
     failure = _failure_error(command, results)
     count = sum(1 for r in results for link in r.links if link.status in done_statuses)
     lines = [line for r in results for line in _link_lines(r)]
+    lines += [f"{r.skill}: {note}" for r in results for note in r.notes]
     if count:
         lines.append(f"{done_word} {count} link(s) in the {scope.label} scope")
     elif command == "uninstall":
@@ -2146,39 +2180,82 @@ def _report(
     return fail(failure) if failure else EXIT_OK
 
 
+def _library_install(skill: Skill, opts: TargetOptions, dry_run: bool) -> SkillResult:
+    """The target and notes of one library skill: through the scan gate, or for a
+    `--dry-run` a preview that runs no scanner and writes nothing (R46)."""
+    if dry_run:
+        preview = scan_preview(skill, opts)
+        target = vetted_path(preview.clone, skill.name) if preview.clone else None
+        return SkillResult(skill.name, target=target, notes=[preview.dry_run_note()])
+    outcome = scan_gate(skill, opts)
+    if outcome.error:
+        return SkillResult(skill.name, error=outcome.error, notes=list(outcome.notes))
+    return SkillResult(skill.name, target=outcome.target, notes=list(outcome.notes))
+
+
 def _install_one(
     name: str,
-    from_repo: str | None,
+    resolved: Skill | CliError,
     opts: TargetOptions,
     scope: InstallScope,
     dry_run: bool,
 ) -> SkillResult:
-    skill = resolve_skill(name, from_repo)
-    if isinstance(skill, CliError):
-        return SkillResult(name, error=skill)
-    target = prepare_target(skill, opts)
-    if isinstance(target, CliError):
-        return SkillResult(name, error=target)
+    if isinstance(resolved, CliError):
+        return SkillResult(name, error=resolved)
+    skill = resolved
+    if skill.source == "library":
+        gated = _library_install(skill, opts, dry_run)
+        if gated.error or gated.target is None:
+            return SkillResult(name, error=gated.error, notes=gated.notes)
+        target, notes = gated.target, gated.notes
+    else:
+        target, notes = skill.path.resolve(), []
     off = (
         take_off_shelf(skill.name, target, dry_run) if scope.label == "global" else None
     )
     if isinstance(off, CliError):  # R11d
-        return SkillResult(name, error=off)
+        return SkillResult(name, error=off, notes=notes)
     links = install_into_folders(skill.name, target, scope.folders, dry_run=dry_run)
     return SkillResult(
-        name, target=target, links=links, unshelved_from=off.topic if off else None
+        name,
+        target=target,
+        links=links,
+        notes=notes,
+        unshelved_from=off.topic if off else None,
     )
+
+
+def _repeat_flags(args: argparse.Namespace) -> tuple[str, ...]:
+    """The flags of this run that the printed `--confirm --yes` command repeats."""
+    flags: list[str] = []
+    if args.project:
+        flags.append("--project")
+    if args.agent:
+        flags += ["--agent", args.agent]
+    if args.eu:
+        flags.append("--eu")
+    return tuple(flags)
 
 
 def cmd_install(args: argparse.Namespace) -> int:
     scope = resolve_scope(project=args.project, agent=args.agent)
     if isinstance(scope, CliError):
         return fail(scope)
-    opts = TargetOptions(force=args.force)
+    opts = TargetOptions(
+        force=args.force,
+        confirm=args.confirm,
+        eu=args.eu,
+        repeat_flags=_repeat_flags(args),
+    )
     dry_run = run_context().dry_run
+    names = list(dict.fromkeys(args.skills))
+    resolved = [resolve_skill(name, args.from_repo) for name in names]
+    library = [s for s in resolved if isinstance(s, Skill) and s.source == "library"]
+    if library:
+        require_library_yes("install", library, opts)  # R46, before any change
     results = [
-        _install_one(name, args.from_repo, opts, scope, dry_run)
-        for name in dict.fromkeys(args.skills)
+        _install_one(name, skill, opts, scope, dry_run)
+        for name, skill in zip(names, resolved, strict=True)
     ]
     done = "Would install" if dry_run else "Installed"
     return _report(
@@ -2215,9 +2292,9 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
         SkillResult(n, links=uninstall_from_folders(n, scope.folders, dry_run=dry_run))
         for n in names
     ]
-    # TODO(s6): R9a, a library skill left with no link in the global install
-    # folders, the project root's install folders or the shelf link folder loses
-    # its vetted copy here (its lock entry keeps the scan results).
+    if not dry_run:  # R9a
+        for result in results:
+            result.notes += release_vetted_copies(result.skill)
     done = "Would remove" if dry_run else "Removed"
     return _report("uninstall", scope, results, done, (LINK_REMOVED, LINK_WOULD_REMOVE))
 
@@ -5598,11 +5675,755 @@ def skill_hash(folder: Path, timeout: float = 120.0) -> SkillHash:
     return SkillHash(sha, prompt, version)
 
 
-# --- Commands: Security ---
+# --- Scan gate (R10 to R10k, R32c, R32e, R35, R46, R9a) ---
+
+RULE_SCANNER_PACKAGE = "cisco-ai-skill-scanner"
+# One exact release (D100): 2.3.2 was the newest one the owner's intake rule accepts
+# when this slice was built; 2.3.3 was two days old.
+RULE_SCANNER_VERSION = "2.3.2"
+RULE_SCANNER_COMMAND = "skill-scanner"
+EU_BASE_URL = "https://eu.openrouter.ai"
+RULE_SCAN_TIMEOUT = 900.0  # seconds; the first run may fetch the pinned package
+MODEL_SCAN_TIMEOUT = 900.0
+MODEL_OUTPUT_MAX_BYTES = 1024 * 1024
+MODEL_ARMS_MAX = 16
+# skilljudge's exit codes and the verdict each one means (R10c).
+MODEL_EXIT_VERDICTS = {0: "pass", 1: "warn", 2: "block", 3: "incomplete"}
+_FINDING_CHARS = 400
+_FINDINGS_SHOWN = 20
+_ERROR_OUTPUT_CHARS = 4000
 
 
-SCANNER_PKG = "cisco-ai-skill-scanner"
-SCANNER_BIN = "skill-scanner"
+class ScanToolError(Exception):
+    """A scanner gave no usable result: the skill fails, the owner retries, and nothing
+    is stored (R10i)."""
+
+
+@dataclass(frozen=True)
+class GateOutcome:
+    """What the scan gate made of one library skill: its vetted copy, or why not."""
+
+    target: Path | None = None
+    error: CliError | None = None
+    notes: tuple[str, ...] = ()
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit] + " [cut]"
+
+
+def _as_text(value: object) -> str:
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def _stdio_run(command: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+    """Run a scanner with the caller's environment and no input; text is decoded
+    leniently, since it echoes a hostile skill."""
+    return subprocess.run(
+        command,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+    )
+
+
+# The two scanners
+
+
+def run_rule_scanner(folder: Path) -> tuple[bool, str]:
+    """Run the pinned rule-based scanner on a scanned copy (R10): (passed, output).
+
+    A scanner that cannot run, or is killed, is a failed call (nothing stored); any
+    other non-zero exit is the scanner's refusal.
+    """
+    exe = shutil.which("uvx")
+    if exe is None:
+        raise ScanToolError(
+            "uvx is not on PATH, so the rule-based scanner cannot run (install uv)"
+        )
+    command = [
+        exe,
+        "--from",
+        f"{RULE_SCANNER_PACKAGE}=={RULE_SCANNER_VERSION}",
+        RULE_SCANNER_COMMAND,
+        "scan",
+        str(folder),
+        "--fail-on-severity",
+        "medium",
+        "--format",
+        "summary",
+    ]
+    try:
+        done = _stdio_run(command, RULE_SCAN_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise ScanToolError(
+            f"the rule-based scanner did not finish within {RULE_SCAN_TIMEOUT:.0f} s"
+        ) from None
+    except OSError as exc:
+        raise ScanToolError(f"cannot run the rule-based scanner: {exc}") from exc
+    if done.returncode < 0:
+        raise ScanToolError(
+            f"the rule-based scanner was killed (signal {-done.returncode})"
+        )
+    return done.returncode == 0, cap_scan_output((done.stdout + done.stderr).strip())
+
+
+def _checked_arms(value: Any) -> dict[str, dict[str, Any]]:
+    """The arms of a scan result, validated: at least one, each with list findings and
+    notes and a string or null reason (R10h)."""
+    if not isinstance(value, dict) or not value or len(value) > MODEL_ARMS_MAX:
+        raise ScanToolError("skilljudge scan printed no usable `arms` object")
+    for name, arm in value.items():
+        if not isinstance(arm, dict):
+            raise ScanToolError(f"skilljudge scan arm {name!r} is not an object")
+        for key in ("findings", "notes"):
+            if not isinstance(arm.get(key, []), list):
+                raise ScanToolError(
+                    f"skilljudge scan arm {name!r}: {key} is not a list"
+                )
+        reason = arm.get("incomplete_reason")
+        if reason is not None and not isinstance(reason, str):
+            raise ScanToolError(f"skilljudge scan arm {name!r}: bad incomplete_reason")
+    return _normalize_arms(value)
+
+
+def _model_json(stdout: str, code: int) -> dict[str, Any]:
+    """The one JSON object of a scan whose exit code is 0 to 3 (R10i)."""
+    if code not in MODEL_EXIT_VERDICTS:
+        raise ScanToolError(
+            f"skilljudge scan exited {code}"
+            + (" (bad input, a missing key or no credit)" if code == 4 else "")
+        )
+    if len(stdout.encode("utf-8", "replace")) > MODEL_OUTPUT_MAX_BYTES:
+        raise ScanToolError("skilljudge scan printed more than 1 MiB")
+    try:
+        data = json.loads(stdout, object_pairs_hook=_no_duplicate_keys)
+    except ValueError:
+        raise ScanToolError("skilljudge scan did not print one JSON result") from None
+    if not isinstance(data, dict):
+        raise ScanToolError("skilljudge scan did not print one JSON object")
+    return data
+
+
+def parse_model_output(
+    stdout: str, code: int, expected: SkillHash
+) -> tuple[str, dict[str, dict[str, Any]]]:
+    """Check one `skilljudge scan --json` result (R10h, R10i): (verdict, arms).
+
+    Anything unusable raises ScanToolError, so nothing is stored: an exit code other
+    than 0 to 3, output that is not one JSON object, a verdict that disagrees with the
+    exit code, hashes other than the ones `skilljudge hash` gave for this copy, and an
+    `incomplete` whose reasons are not all a gap or a refusal.
+    """
+    data = _model_json(stdout, code)
+    verdict = data.get("verdict")
+    if verdict != MODEL_EXIT_VERDICTS[code]:
+        raise ScanToolError(
+            f"the verdict {verdict!r} disagrees with skilljudge's exit code {code}"
+        )
+    if data.get("skill_sha256") != expected.skill_sha256:
+        raise ScanToolError("skilljudge scanned other files than the copy skillm made")
+    if data.get("prompt_hash") != expected.prompt_hash:
+        raise ScanToolError("skilljudge changed its prompt between hash and scan")
+    arms = _checked_arms(data.get("arms"))
+    if verdict == "incomplete" and not incomplete_is_storable(arms):
+        reasons = sorted({r for a in arms.values() if (r := a["incomplete_reason"])})
+        raise ScanToolError(
+            "the model call failed (" + (", ".join(reasons) or "no reason given") + ")"
+        )
+    return str(verdict), arms
+
+
+def run_model_scan(
+    folder: Path, eu: bool, expected: SkillHash
+) -> tuple[str, dict[str, dict[str, Any]]]:
+    """Run `skilljudge scan <folder> --json` from PATH with the caller's environment
+    (R10b, R10e), so `OPENROUTER_API_KEY` reaches it and skillm never reads it."""
+    exe = shutil.which("skilljudge")
+    if exe is None:
+        raise ScanToolError("skilljudge is not on PATH")
+    command = [exe, "scan", str(folder), "--json"]
+    if eu:
+        command += ["--base-url", EU_BASE_URL]
+    try:
+        done = _stdio_run(command, MODEL_SCAN_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise ScanToolError(
+            f"skilljudge scan did not finish within {MODEL_SCAN_TIMEOUT:.0f} s"
+        ) from None
+    except OSError as exc:
+        raise ScanToolError(f"cannot run skilljudge: {exc}") from exc
+    try:
+        return parse_model_output(done.stdout, done.returncode, expected)
+    except ScanToolError as exc:
+        if done.returncode == 4 and done.stderr.strip():
+            raise ScanToolError(f"{exc}: {done.stderr.strip()[:300]}") from None
+        raise
+
+
+def apply_link_rule(
+    verdict: str, arms: dict[str, dict[str, Any]], copy: ScannedCopy
+) -> tuple[str, dict[str, dict[str, Any]]]:
+    """R10f: a scanned copy that lost links is `incomplete` with `symlink_outside`
+    whatever the judge said, since the judge never saw those links. An attack the
+    judge found stays a `block`: the rule only ever adds a doubt."""
+    reason = scan_forced_incomplete(copy)
+    if reason is None or verdict == "block":
+        return verdict, arms
+    forced = dict(arms)
+    name = "skillm"
+    while name in forced:
+        name += "_"
+    forced[name] = {
+        "findings": [f"link left out of the copy: {p} -> {t}" for p, t in copy.links],
+        "notes": [],
+        "incomplete_reason": reason,
+    }
+    return "incomplete", forced
+
+
+# What the owner reads
+
+
+def _finding_lines(arms: dict[str, dict[str, Any]]) -> list[str]:
+    lines = [
+        f"finding ({arm}): {_clip(_as_text(f), _FINDING_CHARS)}"
+        for arm, data in arms.items()
+        for f in data["findings"]
+    ]
+    for arm, data in arms.items():
+        if data["incomplete_reason"]:
+            lines.append(f"incomplete reason ({arm}): {data['incomplete_reason']}")
+    if len(lines) > _FINDINGS_SHOWN:
+        extra = len(lines) - _FINDINGS_SHOWN
+        lines = lines[:_FINDINGS_SHOWN] + [f"... and {extra} more"]
+    return lines
+
+
+def _note_lines(arms: dict[str, dict[str, Any]]) -> list[str]:
+    return [
+        f"note ({arm}): {_clip(_as_text(n), _FINDING_CHARS)}"
+        for arm, data in arms.items()
+        for n in data["notes"]
+    ]
+
+
+def repeat_command(skill: Skill, opts: TargetOptions) -> str:
+    """The command that repeats the run with the stored result confirmed (R10j, R10k),
+    with `--from <top folder>` when the name is shared (R3a)."""
+    argv = ["skillm", opts.command, skill.name]
+    if len(find_all_by_name(skill.name)) > 1:
+        argv += ["--from", skill_repo_name(skill)]
+    argv += [*opts.repeat_flags, "--confirm", "--yes"]
+    return " ".join(shlex.quote(a) for a in argv)
+
+
+# The reuse preview of R46 (no scanner runs, nothing is written)
+
+
+@dataclass(frozen=True)
+class ScanPreview:
+    skill: str
+    clone: str  # "" when the skill is not in a clone
+    source: str
+    paid: bool
+    detail: str
+
+    @property
+    def item(self) -> str:
+        return f"{self.skill} (from {self.source}): {self.detail}"
+
+    def dry_run_note(self) -> str:
+        return f"would scan: {self.detail}"
+
+
+def _stored_need(record: ModelScanRecord | None, fingerprint: str) -> tuple[bool, str]:
+    """(paid scan needed, why) from the stored result alone: `skilljudge` is not asked
+    before the owner's yes, so a stored non-pass counts as paid, because only a changed
+    prompt or version decides, and a stored pass is reused whatever changed (R32c)."""
+    if record is None or record.fingerprint != fingerprint:
+        return True, "needs a paid model scan"
+    if record.verdict == "pass":
+        return False, "no paid scan: a stored pass covers these files"
+    return True, (
+        f"no paid scan if skilljudge is unchanged: a stored {record.verdict} covers "
+        "these files"
+    )
+
+
+def scan_preview(skill: Skill, opts: TargetOptions) -> ScanPreview:
+    """What installing a library skill would cost, from local files only (R46)."""
+    clone = library_repo_name(skill) or ""
+    if opts.force:
+        return ScanPreview(skill.name, clone, clone, False, "no scan (--force)")
+    paid, detail, source = True, "needs a paid model scan", clone
+    try:
+        with make_scanned_copy(skill.path) as copy:
+            origin = library_repo_origin(skill)
+            source = f"{clone}, {origin}" if origin else clone
+            entry = load_lock().skills.get(lock_key(clone, skill.name))
+            record = entry.model_scan if entry else None
+            paid, detail = _stored_need(record, copy.fingerprint)
+    except (CopyError, LockFileError, OSError):
+        pass  # the gate names the cause when the owner says yes
+    return ScanPreview(skill.name, clone, source, paid, detail)
+
+
+def require_library_yes(
+    action: str, skills: Sequence[Skill], opts: TargetOptions
+) -> bool:
+    """The R46 gate for the library skills of a command: True with `--yes`, False under
+    `--dry-run`, else a `confirmation_required` refusal that lists the skills, their
+    sources and which of them need a paid scan. No scanner runs and nothing is written
+    before it."""
+    ctx = run_context()
+    if ctx.dry_run:
+        return False
+    if ctx.yes:
+        return True
+    previews = [scan_preview(s, opts) for s in skills]
+    paid = sum(1 for p in previews if p.paid)
+    note = (
+        f"{paid} of {len(previews)} skill(s) need a paid model scan "
+        "(OpenRouter, the owner's key)"
+    )
+    return require_yes(action, note, [p.item for p in previews])
+
+
+# The gate
+
+
+def _scan_failed(skill: str, cause: object) -> CliError:
+    return CliError(
+        KIND_SCAN_FAILED,
+        f"'{skill}': {cause}. Nothing was stored; retry",
+        retryable=True,
+    )
+
+
+class _ScanGate:
+    """One library skill through the rule scan, the model scan and the owner's
+    confirmation into its vetted copy."""
+
+    def __init__(
+        self, skill: Skill, clone: str, copy: ScannedCopy, opts: TargetOptions
+    ) -> None:
+        self.skill = skill
+        self.clone = clone
+        self.copy = copy
+        self.opts = opts
+        self.notes: list[str] = []
+        self.repo_url = _repo_url(skill)
+        self.hashes = SkillHash("", "", "")
+
+    def run(self) -> GateOutcome:
+        if self.opts.force:
+            self.notes.append("--force: no scan was run")
+            return self._publish()
+        self.hashes = skill_hash(self.copy.path)
+        refusal = self._rule_scan()
+        if refusal:
+            return GateOutcome(error=refusal)
+        record, reused = self._model_scan()
+        return self._decide(record, reused)
+
+    def _stored(self) -> LockEntry:
+        found = load_lock().skills.get(lock_key(self.clone, self.skill.name))
+        return found or LockEntry()
+
+    def _update(self, change: Callable[[LockEntry], None]) -> None:
+        """Change this skill's lock entry in one short locked step (never a scan)."""
+        with locked_lock() as lock:
+            key = check_key_free(lock, self.clone, self.skill.name)
+            entry = lock.skills.setdefault(key, LockEntry())
+            if self.repo_url:
+                entry.repo_url = self.repo_url
+            change(entry)
+
+    def _rule_scan(self) -> CliError | None:
+        record = self._stored().rule_scan
+        sha = self.hashes.skill_sha256
+        if rule_scan_reusable(record, sha, RULE_SCANNER_VERSION, self.copy.fingerprint):
+            assert record is not None
+            passed, output = record.passed, record.output
+            self.notes.append("rule-based scan: stored result reused")
+        else:
+            passed, output = run_rule_scanner(self.copy.path)
+            self._update(lambda e: self._store_rule(e, passed, output))
+            self.notes.append(f"rule-based scan: {'pass' if passed else 'refused'}")
+        if passed:
+            return None
+        return CliError(
+            KIND_SCAN_BLOCKED,
+            f"'{self.skill.name}': the rule-based scanner refused it "
+            "(medium severity or higher), skipped",
+            hint=_clip(output, _ERROR_OUTPUT_CHARS) or None,
+            context={"scanner": "rule"},
+        )
+
+    def _store_rule(self, entry: LockEntry, passed: bool, output: str) -> None:
+        entry.rule_scan = RuleScanRecord(
+            self.hashes.skill_sha256,
+            passed,
+            RULE_SCANNER_VERSION,
+            output,
+            _now(),
+            self.copy.commit,
+            self.copy.fingerprint,
+        )
+
+    def _reusable(self, record: ModelScanRecord | None) -> bool:
+        if record is None:
+            return False
+        h = self.hashes
+        if not model_scan_reusable(
+            record, h.skill_sha256, h.prompt_hash, h.version, self.copy.fingerprint
+        ):
+            return False
+        # A copy that lost links never counts as a clean result, whatever is stored.
+        return not (
+            scan_forced_incomplete(self.copy) and record.verdict in ("pass", "warn")
+        )
+
+    def _model_scan(self) -> tuple[ModelScanRecord, bool]:
+        stored = self._stored().model_scan
+        if stored is not None and self._reusable(stored):
+            return stored, True
+        h = self.hashes
+        verdict, arms = run_model_scan(self.copy.path, self.opts.eu, h)
+        verdict, arms = apply_link_rule(verdict, arms, self.copy)
+
+        def store(entry: LockEntry) -> None:
+            record_model_scan(
+                entry,
+                skill_sha256=h.skill_sha256,
+                verdict=verdict,
+                prompt_hash=h.prompt_hash,
+                skilljudge_version=h.version,
+                arms=arms,
+                fingerprint=self.copy.fingerprint,
+                commit=self.copy.commit,
+            )
+
+        try:
+            self._update(store)
+        except ValueError as exc:
+            raise ScanToolError(f"the result cannot be stored: {exc}") from exc
+        fresh = self._stored().model_scan
+        if fresh is None:
+            raise ScanToolError("the stored result vanished")
+        return fresh, False
+
+    def _decide(self, record: ModelScanRecord, reused: bool) -> GateOutcome:
+        name = self.skill.name
+        verdict = record.verdict
+        self.notes.append(
+            f"model scan: {verdict}" + (" (stored result reused)" if reused else "")
+        )
+        if verdict == "block":
+            return GateOutcome(error=self._blocked(record))
+        if verdict == "pass":
+            self.notes += _finding_lines(record.arms) + _note_lines(record.arms)
+            return self._publish()
+        if record.confirmed_at is None and self.opts.confirm and reused:
+            self._confirm_reused(record)
+            self.notes.append("confirmed the stored result (--confirm)")
+            return self._publish()
+        if model_scan_cleared(record):
+            self.notes.append(f"confirmed by the owner at {record.confirmed_at}")
+            self.notes += _finding_lines(record.arms)
+            return self._publish()
+        hint = [
+            f"verdict: {verdict}",
+            *_finding_lines(record.arms),
+            "To let it in after reading the findings, the owner runs "
+            f"`{repeat_command(self.skill, self.opts)}`",
+            ASK_OWNER_LINE,
+        ]
+        return GateOutcome(
+            error=CliError(
+                KIND_SCAN_FLAGGED,
+                f"'{name}': the model scan gave {verdict}; it waits for the owner's "
+                "confirmation, skipped",
+                hint="\n".join(hint),
+                action="user",
+                context={"verdict": verdict, "skill": name},
+            )
+        )
+
+    def _blocked(self, record: ModelScanRecord) -> CliError:
+        lines = ["verdict: block (an attack; confirming does not apply)"]
+        return CliError(
+            KIND_SCAN_BLOCKED,
+            f"'{self.skill.name}': the model scan found an attack, skipped",
+            hint="\n".join(lines + _finding_lines(record.arms)),
+            context={"scanner": "model", "verdict": "block"},
+        )
+
+    def _confirm_reused(self, record: ModelScanRecord) -> None:
+        """R10k: store the confirmation of the very result this run reused."""
+        stamp = _now()
+        seen = (record.skill_sha256, record.time, record.fingerprint)
+
+        def change(entry: LockEntry) -> None:
+            now = entry.model_scan
+            if now is None or (now.skill_sha256, now.time, now.fingerprint) != seen:
+                raise ValueError("the stored result changed meanwhile; run it again")
+            confirm_model_scan(entry, stamp)
+
+        self._update(change)
+        problem = _log_change(
+            "confirm",
+            self.skill.name,
+            get_paths().skillm,
+            f"{record.verdict} {seen[0]}",
+        )
+        if problem:
+            self.notes.append(problem)
+
+    def _publish(self) -> GateOutcome:
+        """R35: the scanned copy becomes the vetted copy, recorded in the lock file in
+        one locked step; the install folders then link to it (R7)."""
+        sha = self.hashes.skill_sha256 or None
+        name = self.skill.name
+        with locked_lock() as lock:
+            key = check_key_free(lock, self.clone, name)
+            vetted = make_vetted_copy(self.copy, self.clone, name)
+            entry = lock.skills.setdefault(key, LockEntry())
+            if self.repo_url:
+                entry.repo_url = self.repo_url
+            record_vetted(entry, vetted, self.copy.commit, sha)
+        problem = _log_change("vetted_publish", name, vetted.path.parent, vetted.path)
+        self.notes += [
+            f"left out of the vetted copy (a link): {p}" for p in vetted.left_out
+        ]
+        if problem:
+            self.notes.append(problem)
+        return GateOutcome(target=vetted.path, notes=tuple(self.notes))
+
+
+def scan_gate(skill: Skill, opts: TargetOptions) -> GateOutcome:
+    """Take one library skill through the scans into its vetted copy (R10 to R10k, R34,
+    R35) and say what its install folders link to.
+
+    Needs the owner's yes (R46) and refuses without it: no scanner runs and nothing
+    is written under `--dry-run` or without `--yes`, whatever the caller did before.
+    Every failure comes back as `GateOutcome.error`; a failed call stores nothing.
+    """
+    ctx = run_context()
+    if ctx.dry_run or not ctx.yes:
+        return GateOutcome(
+            error=CliError(
+                KIND_CONFIRMATION_REQUIRED,
+                f"'{skill.name}': scanning and installing a library skill needs the "
+                "owner's yes",
+                hint=ASK_OWNER_LINE,
+                action="user",
+            )
+        )
+    clone = library_repo_name(skill)
+    if clone is None:
+        return GateOutcome(
+            error=CliError(
+                KIND_OPERATION_FAILED, f"'{skill.name}' is not in the library"
+            )
+        )
+    try:
+        lock_key(clone, skill.name)
+        copy = make_scanned_copy(skill.path)
+    except CopyError as exc:
+        return GateOutcome(
+            error=CliError(KIND_OPERATION_FAILED, f"'{skill.name}': {exc}")
+        )
+    try:
+        with copy:
+            return _ScanGate(skill, clone, copy, opts).run()
+    except (ScanToolError, SkillHashError) as exc:
+        return GateOutcome(error=_scan_failed(skill.name, exc))
+    except (CopyError, LockFileError, OSError, ValueError) as exc:
+        return GateOutcome(
+            error=CliError(KIND_OPERATION_FAILED, f"'{skill.name}': {exc}")
+        )
+
+
+# confirm (R10j, R46)
+
+
+def _confirm_problem(skill: Skill, record: ModelScanRecord | None) -> CliError | None:
+    """Why the skill's last stored result cannot be confirmed, or None."""
+    name = skill.name
+    if record is None:
+        return CliError(
+            KIND_PRECONDITION_FAILED,
+            f"'{name}' has no stored scan result to confirm",
+            hint="It was never scanned: installing or shelving it scans it first, "
+            "and that needs the owner's yes",
+        )
+    if record.verdict == "pass":
+        return CliError(
+            KIND_PRECONDITION_FAILED,
+            f"'{name}': its stored result is a pass, so there is nothing to confirm",
+        )
+    if record.verdict == "block":
+        return CliError(
+            KIND_PRECONDITION_FAILED,
+            f"'{name}': its stored result is a block, and a block cannot be confirmed",
+        )
+    return None
+
+
+def cmd_confirm(args: argparse.Namespace) -> int:
+    """Store the owner's confirmation of a library skill's last stored `warn` or
+    confirmable `incomplete` result (R10j); it needs `--yes` (R46)."""
+    skill = resolve_skill(args.skill, args.from_repo)
+    if isinstance(skill, CliError):
+        return fail(skill)
+    clone = library_repo_name(skill) if skill.source == "library" else None
+    if clone is None:
+        return fail(
+            CliError(
+                KIND_PRECONDITION_FAILED,
+                f"'{skill.name}' is not a library skill: only a third-party skill "
+                "has a scan result to confirm",
+            )
+        )
+    try:
+        key = lock_key(clone, skill.name)
+        entry = load_lock().skills.get(key)
+    except (CopyError, LockFileError) as exc:
+        return fail(CliError(KIND_OPERATION_FAILED, f"'{skill.name}': {exc}"))
+    record = entry.model_scan if entry else None
+    problem = _confirm_problem(skill, record)
+    if problem:
+        return fail(problem)
+    assert record is not None
+    if record.confirmed_at:
+        return _confirm_report(skill, record, changed=False)
+    item = f"{skill.name} (from {clone}): confirm the stored {record.verdict} result"
+    if not require_yes(
+        "confirm", "no paid scan; it stores the owner's confirmation", [item]
+    ):
+        return _confirm_report(skill, record, changed=False)
+    return _confirm_store(skill, clone, record)
+
+
+def _confirm_store(skill: Skill, clone: str, seen: ModelScanRecord) -> int:
+    stamp = _now()
+    try:
+        with locked_lock() as lock:
+            entry = lock.skills.get(check_key_free(lock, clone, skill.name))
+            now = entry.model_scan if entry else None
+            if now is None or (now.skill_sha256, now.time) != (
+                seen.skill_sha256,
+                seen.time,
+            ):
+                raise ValueError("the stored result changed meanwhile; run it again")
+            confirm_model_scan(entry, stamp)  # type: ignore[arg-type]
+            record = now
+    except (CopyError, LockFileError, ValueError, OSError) as exc:
+        return fail(CliError(KIND_OPERATION_FAILED, f"'{skill.name}': {exc}"))
+    problem = _log_change(
+        "confirm",
+        skill.name,
+        get_paths().skillm,
+        f"{record.verdict} {record.skill_sha256}",
+    )
+    if problem:
+        log.warning(problem)
+    return _confirm_report(skill, record, changed=True)
+
+
+def _confirm_report(skill: Skill, record: ModelScanRecord, *, changed: bool) -> int:
+    dry_run = run_context().dry_run
+    if record.confirmed_at:
+        text = f"{skill.name}: the {record.verdict} result is confirmed ({record.confirmed_at})"
+    else:
+        text = f"{skill.name}: would confirm the stored {record.verdict} result"
+    emit_result(
+        {
+            "skill": skill.name,
+            "verdict": record.verdict,
+            "confirmed_at": record.confirmed_at,
+            "changed": changed,
+            "dry_run": dry_run,
+        },
+        text,
+    )
+    return EXIT_OK
+
+
+# R9a: dropping the vetted copy of a skill nothing links to any more
+
+
+def _vetted_link_folders() -> list[Path]:
+    """Every folder a link to a vetted copy can sit in: the global install folders,
+    the current project root's, the shelf link folder, and the folders of the extra
+    harnesses `--agent` writes (R6a)."""
+    paths = get_paths()
+    folders = [paths.shared_skills, paths.claude_skills, paths.shelf_links]
+    extra = extra_agent_names()
+    folders += [d for a in extra if (d := _agent_global_dir(a)) is not None]
+    root = find_project_root()
+    if root is not None:
+        folders += [root / ".claude" / "skills", root / ".agents" / "skills"]
+        folders += [root / AGENT_CONFIGS[a] for a in extra]
+    return folders
+
+
+def _links_into(folder: Path, vetted: Path) -> bool:
+    """True when an entry of `folder` is a link that leads to the vetted copy."""
+    wanted = os.path.realpath(vetted)
+    try:
+        with os.scandir(folder) as entries:
+            return any(
+                _is_link(Path(e.path)) and os.path.realpath(e.path) == wanted
+                for e in entries
+            )
+    except OSError:
+        return False
+
+
+def _release_one(key: str) -> list[str]:
+    clone, _, skill = key.partition("/")
+    vetted = vetted_path(clone, skill)
+    if any(_links_into(folder, vetted) for folder in _vetted_link_folders()):
+        return []
+    try:
+        with locked_lock() as lock:
+            entry = lock.skills.get(key)
+            if entry is None or entry.vetted is None:
+                return []
+            clear_vetted(entry)  # first: a crash then leaves an orphan, not a bad entry
+            drop_vetted_copy(clone, skill)
+    except (CopyError, LockFileError, OSError) as exc:
+        return [f"warning: cannot drop the vetted copy of {skill} ({clone}): {exc}"]
+    notes = [f"dropped the vetted copy of {skill} ({clone}): nothing links to it"]
+    problem = _log_change("vetted_drop", skill, vetted.parent, vetted)
+    return notes + ([problem] if problem else [])
+
+
+def release_vetted_copies(name: str) -> list[str]:
+    """R9a: drop the vetted copy of every library skill called `name` that no global
+    install folder, project install folder or shelf links to, and clear its vetted
+    record; the scan results stay. Returns the lines to show the owner. `uninstall`
+    and `unshelve` call it after they removed their links."""
+    try:
+        keys = [
+            key
+            for key, entry in load_lock().skills.items()
+            if entry.vetted is not None and key.partition("/")[2] == name
+        ]
+    except LockFileError as exc:
+        return [
+            f"warning: no vetted copy was dropped, the lock file is unusable: {exc}"
+        ]
+    return [line for key in keys for line in _release_one(key)]
 
 
 # --- Commands: Infra ---
@@ -7476,13 +8297,37 @@ def _add_install_parser(sub: _SubParsers) -> None:
         help="also write this harness's skills folder",
     )
     p.add_argument(
-        "--force", action="store_true", help="skip security scan for library skills"
+        "--force",
+        action="store_true",
+        help="skip both scans for library skills (the files are still copied)",
+    )
+    p.add_argument(
+        "--confirm",
+        action="store_true",
+        help="confirm a stored warn or incomplete result this run reuses, then go on",
+    )
+    p.add_argument(
+        "--eu",
+        action="store_true",
+        help="send the model scan to OpenRouter's EU endpoint",
     )
     p.add_argument(
         "--from", dest="from_repo", help="pick skill from specific library repo"
     )
     p.add_argument("skills", nargs="+", help="skill name(s)")
     p.set_defaults(func=cmd_install, writes=True)
+
+
+@_parser_builder
+def _add_confirm_parser(sub: _SubParsers) -> None:
+    p = sub.add_parser(
+        "confirm", help="confirm the last stored warn or incomplete scan of a skill"
+    )
+    p.add_argument(
+        "--from", dest="from_repo", help="pick skill from specific library repo"
+    )
+    p.add_argument("skill", help="library skill name")
+    p.set_defaults(func=cmd_confirm, writes=True)
 
 
 @_parser_builder
@@ -7688,8 +8533,11 @@ Discovery:
   info SKILL                Show skill details
 
 Install (default: global; --project for the project root):
-  install SKILL [...]       Install skills (scans library skills first)
+  install SKILL [...]       Install skills (library skills pass both scans first
+                            and need --yes)
   install --from REPO SKILL Disambiguate when skill exists in multiple repos
+  install --confirm --yes   Also confirm the stored warn or incomplete result
+  confirm SKILL             Confirm a skill's last stored warn or incomplete scan
   install --agent NAME ...  Also write one more harness's skills folder
   uninstall SKILL [...]     Uninstall skills (same scope rule)
 

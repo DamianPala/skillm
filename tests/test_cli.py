@@ -135,8 +135,8 @@ class TestRunner:
 
 class TestParserRegistry:
     EXPECTED = {
-        "list", "info", "install", "uninstall", "shelve", "unshelve", "add", "remove",
-        "update", "doctor", "schema", "dashboard",
+        "list", "info", "install", "uninstall", "confirm", "shelve", "unshelve", "add",
+        "remove", "update", "doctor", "schema", "dashboard",
     }  # fmt: skip
 
     def test_every_command_is_registered(self):
@@ -151,7 +151,7 @@ class TestParserRegistry:
     def test_one_builder_per_command(self):
         names = [fn.__name__ for fn in skillm._PARSER_BUILDERS]  # noqa: SLF001
         assert all(n.startswith("_add_") and n.endswith("_parser") for n in names)
-        assert len(names) == len(set(names)) == 12
+        assert len(names) == len(set(names)) == 13
 
     def test_each_command_has_a_handler(self):
         parser = skillm.build_parser()

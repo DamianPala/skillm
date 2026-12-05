@@ -425,7 +425,7 @@ class TestLinksFromGit:
         source = Path(skillm.__file__).read_text(encoding="utf-8")
         block = source[
             source.index("# --- Copies and lock ---") : source.index(
-                "# --- Commands: Security ---"
+                "# --- Scan gate (R10 to R10k, R32c, R32e, R35, R46, R9a) ---"
             )
         ]
         code = re.sub(r'""".*?"""|#[^\n]*', "", block, flags=re.S)

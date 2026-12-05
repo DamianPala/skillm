@@ -497,16 +497,16 @@ class TestSeam:
         target = skillm.prepare_target(skill, skillm.TargetOptions())
         assert target == _alpha(spec_home).resolve()
 
-    def test_a_library_skill_goes_through_the_one_library_function(
+    def test_a_library_skill_goes_through_the_scan_gate(
         self, spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
     ):
         seen = []
 
-        def library(skill, opts):
+        def gate(skill, opts):
             seen.append((skill.name, opts.force))
-            return Path("/replaced")
+            return skillm.GateOutcome(target=Path("/replaced"))
 
-        monkeypatch.setattr(skillm, "_prepare_library_target", library)
+        monkeypatch.setattr(skillm, "scan_gate", gate)
         skill = skillm.resolve_skill("delta", None)
         assert not isinstance(skill, skillm.CliError)
         assert skillm.prepare_target(skill, skillm.TargetOptions(force=True)) == Path(
@@ -537,26 +537,6 @@ class TestSeam:
         skillm.install_into_folders("alpha", _alpha(spec_home), folders[:1])
         results = skillm.uninstall_from_folders("alpha", folders)
         assert [r.status for r in results] == [skillm.LINK_REMOVED, skillm.LINK_ABSENT]
-
-
-class TestLibraryPrototypePath:
-    """The prototype's library behaviour stays until slice 6 replaces it."""
-
-    def test_a_failed_scan_blocks_the_skill(self, spec_home: HomeEnv):
-        result = spec_home.run("install", "delta")  # the stub scanner refuses delta
-        assert result.returncode == 1
-        error = last_stderr_object(result.stderr)["error"]
-        assert error["kind"] == "operation_failed"
-        assert "stub scanner: delta refused" in error["hint"]
-        assert not (spec_home.home / ".agents" / "skills" / "delta").exists()
-
-    def test_force_skips_the_scan(self, spec_home: HomeEnv):
-        assert spec_home.run("install", "delta", "--force").returncode == 0
-        link = spec_home.home / ".agents" / "skills" / "delta"
-        assert link.is_symlink()
-
-    def test_a_passing_scan_installs(self, spec_home: HomeEnv):
-        assert spec_home.run("install", "epsilon").returncode == 0
 
 
 # --- R9: uninstall ---
