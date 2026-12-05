@@ -2863,7 +2863,7 @@ Install (default: local, -g for global):
   uninstall [-g] SKILL [..] Uninstall skills
 
 Library:
-  add SOURCE [--npx]        Add skill repo to library (git URL, owner/repo, local path)
+  add SOURCE                Add skill repo to library (git URL, owner/repo, local path)
   remove NAME               Remove repo from library
   update [NAME]             Update git-based library repos
 
