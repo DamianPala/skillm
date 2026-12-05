@@ -12372,6 +12372,7 @@ const sorters = {
   state: (r) => r.state,
   tokens: (r) => (r.tokens === null ? -1 : r.tokens),
   installed: (r) => r.installed_at || '',
+  note: (r) => (r.note || '').toLowerCase(),
 };
 function sortedRows() {
   const key = sorters[sortKey];
@@ -12402,7 +12403,7 @@ function tierCell(row) {
   if (row.tier === 'leftover') {
     cell.append(el('div', '', 'leftover'));
     cell.append(button('remove leftover', () => removeLeftover(row), { disabled: working }));
-  } else {
+  } else if (!(st.prompt && st.prompt.kind === 'blocked')) {
     const box = el('div', 'tiers');
     for (const tier of TIERS) {
       box.append(button(tier, () => onTier(row, tier), { disabled: working, pressed: row.tier === tier }));
@@ -12449,7 +12450,7 @@ function shelvePanel(panel, row, st) {
   }
   const fresh = el('input');
   fresh.placeholder = 'or a new topic';
-  if (!topics.length) fresh.value = preset;
+  if (preset && !topics.includes(preset)) fresh.value = preset;
   const hint = el('input');
   hint.placeholder = 'optional hint';
   hint.maxLength = 300;
@@ -12475,7 +12476,8 @@ function shelvePanel(panel, row, st) {
 function scanPanel(panel, row, st) {
   const p = st.prompt;
   const scan = p.scan || {};
-  panel.append(el('p', '', 'Scan: ' + (scan.verdict || scan.scanner || 'refused')));
+  const id = scan.result_id ? ' (result ' + scan.result_id + ')' : '';
+  panel.append(el('p', '', 'Scan: ' + (scan.verdict || scan.scanner || 'refused') + id));
   if (scan.findings && scan.findings.length) {
     const list = el('ul', 'plain small');
     for (const line of scan.findings) list.append(el('li', '', line));
@@ -12611,7 +12613,7 @@ async function request(row, payload, path, isUndo) {
   const st = stateOf(row.name);
   const body = isUndo ? payload : Object.assign({ name: row.name, shown_tier: row.tier, shown_folder: row.folder }, payload);
   const scanning = row.origin === 'third-party' && body.tier !== 'library';
-  st.message = scanning ? 'Working. A third-party skill may be scanned first (a model scan costs about 0,3 cent).' : 'Working.';
+  st.message = scanning ? 'Working. A third-party skill may be scanned first (a model scan costs about 0,22 cent).' : 'Working.';
   st.status = 'working';
   st.prompt = null;
   st.notes = [];
@@ -12770,7 +12772,8 @@ function filterControls() {
   text.addEventListener('input', () => { filters.text = text.value; changed(); });
   add(bar, text, choice('tier', 'tier', ['installed', 'shelved', 'library', 'leftover']),
     choice('state', 'state', ['new', 'active', 'dormant', 'unused']),
-    choice('origin', 'origin', ['own', 'third-party']), choice('installer', 'installer', installers),
+    choice('origin', 'origin', [...new Set(['own', 'third-party', ...rows.map((r) => r.origin)])]),
+    choice('installer', 'installer', installers),
     field('tier differs from the suggestion', differs));
   return bar;
 }
@@ -12780,17 +12783,15 @@ function changed() {
 }
 function tableHead() {
   const cols = [['name', 'Skill'], ['tier', 'Tier'], ['suggestion', 'Suggestion'], ['uses', 'Uses'],
-    ['last_used', 'Last used'], ['state', 'State'], ['tokens', 'Tokens'], ['installed', 'Installed'], [null, 'Note']];
+    ['last_used', 'Last used'], ['state', 'State'], ['tokens', 'Tokens'], ['installed', 'Installed'], ['note', 'Note']];
   const tr = el('tr');
   for (const [key, label] of cols) {
     const th = el('th');
     th.scope = 'col';
-    if (key) {
-      th.append(button(label + (sortKey === key ? (sortDir < 0 ? ' ▼' : ' ▲') : ''), () => {
-        if (sortKey === key) sortDir = -sortDir; else { sortKey = key; sortDir = key === 'tokens' || key === 'uses' || key === 'last_used' ? -1 : 1; }
-        buildTable();
-      }));
-    } else th.textContent = label;
+    th.append(button(label + (sortKey === key ? (sortDir < 0 ? ' ▼' : ' ▲') : ''), () => {
+      if (sortKey === key) sortDir = -sortDir; else { sortKey = key; sortDir = key === 'tokens' || key === 'uses' || key === 'last_used' ? -1 : 1; }
+      buildTable();
+    }));
     tr.append(th);
   }
   return tr;
