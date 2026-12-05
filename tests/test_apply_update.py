@@ -996,6 +996,13 @@ class TestUpdateRules:
         code, _, err = run_update(capsys, "lib", "--yes")
         assert code == 1 and "filter.x.smudge" in err
 
+    def test_a_clone_config_that_allows_another_protocol_is_refused(
+        self, home, gate, up, capsys
+    ):
+        _git(home.library / "lib", "config", "protocol.http.allow", "always")
+        code, _, err = run_update(capsys, "lib", "--yes")
+        assert code == 1 and "protocol.http.allow" in err
+
     def test_the_clone_stays_put_when_the_move_fails(
         self, home, gate, up, monkeypatch, capsys
     ):

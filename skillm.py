@@ -8703,8 +8703,9 @@ def dashboard_document(
 FETCH_TIMEOUT_SECONDS = 600.0
 _FILES_SHOWN = 20
 # Settings in a clone's own git config that could run a program or send git to
-# another place during `fetch` or `reset --hard`; such a clone is refused.
-_UPDATE_CONFIG_PREFIXES = ("filter.", "submodule.", "credential.", "url.")
+# another place during `fetch` or `reset --hard`; such a clone is refused. A local
+# `protocol.<name>.allow` would win over the `protocol.allow=never` of the fetch.
+_UPDATE_CONFIG_PREFIXES = ("filter.", "submodule.", "credential.", "url.", "protocol.")
 _UPDATE_CONFIG_KEYS = frozenset(
     {"core.sshcommand", "core.gitproxy", "core.askpass", "core.pager", "http.proxy"}
 )
