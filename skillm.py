@@ -10285,6 +10285,7 @@ def _installed_row(
         "folder": None,
         "description": None,
         "idle_tokens": 0,
+        "listing_tokens": 0,
         "active_tokens": 0,
     }
     if not real.is_dir():
@@ -10303,6 +10304,7 @@ def _installed_row(
         "folder": str(real),
         "description": skill.description,
         "idle_tokens": idle,
+        "listing_tokens": idle,
         "active_tokens": active,
     }
 
@@ -10327,12 +10329,13 @@ def _scope_rows(scope: str, ctx: _ReportContext) -> list[dict[str, object]]:
 
 def _shelved_rows(ctx: _ReportContext) -> list[dict[str, object]]:
     """The skills on a shelf, global only (R11): not in an install folder, so the
-    listing holds their name and nothing else (R24)."""
+    listing holds their name and nothing else (R24). `idle_tokens` stays the idle
+    cost (R21, Terms); the name's cost is `listing_tokens`."""
     rows: list[dict[str, object]] = []
     for name, shelved in sorted(ctx.state.entries.items()):
         folder = Path(_real(shelved.folder))
         skill = find_skill(folder) if folder.is_dir() else None
-        _, active = estimate_tokens(skill) if skill else (0, 0)
+        idle, active = estimate_tokens(skill) if skill else (0, 0)
         rows.append(
             {
                 "scope": "global",
@@ -10346,7 +10349,8 @@ def _shelved_rows(ctx: _ReportContext) -> list[dict[str, object]]:
                 "origin": _origin_of(folder),
                 "folder": str(folder),
                 "description": skill.description if skill else None,
-                "idle_tokens": len(name) // CHARS_PER_TOKEN if skill else 0,
+                "idle_tokens": idle,
+                "listing_tokens": len(name) // CHARS_PER_TOKEN if skill else 0,
                 "active_tokens": active,
             }
         )
@@ -10403,8 +10407,14 @@ def _scope_text(label: str, rows: list[dict[str, Any]]) -> list[str]:
             )
             lines.append(f"  {'':<{nw}}  in: {folders}")
     idle = sum(r["idle_tokens"] for r in rows)
+    listing = sum(r["listing_tokens"] for r in rows)
     active = sum(r["active_tokens"] for r in rows)
-    lines += ["", f"  {len(rows)} skills, ~{idle} idle / ~{active} active tokens", ""]
+    lines += [
+        "",
+        f"  {len(rows)} skills, ~{idle} idle / ~{active} active tokens, "
+        f"~{listing} in the listing",
+        "",
+    ]
     return lines
 
 
@@ -11075,6 +11085,7 @@ _SKILL_ROW_PROPERTIES: dict[str, object] = {
     "install_folders": {"type": "array", "items": {"type": "string"}},
     "description": _NULL_STR,
     "idle_tokens": {"type": "integer"},
+    "listing_tokens": {"type": "integer"},
     "active_tokens": {"type": "integer"},
     "tokens_approximate": {"type": "boolean"},
     "shadowed": {"type": "boolean"},
@@ -11210,8 +11221,9 @@ register_command_meta(
             "notes and incomplete_reason; a shadowed skill is marked. With --installed "
             "the rows are the entries of the install folders per `scope`, the shelved "
             "skills and one row of kind `shelf` per shelf; a link whose target is "
-            "missing has `broken` true and cost 0, and idle_tokens of a shelved skill "
-            "is its name's cost on the shelf."
+            "missing has `broken` true and cost 0. idle_tokens is the idle cost of every "
+            "row; with --installed `listing_tokens` is the cost at the current tier: "
+            "the idle cost when installed, the name's cost when shelved."
         ),
     ),
 )

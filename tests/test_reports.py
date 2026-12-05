@@ -642,8 +642,21 @@ class TestListInstalled:
             "misc",
             [],
         )
-        assert row["idle_tokens"] == len("gamma") // skillm.CHARS_PER_TOKEN
+        assert row["listing_tokens"] == len("gamma") // skillm.CHARS_PER_TOKEN
         assert row["active_tokens"] > row["idle_tokens"]
+
+    def test_idle_tokens_is_the_idle_cost_in_both_lists_r21(self, spec_home):
+        """`list --installed` and `list --json` agree on `idle_tokens` for a shelved
+        skill; the name's cost on the shelf is `listing_tokens` (Terms: idle cost)."""
+        spec_home.run("install", "alpha")
+        spec_home.run("shelve", "gamma", "--shelf", "misc")
+        _, plain = run_json(spec_home, "list")
+        gamma = next(r for r in plain["skills"] if r["name"] == "gamma")
+        row = next(r for r in self._doc(spec_home)["skills"] if r["name"] == "gamma")
+        assert row["idle_tokens"] == gamma["idle_tokens"]
+        assert row["idle_tokens"] > row["listing_tokens"]
+        alpha = next(r for r in self._doc(spec_home)["skills"] if r["name"] == "alpha")
+        assert alpha["listing_tokens"] == alpha["idle_tokens"]
 
     def test_a_real_folder_is_listed_as_a_real_folder(self, spec_home):
         write_skill(spec_home.home / ".claude" / "skills" / "solo", "solo", "S")
