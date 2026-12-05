@@ -61,9 +61,9 @@ if skill_md.is_file():
     if match:
         name = match.group(1)
 if name == "delta":
-    print("stub scanner: delta refused")
+    print("stub scanner: delta refused\\nMax Severity: HIGH\\nTotal Findings: 1")
     sys.exit(1)
-print("stub scanner: ok")
+print("stub scanner: ok\\nMax Severity: SAFE\\nTotal Findings: 0")
 """
 
 SKILLJUDGE_STUB = """\

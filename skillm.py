@@ -5684,6 +5684,9 @@ RULE_SCANNER_VERSION = "2.3.2"
 RULE_SCANNER_COMMAND = "skill-scanner"
 EU_BASE_URL = "https://eu.openrouter.ai"
 RULE_SCAN_TIMEOUT = 900.0  # seconds; the first run may fetch the pinned package
+# A line of the scanner's `--format summary` report on stdout (R32e); a non-zero exit
+# without it came from `uvx` or a crash, not from the scanner's verdict.
+RULE_SCAN_SUMMARY = re.compile(r"^\s*(?:Max Severity|Total Findings)\s*:", re.MULTILINE)
 MODEL_SCAN_TIMEOUT = 900.0
 MODEL_OUTPUT_MAX_BYTES = 1024 * 1024
 MODEL_ARMS_MAX = 16
@@ -5739,8 +5742,9 @@ def _stdio_run(command: list[str], timeout: float) -> subprocess.CompletedProces
 def run_rule_scanner(folder: Path) -> tuple[bool, str]:
     """Run the pinned rule-based scanner on a scanned copy (R10): (passed, output).
 
-    A scanner that cannot run, or is killed, is a failed call (nothing stored); any
-    other non-zero exit is the scanner's refusal.
+    A scanner that cannot run, times out, is killed or exits non-zero without its
+    summary is a failed call (nothing stored, R32e); a non-zero exit with the summary
+    is the scanner's refusal.
     """
     exe = shutil.which("uvx")
     if exe is None:
@@ -5771,7 +5775,13 @@ def run_rule_scanner(folder: Path) -> tuple[bool, str]:
         raise ScanToolError(
             f"the rule-based scanner was killed (signal {-done.returncode})"
         )
-    return done.returncode == 0, cap_scan_output((done.stdout + done.stderr).strip())
+    output = (done.stdout + done.stderr).strip()
+    if done.returncode != 0 and not RULE_SCAN_SUMMARY.search(done.stdout):
+        raise ScanToolError(  # R32e: it ended before the scanner reported
+            f"the rule-based scanner exited {done.returncode} without its summary "
+            f"({_clip(output, 300) or 'no output'})"
+        )
+    return done.returncode == 0, cap_scan_output(output)
 
 
 def _checked_arms(value: Any) -> dict[str, dict[str, Any]]:

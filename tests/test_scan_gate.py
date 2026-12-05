@@ -124,10 +124,13 @@ name = target.name
 if (target / "SKILL.md").is_file():
     match = re.search(r"^name:\s*(\S+)", (target / "SKILL.md").read_text(), re.M)
     name = match.group(1) if match else name
+if cfg.get("uvx_broken"):  # uvx itself fails: the scanner never reports
+    print("error: Failed to fetch cisco-ai-skill-scanner", file=sys.stderr)
+    sys.exit(2)
 if name in cfg["uvx_refuse"]:
-    print(f"stub scanner: {name} refused")
+    print(f"stub scanner: {name} refused\nMax Severity: HIGH\nTotal Findings: 1")
     sys.exit(1)
-print("stub scanner: ok")
+print("stub scanner: ok\nMax Severity: SAFE\nTotal Findings: 0")
 """
 
 
@@ -448,6 +451,26 @@ class TestRuleScan:
         assert nothing_installed(home, "epsilon")
         assert lock_entry("epsilon") is None
         assert gate.scans() == []
+
+    def test_a_run_that_ends_before_the_summary_is_a_retry_and_stores_nothing(
+        self, home, gate
+    ):
+        gate.set(uvx_broken=True)
+        result = install(home, "delta", "--from", "lib")
+        assert result.returncode == 1
+        error = error_of(result)
+        assert error["kind"] == "scan_failed" and error["retryable"] is True
+        assert "without its summary" in error["message"]
+        assert "Failed to fetch" in error["message"]
+        assert nothing_installed(home, "delta")
+        entry = lock_entry("delta")
+        assert entry is None or entry.rule_scan is None
+        gate.set(uvx_broken=False)  # the retry runs the scanner again and stores it
+        assert (
+            error_of(install(home, "delta", "--from", "lib"))["kind"] == "scan_blocked"
+        )
+        assert len(gate.rule_scans()) == 2
+        assert lock_entry("delta").rule_scan.passed is False  # type: ignore[union-attr]
 
     def test_a_scanner_that_is_killed_is_a_failed_call(self, tmp_path):
         stub = tmp_path / "uvx"
