@@ -14,3 +14,8 @@
 !tests/
 !tests/**
 tests/__pycache__/
+.claude/settings.local.json
+CLAUDE.local.md
+AGENTS.override.md
+.env*
+!.env.example
