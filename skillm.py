@@ -6319,9 +6319,12 @@ class _ScanGate:
         return GateOutcome(target=vetted.path, notes=tuple(self.notes))
 
 
-def scan_gate(skill: Skill, opts: TargetOptions) -> GateOutcome:
+def scan_gate(
+    skill: Skill, opts: TargetOptions, commit: str | None = None
+) -> GateOutcome:
     """Take one library skill through the scans into its vetted copy (R10 to R10k, R34,
-    R35) and say what its install folders link to.
+    R35) and say what its install folders link to. The scanned copy comes from `commit`
+    of the clone when it is given (a reinstall, R44a), else from the checked-out one.
 
     Needs the owner's yes (R46) and refuses without it: no scanner runs and nothing
     is written under `--dry-run` or without `--yes`, whatever the caller did before.
@@ -6347,7 +6350,7 @@ def scan_gate(skill: Skill, opts: TargetOptions) -> GateOutcome:
         )
     try:
         lock_key(clone, skill.name)
-        copy = make_scanned_copy(skill.path)
+        copy = make_scanned_copy(skill.path, commit=commit)
     except CopyError as exc:
         return GateOutcome(
             error=CliError(KIND_OPERATION_FAILED, f"'{skill.name}': {exc}")
@@ -11186,6 +11189,7 @@ ST_FLAGGED = "flagged"  # an unconfirmed warn or incomplete: confirm or cancel (
 ST_BLOCKED = "blocked"  # a scanner refused the skill (R24e)
 ST_FAILED = "failed"
 ST_BUSY = "busy"  # another change is running, or the page is stopping
+ST_CONFIRM_REPLACE = "confirm_replace"  # a shadowed skill would take the name (R43c)
 
 
 @dataclass(frozen=True)
@@ -11200,6 +11204,11 @@ class ChangeRequest:
     hint: str | None = None
     trash_ok: bool = False  # the owner answered the trash prompt (R24a)
     result_id: str | None = None  # the stored result the owner confirmed (R24e)
+    # A Skills tab row is one skill, not a name: its source folder says so, and
+    # `shown_folder` is then the skill's own folder (R43). `replace_ok` is the owner's
+    # yes to the question a shadowed skill asks first (R43c).
+    source: str | None = None
+    replace_ok: bool = False
 
 
 @dataclass
@@ -11253,8 +11262,11 @@ def parse_change_request(body: Mapping[str, object]) -> ChangeRequest | str:
         topic = _optional_text(body, "topic", 64)
         hint = _optional_text(body, "hint", DASHBOARD_HINT_MAX)
         result_id_text = _optional_text(body, "result_id", 12)
+        source = _optional_text(body, "source", 4096)
     except ValueError as err:
         return str(err)
+    if source is not None and not source:
+        return "'source' must be the source folder of the skill the row shows"
     if tier == TIER_SHELVED and (topic is None or not _TOPIC_RE.match(topic)):
         return "a click on shelved needs a topic: lowercase letters, digits, hyphens"
     if result_id_text is not None and not _RESULT_ID_RE.match(result_id_text):
@@ -11268,6 +11280,8 @@ def parse_change_request(body: Mapping[str, object]) -> ChangeRequest | str:
         hint if tier == TIER_SHELVED else None,
         body.get("trash_ok") is True,
         result_id_text,
+        source,
+        body.get("replace_ok") is True,
     )
 
 
@@ -11792,6 +11806,356 @@ def remove_leftover(name: str, folder: str) -> ChangeResult:
     return _refused(f"'{name}' is no longer a leftover in {home_short(Path(folder))}")
 
 
+# The Skills tab (R43 to R43c): its rows, its filters, and the question a shadowed
+# skill asks first
+
+SKILL_SCAN_RESULTS = (*MODEL_EXIT_VERDICTS.values(), "none")  # the scan-result filter
+SKILL_ORIGINS = ("own", "third-party", SOURCE_PROJECT)
+
+
+def _page_skill_row(row: dict[str, object]) -> None:
+    """Bound what a Skills row carries to the page: a long description is cut and
+    marked, and so is the stored result's list of findings and notes."""
+    _page_row(row)
+    scan = row.get("scan")
+    if isinstance(scan, dict):
+        for key in ("findings", "notes"):
+            lines = scan[key][:_FINDINGS_SHOWN]
+            scan[key] = [_clip(str(line), _FINDING_CHARS) for line in lines]
+
+
+def _scan_result_of(row: Mapping[str, Any]) -> str:
+    scan = row.get("scan")
+    return str(scan["verdict"]) if isinstance(scan, dict) else "none"
+
+
+def _skill_filters(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, int]]:
+    """The values each filter of the Skills tab offers, with how many rows each one
+    matches now (R43): every origin, tier and scan result is offered, also one no row
+    has."""
+    return {
+        "origins": {o: sum(1 for r in rows if r["origin"] == o) for o in SKILL_ORIGINS},
+        "tiers": {t: sum(1 for r in rows if r["tier"] == t) for t in TIERS},
+        "scans": {
+            v: sum(1 for r in rows if _scan_result_of(r) == v)
+            for v in SKILL_SCAN_RESULTS
+        },
+    }
+
+
+def skills_page_data(eu: bool = False) -> dict[str, object]:
+    """What the Skills tab shows, read now (R43, R45): the rows of `list --json`, the
+    values the filters offer, and what the tier control needs."""
+    document = skills_document()
+    rows = document["skills"]
+    assert isinstance(rows, list)
+    for row in rows:
+        _page_skill_row(row)
+    return {
+        "skills": rows,
+        "warnings": document["warnings"],
+        "filters": _skill_filters(rows),
+        "topics": shelf_topics(),
+        "trash_available": trash_available(),
+        "scan_endpoint": EU_BASE_URL if eu else GLOBAL_BASE_URL,
+    }
+
+
+def _skill_of_row(req: ChangeRequest) -> Skill | str:
+    """The skill a Skills row shows: its name, in the folder the row shows, from the
+    source it names; the reason when it is not there any more."""
+    found = [
+        s
+        for s in scan_all_marked()
+        if s.name == req.name and _same_folder(s.path, req.shown_folder)
+    ]
+    if not found:
+        return (
+            f"'{req.name}' is no longer found in {home_short(Path(req.shown_folder))}"
+        )
+    if skill_repo_name(found[0]) != req.source:
+        return f"'{req.name}' is now in another source than the row shows"
+    return found[0]
+
+
+def _skill_row_now(skill: Skill) -> dict[str, object]:
+    """The Skills row of one skill as it is now, shadowed mark included."""
+    marked = next(
+        (s for s in scan_all_marked() if s.name == skill.name and s.path == skill.path),
+        skill,
+    )
+    row = _skill_row(marked, _report_context())
+    _page_skill_row(row)
+    return row
+
+
+def _describe_skill(skill: Skill) -> str:
+    where = home_short(skill.path)
+    return scanner_text(f"'{skill.name}' from {skill_repo_name(skill)} ({where})")
+
+
+def _linked_skills(name: str, places: Sequence[_Place]) -> list[str]:
+    """The skills the install folders and the shelf link under `name` now."""
+    candidates = find_all_by_name(name)
+    found: list[str] = []
+    for place in places:
+        if place.kind not in (TIER_INSTALLED, TIER_SHELVED):
+            continue
+        match = next(
+            (
+                s
+                for s in candidates
+                if _same_folder(_expected_target(s), place.resolved)
+            ),
+            None,
+        )
+        found.append(
+            _describe_skill(match)
+            if match
+            else scanner_text(f"the folder {home_short(place.resolved)}")
+        )
+    return list(dict.fromkeys(found))
+
+
+def _replace_question(
+    req: ChangeRequest, skill: Skill, places: Sequence[_Place]
+) -> ChangeResult:
+    """R43c: a tier click on a shadowed skill asks first. It names the skill whose
+    link the click would replace, or says that nothing is linked under the name yet."""
+    winner = min(find_all_by_name(req.name), key=_skill_priority)
+    linked = _linked_skills(req.name, places)
+    if linked:
+        effect = f"This click replaces the link to {', '.join(linked)}."
+    else:
+        effect = (
+            f"Nothing is linked under '{req.name}' now, so this click takes the name "
+            "from the skill the shared-name rule picks."
+        )
+    return ChangeResult(
+        ST_CONFIRM_REPLACE,
+        f"{_describe_skill(skill)} is shadowed: the shared-name rule picks "
+        f"{_describe_skill(winner)}. {effect}",
+    )
+
+
+def _skill_choice(
+    tier: str, shelf: str | None, state: ShelfState, name: str
+) -> dict[str, object]:
+    """The tier a Skills row has now, in the form an undo asks for (R24f)."""
+    if tier == TIER_SHELVED:
+        entry = state.entries.get(name)
+        return {"tier": tier, "topic": shelf, "hint": entry.hint if entry else None}
+    return {"tier": tier}
+
+
+def _skill_is_current(req: ChangeRequest, shelf: str | None, state: ShelfState) -> bool:
+    """A click on the tier the row has changes nothing (R24a); on `shelved` it is the
+    same topic with no new hint."""
+    if req.tier != TIER_SHELVED:
+        return True
+    entry = state.entries.get(req.name)
+    same_hint = req.hint is None or (
+        entry is not None and _single_line(req.hint) == (entry.hint or "")
+    )
+    return shelf == req.topic and same_hint
+
+
+# Reinstall (R44a)
+
+
+@dataclass(frozen=True)
+class ReinstallRequest:
+    """One reinstall click: the library skill, by clone, and the result the owner
+    confirmed when the gate flagged the first try (R24e)."""
+
+    name: str
+    clone: str
+    result_id: str | None = None
+
+
+def parse_reinstall_request(body: Mapping[str, object]) -> ReinstallRequest | str:
+    """A reinstall request from a page's JSON body, or why it is not one."""
+    name, clone = body.get("name"), body.get("source")
+    if not isinstance(name, str) or not safe_folder_name(name):
+        return "'name' is not a skill name"
+    if not isinstance(clone, str) or not safe_folder_name(clone):
+        return "'source' must be the library clone the skill is in"
+    try:
+        named = _optional_text(body, "result_id", 12)
+    except ValueError as err:
+        return str(err)
+    if named is not None and not _RESULT_ID_RE.match(named):
+        return "'result_id' is not a result id"
+    return ReinstallRequest(name, clone, named)
+
+
+def _library_skill_of(name: str, clone: str) -> Skill | str:
+    found = [s for s in find_all_by_name(name) if library_repo_name(s) == clone]
+    if not found:
+        return f"'{name}' is not in the library clone '{clone}' any more"
+    return min(found, key=_skill_priority)
+
+
+def _vetted_record_of(name: str, clone: str) -> VettedRecord | ChangeResult:
+    """The record of the skill's vetted copy when it can be reinstalled: a copy that
+    matches its hash needs nothing, and a skill with none is installed by its tier
+    control (R44a)."""
+    try:
+        entry = load_lock().skills.get(lock_key(clone, name))
+        record = entry.vetted if entry else None
+        if record is None:
+            return _refused(f"'{name}' has no vetted copy to reinstall; install it")
+        state = check_vetted_copy(vetted_path(clone, name), record.sha256)
+    except (CopyError, LockFileError) as exc:
+        return ChangeResult(ST_FAILED, scanner_text(f"'{name}': {exc}"))
+    if state == "ok":
+        return _refused(f"the vetted copy of '{name}' matches its recorded hash")
+    return record
+
+
+def reinstall_vetted_copy(request: ReinstallRequest, eu: bool = False) -> ChangeResult:
+    """R44a: a new scanned copy from the commit the lock file records for the vetted
+    copy (not the clone's checked-out one), through the gate of the install rules
+    (R10 to R10k; the click is the yes), and on a pass a new vetted copy in the same
+    place, which the install folders and shelves point at (R35). A flagged result waits
+    for the owner's confirm by its id. Nothing changes unless the gate publishes, and
+    there is no undo (R24f)."""
+    name = request.name
+    picked = _library_skill_of(name, request.clone)
+    if isinstance(picked, str):
+        return _refused(picked)
+    record = _vetted_record_of(name, request.clone)
+    if isinstance(record, ChangeResult):
+        return record
+    named = request.result_id
+    opts = TargetOptions(confirm=named is not None, confirm_id=named, eu=eu)
+    outcome = scan_gate(picked, opts, commit=record.commit)
+    if outcome.error or outcome.target is None:
+        return _error_result(
+            outcome.error or CliError(KIND_OPERATION_FAILED, f"'{name}' was not made"),
+            picked,
+        )
+    notes = [scanner_text(n) for n in outcome.notes]
+    problem = _log_change("reinstall", name, outcome.target.parent, outcome.target)
+    if problem:
+        notes.append(problem)
+    commit = record.commit[:12] if record.commit else "its files as they are"
+    result = ChangeResult(
+        ST_DONE,
+        f"'{name}' was reinstalled from {commit}",
+        notes=notes,
+        row=_skill_row_now(picked),
+    )
+    result.no_undo = "the earlier copy is gone; reinstall is not undone"
+    return result
+
+
+# The Health tab (R44): the doctor's items, and the controls that fix two kinds
+
+DOCTOR_GROUPS = (
+    "state",
+    "skills",
+    "links",
+    "library",
+    "shelves",
+    "vetted",
+    "duplicates",
+    "leftovers",
+)
+_REINSTALL_CODES = ("vetted_changed", "vetted_missing")
+
+
+def _health_control(item: DoctorItem) -> dict[str, str] | None:
+    """The control of one item: reinstall for a changed or missing vetted copy,
+    uninstall for a broken link; every other item has none (R44)."""
+    if not item.skill or not item.folder:
+        return None
+    if item.code in _REINSTALL_CODES:
+        return {
+            "kind": "reinstall",
+            "name": item.skill,
+            "source": Path(item.folder).parent.name,
+        }
+    if item.code == "broken_link":
+        return {"kind": "uninstall", "name": item.skill, "folder": item.folder}
+    return None
+
+
+def _health_groups(items: Sequence[DoctorItem]) -> list[dict[str, object]]:
+    """The groups the doctor's rules put the items in, in the order of its checks,
+    with the problems and notes of each."""
+    order = [g for g in DOCTOR_GROUPS if any(i.group == g for i in items)]
+    order += sorted({i.group for i in items} - set(DOCTOR_GROUPS))
+    return [
+        {
+            "group": group,
+            "problems": sum(
+                1 for i in items if i.group == group and i.severity == SEVERITY_PROBLEM
+            ),
+            "notes": sum(
+                1 for i in items if i.group == group and i.severity == SEVERITY_NOTE
+            ),
+        }
+        for group in order
+    ]
+
+
+def health_document() -> dict[str, object]:
+    """What the Health tab shows, read now (R44, R45): `doctor --json` (its `checks`
+    member and the counts of problems and notes), the groups, and one control or none
+    for each check, in the order of `checks`."""
+    items = doctor_items()
+    document = doctor_document(items)
+    document["groups"] = _health_groups(items)
+    document["controls"] = [_health_control(i) for i in items]
+    return document
+
+
+def _unshelve_broken_link(name: str, entry: Path) -> ChangeResult:
+    """A broken link in the shelf link folder: the skill leaves its shelf, which
+    removes the link; a link no shelf entry knows is removed by itself."""
+    change = unshelve_skill(name, release=False)
+    if isinstance(change, CliError):
+        if change.kind != KIND_NOT_FOUND:
+            return _error_result(change, None)
+        results = uninstall_from_folders(name, [entry.parent], action="unshelve")
+        failed = [r for r in results if r.status == LINK_FAILED]
+        if failed:
+            return ChangeResult(ST_FAILED, failed[0].message)
+    return ChangeResult(ST_DONE, f"the broken link {home_short(entry)} was removed")
+
+
+def uninstall_broken_link(name: str, folder: str) -> ChangeResult:
+    """R44: remove one broken link the doctor named, from an install folder or the
+    shelf link folder, as `uninstall` does (R9, R9a) and logs (R26a). Only a link that
+    is broken now, directly in one of those folders, is removed."""
+    entry = Path(os.path.abspath(folder))
+    if not safe_folder_name(name) or entry.name != name:
+        return _refused("'name' and 'folder' do not name one link")
+    shelf = get_paths().shelf_links
+    install = [root for _scope, root in _scope_folders()]
+    here = os.path.realpath(entry.parent)
+    on_shelf = here == os.path.realpath(shelf)
+    if not on_shelf and here not in {os.path.realpath(r) for r in install}:
+        return _refused(f"{home_short(entry)} is not in an install folder or the shelf")
+    if not _is_link(entry) or entry.exists():
+        return _refused(f"{home_short(entry)} is not a broken link any more")
+    if on_shelf:
+        result = _unshelve_broken_link(name, entry)
+    else:
+        links = uninstall_from_folders(name, [entry.parent])
+        if links[0].status == LINK_FAILED:
+            return ChangeResult(ST_FAILED, links[0].message)
+        result = ChangeResult(
+            ST_DONE,
+            f"the broken link {home_short(entry)} was removed",
+            notes=release_vetted_copies(name),
+        )
+    if result.status == ST_DONE:
+        result.no_undo = "a broken link led nowhere; nothing is brought back"
+    return result
+
+
 # The page's state: one change at a time
 
 
@@ -11922,6 +12286,24 @@ class DashboardApp:
         """The `remove leftover` control (R24g)."""
         return self._exclusive(lambda: remove_leftover(name, folder))
 
+    def skills(self) -> dict[str, object]:
+        """What the Skills tab shows, read from the disk now (R43, R45)."""
+        return skills_page_data(self.eu)
+
+    def health(self) -> dict[str, object]:
+        """What the Health tab shows, read from the disk now (R44, R45)."""
+        document = health_document()
+        document["scan_endpoint"] = EU_BASE_URL if self.eu else GLOBAL_BASE_URL
+        return document
+
+    def reinstall(self, request: ReinstallRequest) -> ChangeResult:
+        """The reinstall control of the Skills and Health tabs (R44a)."""
+        return self._exclusive(lambda: reinstall_vetted_copy(request, self.eu))
+
+    def uninstall_link(self, name: str, folder: str) -> ChangeResult:
+        """The uninstall control of a broken link on the Health tab (R44)."""
+        return self._exclusive(lambda: uninstall_broken_link(name, folder))
+
     def note(self, name: str, text: str) -> ChangeResult:
         return self._write(lambda: save_note(name, text))
 
@@ -11929,6 +12311,8 @@ class DashboardApp:
         return self._write(lambda: save_listing_total(total))
 
     def _run_change(self, req: ChangeRequest) -> ChangeResult:
+        if req.source is not None:
+            return self._run_skill_change(req)
         places = _places_for(req.name)
         main = _main_place(places)
         stale = _row_is_stale(req, main)
@@ -11944,6 +12328,40 @@ class DashboardApp:
         else:
             result = _to_target(req, places, previous, self.eu)
         return self._finish(req, main, result)
+
+    def _run_skill_change(self, req: ChangeRequest) -> ChangeResult:
+        """A click on a Skills tab row (R43): the row is one skill, so the click acts
+        on that skill, also when the shared-name rule picks another one; a shadowed
+        skill asks first (R43c). The rest is the Review tab's rules (R24a, R24e)."""
+        picked = _skill_of_row(req)
+        if isinstance(picked, str):
+            return _refused(f"{picked}; reload the page")
+        ctx = _report_context()
+        clone, _entry = _lock_entry(ctx, picked)
+        tier, shelf, _folders = _tier_of(picked, clone, ctx)
+        if tier != req.shown_tier:
+            return _refused(
+                f"'{req.name}' is now {tier}, but the row shows {req.shown_tier}; "
+                "reload the page"
+            )
+        if req.tier == tier and _skill_is_current(req, shelf, ctx.state):
+            return ChangeResult(ST_UNCHANGED, f"'{req.name}' is already {req.tier}")
+        places = _places_for(req.name)
+        if req.tier != TIER_LIBRARY and picked.shadowed and not req.replace_ok:
+            return _replace_question(req, picked, places)
+        previous = _skill_choice(tier, shelf, ctx.state, req.name)
+        if req.tier == TIER_LIBRARY:
+            result = _to_library(req, places, previous)
+        else:
+            result = _to_target(req, places, previous, self.eu, picked)
+        if result.status != ST_DONE:
+            return result
+        result.row = _skill_row_now(picked)
+        if result.undo is not None:
+            result.undo.update(
+                source=req.source, shown_folder=str(picked.path), replace_ok=True
+            )
+        return result
 
     def _finish(
         self, req: ChangeRequest, main: _Place | None, result: ChangeResult
@@ -12022,10 +12440,12 @@ def _to_target(
     places: Sequence[_Place],
     previous: dict[str, object],
     eu: bool = False,
+    chosen: Skill | None = None,
 ) -> ChangeResult:
     """A click on installed or shelved: a real folder first goes to the trash with a
-    copy kept, then the skill is picked and the change made. A flagged result the
-    owner confirmed travels into the gate by its id (R10k, R24e)."""
+    copy kept, then the skill is picked (a Skills tab row names its own, `chosen`) and
+    the change made. A flagged result the owner confirmed travels into the gate by its
+    id (R10k, R24e)."""
     real = [p for p in places if p.kind == TIER_INSTALLED and not p.is_link]
     folder = req.shown_folder
     if real:
@@ -12033,7 +12453,7 @@ def _to_target(
         if early:
             return early
         folder = str(get_paths().rescued / req.name)
-    picked = _pick_target(req.name, folder)
+    picked = chosen if chosen and not real else _pick_target(req.name, folder)
     if isinstance(picked, str):
         return ChangeResult(ST_FAILED if real else ST_REFUSED, picked)
     make = _to_installed if req.tier == TIER_INSTALLED else _to_shelved
@@ -12146,9 +12566,13 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             ("GET", "/api/data"): self._data,
             ("GET", "/api/summary"): self._summary,
             ("GET", "/api/skill-text"): self._skill_text,
+            ("GET", "/api/skills"): self._skills,
+            ("GET", "/api/health"): self._health,
             ("POST", "/api/change"): self._post_change,
             ("POST", "/api/confirm"): self._post_confirm,
             ("POST", "/api/leftover"): self._post_leftover,
+            ("POST", "/api/reinstall"): self._post_reinstall,
+            ("POST", "/api/uninstall"): self._post_uninstall,
             ("POST", "/api/note"): self._post_note,
             ("POST", "/api/listing"): self._post_listing,
             ("POST", "/api/done"): self._post_done,
@@ -12281,6 +12705,12 @@ class _DashboardHandler(BaseHTTPRequestHandler):
     def _summary(self, parts: Any) -> None:
         self._json(200, self.server.app.summary())
 
+    def _skills(self, parts: Any) -> None:
+        self._json(200, self.server.app.skills())
+
+    def _health(self, parts: Any) -> None:
+        self._json(200, self.server.app.health())
+
     def _skill_text(self, parts: Any) -> None:
         query = parse_qs(parts.query)
         named = (query.get("result") or [None])[0]
@@ -12329,6 +12759,26 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "'name' and 'folder' are needed"})
             return
         self._answer(self.server.app.leftover(name, folder))
+
+    def _post_reinstall(self, parts: Any) -> None:
+        body = self._read_json()
+        if body is None:
+            return
+        request = parse_reinstall_request(body)
+        if isinstance(request, str):
+            self._json(400, {"error": request})
+            return
+        self._answer(self.server.app.reinstall(request))
+
+    def _post_uninstall(self, parts: Any) -> None:
+        body = self._read_json()
+        if body is None:
+            return
+        name, folder = body.get("name"), body.get("folder")
+        if not (isinstance(name, str) and isinstance(folder, str)):
+            self._json(400, {"error": "'name' and 'folder' are needed"})
+            return
+        self._answer(self.server.app.uninstall_link(name, folder))
 
     def _post_note(self, parts: Any) -> None:
         body = self._read_json()
@@ -12437,7 +12887,9 @@ header.top { display: flex; gap: 1rem; align-items: center; padding: 0.6rem 1rem
   border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
 header.top h1 { font-size: 1.1rem; margin: 0; }
 header.top nav { flex: 1; }
-.tab { padding: 0.2rem 0.7rem; border-bottom: 2px solid var(--accent); font-weight: 600; }
+button.tab { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none;
+  padding: 0.2rem 0.7rem; margin-right: 0.3rem; }
+button.tab[aria-current="page"] { border-bottom-color: var(--accent); font-weight: 600; }
 main { padding: 1rem; max-width: 100rem; margin: 0 auto; }
 section { background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
   padding: 0.7rem 1rem; margin-bottom: 1rem; }
@@ -12471,7 +12923,7 @@ th button { border: 0; background: none; font-weight: 600; padding: 0; }
 .tiers button { margin: 0 0.2rem 0.2rem 0; }
 .msg { margin-top: 0.3rem; }
 .msg.done { color: var(--ok); } .msg.refused, .msg.failed, .msg.busy, .msg.blocked { color: var(--bad); }
-.msg.flagged, .msg.confirm_trash, .msg.working { color: var(--warn); }
+.msg.flagged, .msg.confirm_trash, .msg.confirm_replace, .msg.working { color: var(--warn); }
 .panel { margin-top: 0.4rem; padding: 0.4rem 0.6rem; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); }
 .panel label { display: block; margin: 0.2rem 0; }
 pre.skilltext { max-height: 22rem; overflow: auto; white-space: pre-wrap; word-break: break-word;
@@ -13074,7 +13526,525 @@ async function load() {
   }
   data = res.json;
   rows = data.rows;
+  pinned.clear();
+  states.clear();
   build();
+}
+
+
+// The Skills and Health tabs (R43 to R45): each reads its data when it is opened
+// (R45), every value goes in as text (R24d), and every change comes back as data.
+
+let panelBusy = false;
+
+function outcomeNotes(st) {
+  const list = el('ul', 'plain small muted');
+  for (const note of st.notes) list.append(el('li', '', note));
+  return list;
+}
+function scanBlock(panel, st, redraw) {
+  const p = st.prompt;
+  const scan = p.scan || {};
+  const id = scan.result_id ? ' (result ' + scan.result_id + ')' : '';
+  panel.append(el('p', '', 'Scan: ' + (scan.verdict || scan.scanner || 'refused') + id));
+  for (const [lines, cls] of [[scan.findings, 'plain small'], [scan.notes, 'plain small muted']]) {
+    if (!lines || !lines.length) continue;
+    const list = el('ul', cls);
+    for (const line of lines) list.append(el('li', '', line));
+    panel.append(list);
+  }
+  const body = p.payload;
+  if (scan.text_id || body.shown_folder) {
+    panel.append(button('Show SKILL.md', () => showOutcomeText(st, scan, redraw)));
+  }
+  if (p.kind === 'flagged' && scan.result_id) {
+    const payload = Object.assign({}, body, { result_id: scan.result_id });
+    const path = p.path === '/api/change' ? '/api/confirm' : p.path;
+    add(panel,
+      button('Confirm and go on', () => runChange(st, redraw, path, payload, p.onDone), { primary: true, disabled: panelBusy }),
+      button('Cancel', () => closeOutcome(st, redraw)));
+  } else {
+    panel.append(button('Close', () => closeOutcome(st, redraw)));
+  }
+  if (st.text) panel.append(el('pre', 'skilltext', st.text));
+  return panel;
+}
+async function showOutcomeText(st, scan, redraw) {
+  const body = st.prompt.payload;
+  const query = scan.text_id ? 'result=' + encodeURIComponent(scan.text_id)
+    : 'name=' + encodeURIComponent(body.name) + '&folder=' + encodeURIComponent(body.shown_folder);
+  const res = await api('/api/skill-text?' + query);
+  const json = res.json || {};
+  st.text = json.text !== null && json.text !== undefined ? json.text : json.problem || 'SKILL.md cannot be shown.';
+  redraw();
+}
+function closeOutcome(st, redraw) {
+  st.prompt = null;
+  st.text = null;
+  st.message = '';
+  redraw();
+}
+function replacePanel(panel, st, redraw) {
+  const p = st.prompt;
+  panel.append(el('p', '', st.message));
+  add(panel,
+    button('Replace the link', () => runChange(st, redraw, p.path, Object.assign({}, p.payload, { replace_ok: true }), p.onDone), { primary: true, disabled: panelBusy }),
+    button('Cancel', () => closeOutcome(st, redraw)));
+  return panel;
+}
+// One change's outcome beside its control: the question it asks, its message and
+// notes, and its undo or the reason it has none (R24f).
+function outcome(st, redraw, extra) {
+  const box = el('div');
+  if (st.prompt) {
+    const panel = el('div', 'panel');
+    const kind = st.prompt.kind;
+    if (kind === 'shelve' && extra && extra.shelvePanel) box.append(extra.shelvePanel(panel));
+    else if (kind === 'confirm_replace') box.append(replacePanel(panel, st, redraw));
+    else box.append(scanBlock(panel, st, redraw));
+  }
+  if (st.message) box.append(el('div', 'msg ' + (st.status || ''), st.message));
+  if (st.notes && st.notes.length) box.append(outcomeNotes(st));
+  if (st.undo && extra && extra.undo) box.append(button('undo', () => extra.undo(st.undo), { disabled: panelBusy }));
+  if (st.noUndo) box.append(el('div', 'small muted', 'No undo: ' + st.noUndo));
+  return box;
+}
+const ASKING = ['confirm_replace', 'flagged', 'blocked'];
+async function runChange(st, redraw, path, body, onDone, scanning) {
+  st.message = scanning ? 'Working. A third-party skill may be scanned first (a model scan costs about 0,22 cent, sent to ' + scanEndpoint + ').' : 'Working.';
+  st.status = 'working';
+  st.prompt = null;
+  st.text = null;
+  st.notes = [];
+  st.undo = null;
+  st.noUndo = null;
+  panelBusy = true;
+  redraw();
+  const res = await api(path, body);
+  panelBusy = false;
+  const result = res.json || {};
+  if (!res.ok && !result.status) {
+    st.message = result.error || 'The request failed.';
+    st.status = 'failed';
+  } else {
+    st.message = result.message || '';
+    st.status = result.status;
+    st.notes = result.notes || [];
+    if (result.status === 'done' || result.status === 'unchanged') {
+      st.undo = result.undo;
+      st.noUndo = result.no_undo;
+      if (onDone) await onDone(result);
+    } else if (ASKING.includes(result.status)) {
+      st.prompt = { kind: result.status, scan: result.scan, payload: body, path, onDone };
+    }
+  }
+  redraw();
+}
+let scanEndpoint = '';
+
+// Skills tab
+
+let skillsData = null;
+let skillRows = [];
+const skillStates = new Map();
+const skillEls = new Map();
+const skillPinned = new Set();
+const skillFilters = { text: '', origin: '', tier: '', scan: '' };
+let skillSort = 'name';
+let skillDir = 1;
+const skillSorters = {
+  name: (r) => r.name.toLowerCase(),
+  origin: (r) => r.origin,
+  source: (r) => r.source.toLowerCase(),
+  tier: (r) => r.tier,
+  idle: (r) => r.idle_tokens,
+  active: (r) => r.active_tokens,
+  vetted: (r) => (r.vetted ? r.vetted.state : ''),
+  scan: (r) => scanResult(r),
+};
+function skillKey(row) { return row.name + '\u0000' + row.folder; }
+function skillState(row) {
+  const key = skillKey(row);
+  if (!skillStates.has(key)) skillStates.set(key, {});
+  return skillStates.get(key);
+}
+function scanResult(row) { return row.scan ? row.scan.verdict : 'none'; }
+function skillVisible(row) {
+  if (skillPinned.has(skillKey(row))) return true;
+  const f = skillFilters;
+  if (f.origin && row.origin !== f.origin) return false;
+  if (f.tier && row.tier !== f.tier) return false;
+  if (f.scan && scanResult(row) !== f.scan) return false;
+  if (f.text) {
+    const hay = [row.name, row.description, row.source, row.folder, row.clone].join(' ').toLowerCase();
+    if (!hay.includes(f.text.toLowerCase())) return false;
+  }
+  return true;
+}
+function sortedSkills() {
+  const key = skillSorters[skillSort];
+  return skillRows.filter(skillVisible).sort((a, b) => {
+    const x = key(a), y = key(b);
+    if (x < y) return -skillDir;
+    if (x > y) return skillDir;
+    return skillKey(a) < skillKey(b) ? -1 : 1;
+  });
+}
+function skillRedraw(row) { return () => refreshSkill(row); }
+function skillNameCell(row) {
+  const cell = el('td');
+  const title = el('div');
+  title.append(el('strong', '', row.name));
+  if (row.shadowed) title.append(el('span', 'badge', 'shadowed'));
+  cell.append(title);
+  if (row.description) cell.append(el('div', 'small', row.description));
+  cell.append(el('div', 'mono muted', row.folder));
+  return cell;
+}
+function skillTierCell(row) {
+  const cell = el('td');
+  const st = skillState(row);
+  const blocked = st.prompt && st.prompt.kind === 'blocked';
+  if (!blocked) {
+    const box = el('div', 'tiers');
+    for (const tier of TIERS) {
+      box.append(button(tier, () => onSkillTier(row, tier), { disabled: panelBusy, pressed: row.tier === tier }));
+    }
+    cell.append(box);
+    if (row.shelf) cell.append(el('div', 'small muted', 'shelf: ' + row.shelf));
+  }
+  cell.append(outcome(st, skillRedraw(row), {
+    shelvePanel: (panel) => skillShelvePanel(panel, row, st),
+    undo: (body) => skillChange(row, body, true),
+  }));
+  return cell;
+}
+function skillShelvePanel(panel, row, st) {
+  const topics = skillsData.topics.map((t) => t.topic);
+  const select = el('select');
+  select.setAttribute('aria-label', 'topic');
+  const preset = row.shelf || lastTopic || topics[0] || '';
+  for (const topic of topics) {
+    const option = el('option', '', topic);
+    option.value = topic;
+    if (topic === preset) option.selected = true;
+    select.append(option);
+  }
+  const fresh = el('input');
+  fresh.placeholder = 'or a new topic';
+  if (preset && !topics.includes(preset)) fresh.value = preset;
+  const hint = el('input');
+  hint.placeholder = 'optional hint';
+  hint.maxLength = 300;
+  add(panel, el('p', '', 'Shelve ' + row.name + ' on which topic?'),
+    field('Topic', select), field('New topic', fresh), field('Hint', hint));
+  add(panel, button('Shelve', () => {
+    const topic = (fresh.value.trim() || select.value || '').trim();
+    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(topic)) {
+      st.message = 'A topic is lowercase letters, digits and hyphens.';
+      st.status = 'refused';
+      refreshSkill(row);
+      return;
+    }
+    lastTopic = topic;
+    const payload = { tier: 'shelved', topic };
+    if (hint.value.trim()) payload.hint = hint.value.trim();
+    skillChange(row, payload);
+  }, { primary: true, disabled: panelBusy }), button('Cancel', () => closeOutcome(st, skillRedraw(row))));
+  return panel;
+}
+function onSkillTier(row, tier) {
+  const st = skillState(row);
+  st.undo = null;
+  st.noUndo = null;
+  if (tier === 'shelved') {
+    st.prompt = { kind: 'shelve' };
+    st.message = '';
+    refreshSkill(row);
+    return;
+  }
+  if (tier === row.tier) {
+    st.message = row.name + ' is already ' + tier + '.';
+    st.status = 'done';
+    refreshSkill(row);
+    return;
+  }
+  skillChange(row, { tier });
+}
+function skillChange(row, payload, isUndo) {
+  const body = isUndo ? payload : Object.assign({ name: row.name, shown_tier: row.tier, shown_folder: row.folder, source: row.source }, payload);
+  const scanning = row.origin === 'third-party' && body.tier !== 'library';
+  return runChange(skillState(row), skillRedraw(row), '/api/change', body, (result) => applySkillRow(row, result), scanning);
+}
+function applySkillRow(row, result) {
+  if (!result.row) return;
+  const at = skillRows.findIndex((r) => skillKey(r) === skillKey(row));
+  if (at >= 0) skillRows[at] = result.row;
+  skillPinned.add(skillKey(result.row));
+  const old = skillStates.get(skillKey(row));
+  if (old && skillKey(row) !== skillKey(result.row)) skillStates.set(skillKey(result.row), old);
+}
+function skillVettedCell(row) {
+  const cell = el('td');
+  if (!row.clone) {
+    cell.append(el('span', 'muted', '-'));
+    return cell;
+  }
+  cell.append(el('div', 'small muted', 'clone ' + row.clone));
+  const v = row.vetted || { state: 'none', commit: null };
+  const commit = v.commit ? ' at ' + v.commit.slice(0, 12) : '';
+  cell.append(el('div', v.state === 'changed' || v.state === 'missing' ? 'warnings' : '', v.state + commit));
+  if (v.state === 'changed' || v.state === 'missing') {
+    cell.append(button('reinstall', () => skillReinstall(row), { disabled: panelBusy }));
+  }
+  return cell;
+}
+function skillReinstall(row) {
+  const st = skillState(row);
+  st.undo = null;
+  const body = { name: row.name, source: row.clone };
+  return runChange(st, skillRedraw(row), '/api/reinstall', body, (result) => applySkillRow(row, result), true);
+}
+function skillScanCell(row) {
+  const cell = el('td');
+  const scan = row.scan;
+  if (!scan) {
+    cell.append(el('span', 'muted', row.clone ? 'not scanned' : '-'));
+  } else {
+    const confirmed = scan.confirmed_at ? ', confirmed ' + dateOf(scan.confirmed_at) : '';
+    cell.append(el('div', '', scan.verdict + ' on ' + dateOf(scan.time) + confirmed));
+    cell.append(el('div', 'small muted', 'result ' + scan.result_id));
+    if (scan.incomplete_reason) cell.append(el('div', 'small', 'reason: ' + scan.incomplete_reason));
+    if (scan.findings.length || scan.notes.length) {
+      const details = el('details', 'small');
+      details.append(el('summary', '', 'findings and notes'));
+      const list = el('ul', 'plain');
+      for (const line of scan.findings) list.append(el('li', '', 'finding: ' + line));
+      for (const line of scan.notes) list.append(el('li', 'muted', 'note: ' + line));
+      details.append(list);
+      cell.append(details);
+    }
+  }
+  if (row.rule_scan) cell.append(el('div', 'small muted', 'rule scan: ' + (row.rule_scan.passed ? 'passed' : 'refused') + ' (' + row.rule_scan.version + ')'));
+  return cell;
+}
+function buildSkillRow(row) {
+  const tr = el('tr');
+  add(tr, skillNameCell(row), el('td', '', row.origin), el('td', '', row.source),
+    skillTierCell(row), el('td', '', tokensText(row.idle_tokens)), el('td', '', tokensText(row.active_tokens)),
+    skillVettedCell(row), skillScanCell(row));
+  return tr;
+}
+function refreshSkill(row) {
+  const key = skillKey(row);
+  const old = skillEls.get(key);
+  const current = skillRows.find((r) => skillKey(r) === key);
+  if (!old || !current) return;
+  const fresh = buildSkillRow(current);
+  old.replaceWith(fresh);
+  skillEls.set(key, fresh);
+}
+function refreshAllSkills() { for (const row of skillRows) refreshSkill(row); }
+function renderSkillRows() {
+  const body = document.getElementById('skill-rows');
+  body.replaceChildren();
+  skillEls.clear();
+  const shown = sortedSkills();
+  for (const row of shown) {
+    const tr = buildSkillRow(row);
+    skillEls.set(skillKey(row), tr);
+    body.append(tr);
+  }
+  document.getElementById('skill-empty').hidden = shown.length > 0;
+}
+function skillFilterBar() {
+  const bar = el('div', 'filters');
+  const text = el('input');
+  text.type = 'search';
+  text.placeholder = 'filter by text';
+  text.addEventListener('input', () => { skillFilters.text = text.value; skillFiltersChanged(); });
+  const choice = (key, label, counts) => {
+    const select = el('select');
+    select.setAttribute('aria-label', label);
+    const any = el('option', '', label + ': any');
+    any.value = '';
+    select.append(any);
+    for (const value of Object.keys(counts)) {
+      const option = el('option', '', value + ' (' + counts[value] + ')');
+      option.value = value;
+      select.append(option);
+    }
+    select.addEventListener('change', () => { skillFilters[key] = select.value; skillFiltersChanged(); });
+    return select;
+  };
+  const f = skillsData.filters;
+  add(bar, text, choice('origin', 'origin', f.origins), choice('tier', 'tier', f.tiers), choice('scan', 'scan result', f.scans));
+  return bar;
+}
+function skillFiltersChanged() {
+  skillPinned.clear();
+  renderSkillRows();
+}
+function skillHead() {
+  const cols = [['name', 'Skill'], ['origin', 'Origin'], ['source', 'Source'], ['tier', 'Tier'],
+    ['idle', 'Idle'], ['active', 'Active'], ['vetted', 'Vetted copy'], ['scan', 'Last scan']];
+  const tr = el('tr');
+  for (const [key, label] of cols) {
+    const th = el('th');
+    th.scope = 'col';
+    th.append(button(label + (skillSort === key ? (skillDir < 0 ? ' ▼' : ' ▲') : ''), () => {
+      if (skillSort === key) skillDir = -skillDir; else { skillSort = key; skillDir = 1; }
+      buildSkillTable();
+    }));
+    tr.append(th);
+  }
+  return tr;
+}
+function buildSkillTable() {
+  const holder = document.getElementById('skill-table');
+  holder.replaceChildren();
+  const table = el('table');
+  const head = el('thead');
+  head.append(skillHead());
+  const body = el('tbody');
+  body.id = 'skill-rows';
+  add(table, head, body);
+  holder.append(table);
+  renderSkillRows();
+}
+function buildSkills() {
+  const app = document.getElementById('app');
+  app.replaceChildren();
+  scanEndpoint = skillsData.scan_endpoint;
+  const section = el('section');
+  add(section, el('h2', '', 'Skills'),
+    el('p', 'small muted', skillRows.length + ' skills. Model scans started from this page go to ' + skillsData.scan_endpoint + '.'));
+  if (skillsData.warnings.length) {
+    const list = el('ul', 'plain warnings');
+    for (const w of skillsData.warnings) list.append(el('li', '', w));
+    section.append(list);
+  }
+  const holder = el('div');
+  holder.id = 'skill-table';
+  const empty = el('p', 'muted', 'No skill matches.');
+  empty.id = 'skill-empty';
+  empty.hidden = true;
+  add(section, skillFilterBar(), holder, empty);
+  app.append(section);
+  buildSkillTable();
+}
+async function loadSkills() {
+  const res = await api('/api/skills');
+  if (!res.ok || !res.json) {
+    document.getElementById('app').replaceChildren(el('p', 'over', (res.json && res.json.error) || 'The skills cannot be read.'));
+    return;
+  }
+  skillsData = res.json;
+  skillRows = skillsData.skills;
+  skillStates.clear();
+  skillPinned.clear();
+  buildSkills();
+}
+
+// Health tab
+
+let healthData = null;
+const healthStates = new Map();
+let healthLog = [];
+const GROUP_LABELS = {
+  state: 'State files', skills: 'Skills', links: 'Links', library: 'Library', shelves: 'Shelves',
+  vetted: 'Vetted copies', duplicates: 'Shared names', leftovers: 'Leftovers',
+};
+function healthState(item) {
+  const key = item.code + '|' + (item.folder || '') + '|' + (item.skill || '');
+  if (!healthStates.has(key)) healthStates.set(key, {});
+  return healthStates.get(key);
+}
+function healthControlBody(control) {
+  return control.kind === 'reinstall'
+    ? { name: control.name, source: control.source }
+    : { name: control.name, folder: control.folder };
+}
+async function healthChange(item, control) {
+  const st = healthState(item);
+  const path = control.kind === 'reinstall' ? '/api/reinstall' : '/api/uninstall';
+  const done = async (result) => {
+    healthLog.push(result.message);
+    await refreshHealth();
+  };
+  await runChange(st, renderHealth, path, healthControlBody(control), done, control.kind === 'reinstall');
+}
+function healthItem(item, control) {
+  const li = el('li');
+  const st = healthState(item);
+  add(li, el('span', 'badge', item.severity), el('span', '', ' ' + item.message));
+  if (item.fix) li.append(el('div', 'small muted mono', 'fix: ' + item.fix.join(' ')));
+  if (control) li.append(button(control.kind, () => healthChange(item, control), { disabled: panelBusy }));
+  li.append(outcome(st, renderHealth));
+  return li;
+}
+function renderHealth() {
+  const box = document.getElementById('health');
+  if (!box) return;
+  box.replaceChildren();
+  const d = healthData;
+  const summary = el('p', d.problems ? 'over' : '', d.problems + ' problems, ' + d.notes + ' notes');
+  summary.id = 'health-counts';
+  box.append(summary);
+  if (healthLog.length) {
+    const list = el('ul', 'plain small');
+    for (const line of healthLog) list.append(el('li', 'msg done', line));
+    box.append(list);
+  }
+  if (!d.checks.length) box.append(el('p', 'muted', 'No problems found.'));
+  for (const g of d.groups) {
+    const section = el('section');
+    add(section, el('h2', '', (GROUP_LABELS[g.group] || g.group) + ' (' + g.problems + ' problems, ' + g.notes + ' notes)'));
+    const list = el('ul', 'plain');
+    d.checks.forEach((item, at) => {
+      if (item.group === g.group) list.append(healthItem(item, d.controls[at]));
+    });
+    section.append(list);
+    box.append(section);
+  }
+}
+async function refreshHealth() {
+  const res = await api('/api/health');
+  if (res.ok && res.json) {
+    healthData = res.json;
+    renderHealth();
+  }
+}
+async function loadHealth() {
+  const app = document.getElementById('app');
+  const res = await api('/api/health');
+  if (!res.ok || !res.json) {
+    app.replaceChildren(el('p', 'over', (res.json && res.json.error) || 'The health checks cannot be read.'));
+    return;
+  }
+  healthData = res.json;
+  scanEndpoint = healthData.scan_endpoint;
+  healthStates.clear();
+  healthLog = [];
+  const holder = el('div');
+  holder.id = 'health';
+  app.replaceChildren(holder);
+  renderHealth();
+}
+
+// Tabs
+
+const tabLoaders = { review: load, skills: loadSkills, health: loadHealth };
+async function showTab(name) {
+  for (const tab of document.querySelectorAll('nav .tab')) {
+    if (tab.dataset.tab === name) tab.setAttribute('aria-current', 'page');
+    else tab.removeAttribute('aria-current');
+  }
+  document.getElementById('app').replaceChildren(el('p', '', 'Loading.'));
+  await tabLoaders[name]();
+}
+for (const tab of document.querySelectorAll('nav .tab')) {
+  tab.addEventListener('click', () => showTab(tab.dataset.tab));
 }
 
 document.getElementById('done').addEventListener('click', done);
@@ -13101,7 +14071,10 @@ DASHBOARD_PAGE = (
     "<title>skillm dashboard</title>\n"
     '<style nonce="__NONCE__">' + _PAGE_CSS + "</style>\n</head>\n<body>\n"
     '<header class="top"><h1>skillm dashboard</h1>'
-    '<nav aria-label="Tabs"><span class="tab" aria-current="page">Review</span></nav>'
+    '<nav aria-label="Tabs">'
+    '<button type="button" class="tab" data-tab="review" aria-current="page">Review</button>'
+    '<button type="button" class="tab" data-tab="skills">Skills</button>'
+    '<button type="button" class="tab" data-tab="health">Health</button></nav>'
     '<button type="button" id="done">Done</button></header>\n'
     '<main id="app"><p>Loading.</p></main>\n'
     '<script nonce="__NONCE__">' + _PAGE_JS + "</script>\n</body>\n</html>\n"
