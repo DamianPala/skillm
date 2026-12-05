@@ -138,6 +138,9 @@ class TestShelve:
         assert "gamma (new)" in _description(_shared(spec_home, "misc"))
         _shelve(spec_home, "gamma", "misc", "--hint", "")  # empty clears
         assert "(new)" not in _description(_shared(spec_home, "misc"))
+        _shelve(spec_home, "gamma", "misc", "--hint", "x")
+        assert _shelve(spec_home, "gamma", "misc", "--hint", " ").returncode == 0
+        assert "(x)" not in _description(_shared(spec_home, "misc"))
 
     def test_a_bad_hint_is_a_usage_error(self, spec_home: HomeEnv):
         result = _shelve(spec_home, "gamma", "misc", "--hint", "a\x1bb")

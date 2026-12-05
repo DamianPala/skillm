@@ -6154,7 +6154,7 @@ def _check_request(req: ShelveRequest) -> CliError | None:
             hint="For example `web` or `writing`; no leading, trailing or double hyphen",
         )
     for label, text in (("--hint", req.hint), ("--about", req.about)):
-        if text and _text_problem(_single_line(text)):
+        if text and _CONTROL_CHARS.search(_single_line(text)):
             return CliError(KIND_INVALID_INPUT, f"{label} holds a control character")
     return None
 
