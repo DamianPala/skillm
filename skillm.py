@@ -14,6 +14,7 @@ Infra:        doctor
 __version__ = "0.1.0"
 
 import argparse
+import importlib
 import json
 import logging
 import os
@@ -21,7 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -1179,6 +1180,436 @@ def cmd_update(args: argparse.Namespace) -> int:
             log.info(f"    removed: {', '.join(sorted(removed))}")
 
     return 0
+
+
+# --- Usage ---
+
+# Assumed formats. No real transcript or session was read when these readers were
+# written: every field path and pattern they rely on is a constant in this table, to
+# be checked against a real sample (spec Risks: vendors change formats unannounced).
+CLAUDE_TRANSCRIPT_GLOB = "projects/**/*.jsonl"  # under the Claude config folder
+CODEX_SESSION_GLOBS = ("sessions/**/*.jsonl", "sessions/**/*.jsonl.zst")  # Codex home
+EVENT_TIME_KEY = "timestamp"  # ISO 8601 on a line, both harnesses
+CC_LINE_TYPE_KEY = "type"  # "user" or "assistant"
+CC_MESSAGE_KEY = "message"  # a dict holding the content
+CC_CONTENT_KEY = "content"  # a string, or a list of blocks
+CC_BLOCK_TYPE_KEY = "type"  # "tool_use" or "text"
+CC_TOOL_NAME_KEY = "name"
+CC_TOOL_INPUT_KEY = "input"
+CC_SKILL_TOOL = "Skill"  # tool call: input.skill, and input.args for a shelf
+CC_SKILL_ARG_KEY = "skill"
+CC_SKILL_ARGS_KEY = "args"
+CC_READ_TOOL = "Read"  # tool call: input.file_path
+CC_READ_PATH_KEY = "file_path"
+# A slash command is recorded in a user line as <command-name>/alpha</command-name>.
+CC_COMMAND_TAG_RE = re.compile(r"<command-name>/?([^<\s]+)</command-name>")
+CC_PLAIN_COMMAND_RE = re.compile(r"^/([A-Za-z0-9][\w.:-]*)(?:\s|$)")
+CX_PAYLOAD_KEY = "payload"  # absent in the older format: the line is the payload
+CX_PAYLOAD_TYPE_KEY = "type"
+# Tool call payload types and the key that holds their arguments.
+CX_CALL_ARGS_KEYS = {
+    "function_call": "arguments",
+    "custom_tool_call": "input",
+    "local_shell_call": "action",
+}
+CX_MESSAGE_TYPE = "message"  # payload.role == "user", payload.content[].text
+CX_ROLE_KEY = "role"
+CX_USER_ROLE = "user"
+CX_CONTENT_KEY = "content"
+CX_TEXT_KEY = "text"
+CX_USER_EVENT_TYPE = "user_message"  # payload.message, the event form of the same text
+CX_USER_EVENT_KEY = "message"
+# Messages the harness injects before the owner types; they hold no owner mention.
+CX_INJECTED_PREFIXES = ("# AGENTS.md instructions", "<environment_context>")
+
+SHELF_PREFIX = "shelf-"  # name of a topic shelf (R37)
+CATALOG_SWEEP_LIMIT = 10  # more distinct skills read in one Codex session (R25a)
+NEW_DAYS = 7  # R24 state `new`
+ACTIVE_DAYS = 90  # R24 state `active`
+SKILL_MD_PATH_RE = re.compile(r"([A-Za-z0-9_][\w.-]*)[/\\]SKILL\.md$")
+SKILL_MD_MENTION_RE = re.compile(r"([A-Za-z0-9_][\w.-]*)/SKILL\.md")
+SKILLM_PATH_RE = re.compile(r"skillm\s+path\s+([A-Za-z0-9_][\w.-]*)")
+DOLLAR_MENTION_RE = re.compile(r"(?<![\w$])\$([A-Za-z0-9][\w.-]*)")
+
+
+@dataclass(frozen=True)
+class SkillUse:
+    """One session that used one skill; `skill` is the name as the log wrote it."""
+
+    skill: str
+    harness: str  # "claude" or "codex"
+    session: str
+    when: datetime  # the newest evidence in the session, else the file's mtime
+
+
+@dataclass
+class UsageStats:
+    """What the readers saw, for the page header (R25b)."""
+
+    claude_read: int = 0
+    codex_read: int = 0
+    codex_compressed: int = 0  # of codex_read
+    skipped: int = 0  # files that could not be read, no use of theirs is counted
+    bad_lines: int = 0  # malformed lines, skipped inside files that were read
+    catalog_sweeps: int = 0  # Codex sessions dropped by the sweep rule (R25a)
+
+    def header(self) -> str:
+        return (
+            f"Read {self.claude_read} Claude Code transcripts and {self.codex_read} "
+            f"Codex sessions ({self.codex_compressed} compressed); skipped "
+            f"{self.skipped} as unreadable. Antigravity usage is not counted."
+        )
+
+
+@dataclass
+class UsageData:
+    uses: list[SkillUse] = field(default_factory=list)
+    stats: UsageStats = field(default_factory=UsageStats)
+
+
+@dataclass
+class SkillUsage:
+    claude: int = 0
+    codex: int = 0
+    last_used: datetime | None = None
+
+    @property
+    def uses(self) -> int:
+        return self.claude + self.codex
+
+
+def _aware(when: datetime) -> datetime:
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def _parse_time(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return _aware(datetime.fromisoformat(value))
+    except ValueError:
+        return None
+
+
+def _note(found: dict[str, datetime], name: str, when: datetime) -> None:
+    if name not in found or when > found[name]:
+        found[name] = when
+
+
+def _json_objects(lines: Iterable[str], stats: UsageStats) -> Iterator[dict]:
+    """Parse lines one at a time; a malformed line is counted and skipped."""
+    for raw in lines:
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            obj = json.loads(raw)
+        except (ValueError, RecursionError):
+            stats.bad_lines += 1
+            continue
+        if isinstance(obj, dict):
+            yield obj
+        else:
+            stats.bad_lines += 1
+
+
+def _line_time(obj: dict, fallback: datetime) -> datetime:
+    return _parse_time(obj.get(EVENT_TIME_KEY)) or fallback
+
+
+def _file_mtime(path: Path) -> datetime:
+    return datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+
+
+# Claude Code transcripts
+
+
+def _claude_blocks(obj: dict) -> list[dict]:
+    message = obj.get(CC_MESSAGE_KEY)
+    content = message.get(CC_CONTENT_KEY) if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return [{CC_BLOCK_TYPE_KEY: "text", CX_TEXT_KEY: content}]
+    if isinstance(content, list):
+        return [b for b in content if isinstance(b, dict)]
+    return []
+
+
+def _claude_skill_names(tool_input: dict) -> list[str]:
+    skill = tool_input.get(CC_SKILL_ARG_KEY)
+    if not isinstance(skill, str) or not skill:
+        return []
+    if not skill.startswith(SHELF_PREFIX):
+        return [skill]
+    args = tool_input.get(CC_SKILL_ARGS_KEY)
+    words = args.split() if isinstance(args, str) else []
+    return words[:1]
+
+
+def _claude_tool_names(block: dict) -> list[str]:
+    tool_input = block.get(CC_TOOL_INPUT_KEY)
+    if not isinstance(tool_input, dict):
+        return []
+    tool = block.get(CC_TOOL_NAME_KEY)
+    if tool == CC_SKILL_TOOL:
+        return _claude_skill_names(tool_input)
+    if tool == CC_READ_TOOL:
+        path = tool_input.get(CC_READ_PATH_KEY)
+        match = SKILL_MD_PATH_RE.search(path.strip()) if isinstance(path, str) else None
+        return [match.group(1)] if match else []
+    return []
+
+
+def _claude_command_names(text: str) -> list[str]:
+    tagged = CC_COMMAND_TAG_RE.findall(text)
+    if tagged:
+        return tagged
+    plain = CC_PLAIN_COMMAND_RE.match(text.strip())
+    return [plain.group(1)] if plain else []
+
+
+def _claude_line_names(obj: dict) -> list[str]:
+    names: list[str] = []
+    for block in _claude_blocks(obj):
+        kind = block.get(CC_BLOCK_TYPE_KEY)
+        if kind == "tool_use":
+            names += _claude_tool_names(block)
+        elif kind == "text" and obj.get(CC_LINE_TYPE_KEY) == "user":
+            text = block.get(CX_TEXT_KEY)
+            if isinstance(text, str):
+                names += _claude_command_names(text)
+    return names
+
+
+def _read_claude_transcript(path: Path, stats: UsageStats) -> list[SkillUse] | None:
+    """The uses in one transcript, one per skill, or None when it is unreadable."""
+    found: dict[str, datetime] = {}
+    try:
+        fallback = _file_mtime(path)
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            for obj in _json_objects(handle, stats):
+                when = _line_time(obj, fallback)
+                for name in _claude_line_names(obj):
+                    _note(found, name, when)
+    except OSError:
+        return None
+    return [SkillUse(n, "claude", path.stem, w) for n, w in found.items()]
+
+
+def iter_claude_uses(claude_config: Path, stats: UsageStats) -> Iterator[SkillUse]:
+    """Skill uses from the transcripts under `projects/` (R25), streamed per file."""
+    for path in sorted(claude_config.glob(CLAUDE_TRANSCRIPT_GLOB)):
+        if not path.is_file():
+            continue
+        uses = _read_claude_transcript(path, stats)
+        if uses is None:
+            stats.skipped += 1
+            continue
+        stats.claude_read += 1
+        yield from uses
+
+
+# Codex sessions
+
+
+def _zstd_module():  # noqa: ANN202 - the module only exists on Python 3.14+
+    try:
+        return importlib.import_module("compression.zstd")
+    except ImportError:
+        return None
+
+
+def _zstd_module_lines(zstd, path: Path) -> Iterator[str]:  # noqa: ANN001
+    with zstd.open(path, "rt", encoding="utf-8", errors="replace") as handle:
+        try:
+            yield from handle
+        except zstd.ZstdError as exc:
+            raise OSError(f"zstd: {exc}") from exc
+
+
+def _zstdcat_lines(exe: str, path: Path) -> Iterator[str]:
+    proc = subprocess.Popen(
+        [exe, "-q", "--", str(path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.stdout is None:
+        raise OSError("zstdcat gave no output pipe")
+    try:
+        yield from proc.stdout
+    finally:
+        proc.stdout.close()
+        returncode = proc.wait()
+    if returncode != 0:
+        raise OSError(f"zstdcat exited {returncode} on {path.name}")
+
+
+def _codex_lines(path: Path) -> Iterator[str]:
+    """Lines of a session, plain or zstd; raises OSError when it cannot be read."""
+    if path.suffix != ".zst":
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            yield from handle
+        return
+    zstd = _zstd_module()
+    if zstd is not None:
+        yield from _zstd_module_lines(zstd, path)
+        return
+    exe = shutil.which("zstdcat")
+    if exe is None:
+        raise OSError("no zstd support: Python 3.14 or the zstdcat tool is needed")
+    yield from _zstdcat_lines(exe, path)
+
+
+def _codex_call_text(value: object) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict | list):
+        return json.dumps(value)
+    return ""
+
+
+def _codex_user_texts(payload: dict) -> list[str]:
+    texts: list[object] = []
+    ptype = payload.get(CX_PAYLOAD_TYPE_KEY)
+    if ptype == CX_USER_EVENT_TYPE:
+        texts.append(payload.get(CX_USER_EVENT_KEY))
+    elif ptype == CX_MESSAGE_TYPE and payload.get(CX_ROLE_KEY) == CX_USER_ROLE:
+        content = payload.get(CX_CONTENT_KEY)
+        if isinstance(content, str):
+            texts.append(content)
+        elif isinstance(content, list):
+            texts += [b.get(CX_TEXT_KEY) for b in content if isinstance(b, dict)]
+    return [
+        t
+        for t in texts
+        if isinstance(t, str) and not t.lstrip().startswith(CX_INJECTED_PREFIXES)
+    ]
+
+
+def _codex_line_evidence(obj: dict) -> tuple[list[str], list[str]]:
+    """The skills a line reads (tool calls) and the ones the owner mentions."""
+    payload = obj.get(CX_PAYLOAD_KEY, obj)
+    if not isinstance(payload, dict):
+        return [], []
+    ptype = payload.get(CX_PAYLOAD_TYPE_KEY)
+    args_key = CX_CALL_ARGS_KEYS.get(ptype) if isinstance(ptype, str) else None
+    if args_key:
+        text = _codex_call_text(payload.get(args_key))
+        return SKILL_MD_MENTION_RE.findall(text) + SKILLM_PATH_RE.findall(text), []
+    mentions: list[str] = []
+    for text in _codex_user_texts(payload):
+        mentions += [m.rstrip(".-") for m in DOLLAR_MENTION_RE.findall(text)]
+    return [], mentions
+
+
+def _read_codex_session(path: Path, stats: UsageStats) -> list[SkillUse] | None:
+    """The uses in one session, one per skill, or None when it is unreadable."""
+    reads: dict[str, datetime] = {}
+    mentions: dict[str, datetime] = {}
+    try:
+        fallback = _file_mtime(path)
+        for obj in _json_objects(_codex_lines(path), stats):
+            when = _line_time(obj, fallback)
+            line_reads, line_mentions = _codex_line_evidence(obj)
+            for name in line_reads:
+                _note(reads, name, when)
+            for name in line_mentions:
+                _note(mentions, name, when)
+    except (OSError, EOFError):
+        return None
+    if len(reads) > CATALOG_SWEEP_LIMIT:
+        stats.catalog_sweeps += 1
+        reads = {}
+    for name, when in mentions.items():
+        _note(reads, name, when)
+    session = path.name.removesuffix(".zst").removesuffix(".jsonl")
+    return [SkillUse(n, "codex", session, w) for n, w in reads.items()]
+
+
+def iter_codex_uses(codex_home: Path, stats: UsageStats) -> Iterator[SkillUse]:
+    """Skill uses from the sessions under `sessions/` (R25, R25a), per file."""
+    paths = {p for pattern in CODEX_SESSION_GLOBS for p in codex_home.glob(pattern)}
+    for path in sorted(paths):
+        if not path.is_file():
+            continue
+        uses = _read_codex_session(path, stats)
+        if uses is None:
+            stats.skipped += 1
+            continue
+        stats.codex_read += 1
+        stats.codex_compressed += path.suffix == ".zst"
+        yield from uses
+
+
+# Counts, state and tokens
+
+
+def usage_collect(paths: Paths | None = None) -> UsageData:
+    """Read every transcript and session once; the uses stay as the logs name them."""
+    paths = paths or get_paths()
+    data = UsageData()
+    data.uses += iter_claude_uses(paths.claude_config, data.stats)
+    data.uses += iter_codex_uses(paths.codex_home, data.stats)
+    return data
+
+
+def usage_counts(
+    uses: Iterable[SkillUse],
+    names: Iterable[str],
+    aliases: Mapping[str, str] | None = None,
+) -> dict[str, SkillUsage]:
+    """Per skill name: sessions per harness and the newest use; zeros when unused.
+
+    `aliases` maps a name as a log wrote it (a folder name) to the skill's name.
+    """
+    result = {name: SkillUsage() for name in names}
+    seen: set[tuple[str, str, str]] = set()
+    for use in uses:
+        name = (aliases or {}).get(use.skill, use.skill)
+        key = (use.harness, use.session, name)
+        if name not in result or key in seen:
+            continue
+        seen.add(key)
+        usage = result[name]
+        if use.harness == "claude":
+            usage.claude += 1
+        else:
+            usage.codex += 1
+        if usage.last_used is None or use.when > usage.last_used:
+            usage.last_used = use.when
+    return result
+
+
+def usage_state(
+    last_used: datetime | None, installed_at: datetime | None, now: datetime
+) -> str:
+    """The R24 state: new, active, dormant or unused (D17, D69)."""
+    day = 86400
+    if (
+        installed_at
+        and (_aware(now) - _aware(installed_at)).total_seconds() < NEW_DAYS * day
+    ):
+        return "new"
+    if last_used is None:
+        return "unused"
+    age = (_aware(now) - _aware(last_used)).total_seconds()
+    return "active" if age < ACTIVE_DAYS * day else "dormant"
+
+
+def usage_tokens(skill: Skill, tier: str) -> tuple[int | None, int | None]:
+    """(tokens at the current tier, idle cost shown beside it), both estimates (R24).
+
+    Installed: the idle cost, nothing beside it. Shelved: the skill's entry on the
+    shelf, with its idle cost beside it. Library: no cost, the idle cost beside it.
+    """
+    idle, _ = estimate_tokens(skill)
+    if tier == "installed":
+        return idle, None
+    if tier == "shelved":
+        return len(f"- {skill.name}") // CHARS_PER_TOKEN, idle
+    return None, idle
 
 
 # --- Commands: Security ---

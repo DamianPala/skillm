@@ -347,3 +347,17 @@ def spec_home(bare_home: HomeEnv) -> HomeEnv:
 def _isolated_home(bare_home: HomeEnv) -> HomeEnv:
     """Every test runs with the fake home, so none can reach the real one."""
     return bare_home
+
+
+@pytest.fixture
+def usage_home(bare_home: HomeEnv) -> HomeEnv:
+    """`bare_home` with Claude Code transcripts and Codex sessions for the readers.
+
+    Alongside the placeholder shapes of `build_spec_home`; use it instead of
+    `spec_home`. The expected counts are in tests/test_usage.py.
+    """
+    import usage_fixtures
+
+    usage_fixtures.build_claude_transcripts(bare_home.home)
+    usage_fixtures.build_codex_sessions(bare_home.home, _zstd_compress)
+    return bare_home
