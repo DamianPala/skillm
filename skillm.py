@@ -2925,6 +2925,7 @@ COPY_MAX_PATH = 4096  # bytes in one path inside the clone
 COPY_MAX_DEPTH = 64  # folder levels inside the clone
 GIT_DEADLINE_SECONDS = 300.0  # all git work for one scanned copy
 LOCK_MAX_BYTES = 64 * 1024 * 1024
+SCAN_OUTPUT_MAX_BYTES = 256 * 1024  # stored scanner output per record
 _LINK_HOPS = 40
 _LINK_TEXT_MAX = 64 * 1024
 _CHUNK = 1024 * 1024
@@ -3114,7 +3115,18 @@ class _Dir:
         return os.stat(self._t(name), follow_symlinks=False, **self._kw())
 
     def names(self) -> list[str]:
-        return sorted(os.listdir(self.fd if self.fd is not None else self.path))
+        """The folder's entries, listed through a fresh descriptor.
+
+        On Btrfs a descriptor opened before a file was created can keep listing the
+        old (empty) state, so a listing never reuses `self.fd`.
+        """
+        if self.fd is None:
+            return sorted(os.listdir(self.path))
+        fresh = os.open(".", os.O_RDONLY | _O_DIRECTORY, dir_fd=self.fd)
+        try:
+            return sorted(os.listdir(fresh))
+        finally:
+            os.close(fresh)
 
     def readlink(self, name: str) -> str:
         return os.readlink(self._t(name), **self._kw())
@@ -3317,6 +3329,39 @@ def _split_target(text: str) -> list[str] | None:
     return parts
 
 
+class _Budget:
+    """One byte budget for a copy: link targets read and file contents written, each
+    reserved before it is allocated, plus the file count."""
+
+    def __init__(self) -> None:
+        self.files = 0
+        self.size = 0
+
+    def add_file(self) -> None:
+        self.files += 1
+        if self.files > COPY_MAX_FILES:
+            raise CopyError(f"the skill has more than {COPY_MAX_FILES} files")
+
+    def reserve(self, nbytes: int) -> None:
+        self.size += nbytes
+        if self.size > COPY_MAX_BYTES:
+            raise CopyError(f"the skill is larger than {COPY_MAX_BYTES} bytes")
+
+    def sink(self, fd: int, reserved: int) -> Callable[[bytes], None]:
+        """Write chunks to `fd`; bytes beyond the `reserved` size are reserved first."""
+        written = 0
+
+        def write(chunk: bytes) -> None:
+            nonlocal written, reserved
+            written += len(chunk)
+            if written > reserved:
+                self.reserve(written - reserved)
+                reserved = written
+            _write_all(fd, chunk)
+
+        return write
+
+
 class _Snapshot:
     """An index of one clone's files as they will be copied; never follows a link.
 
@@ -3326,16 +3371,24 @@ class _Snapshot:
 
     def __init__(self, root: Path) -> None:
         self.root = root
+        self.budget = _Budget()
         self._entries: dict[str, _TreeEntry] = {}
         self._dirs = {""}
         self._git_paths: list[str] = []
+        self._seen = 0
+        self._targets: dict[str, str] = {}
 
-    def _add(self, path: str, entry: _TreeEntry | None) -> None:
-        """Add a leaf (`entry`) or a folder (None) at `path`."""
-        if len(self._entries) + len(self._dirs) >= COPY_MAX_ENTRIES:
+    def _count(self, path: str) -> None:
+        """The ceilings on count, length and depth, for every tree record, including
+        the ones under a git folder that are dropped afterwards."""
+        self._seen += 1
+        if self._seen > COPY_MAX_ENTRIES:
             raise CopyError(f"the clone has more than {COPY_MAX_ENTRIES} entries")
         if len(os.fsencode(path)) > COPY_MAX_PATH or path.count("/") >= COPY_MAX_DEPTH:
             raise CopyError(f"the path {path[:80]!r}... is too long or too deep")
+
+    def _add(self, path: str, entry: _TreeEntry | None) -> None:
+        """Add a leaf (`entry`) or a folder (None) at `path`."""
         parts = path.split("/")
         for i in range(1, len(parts)):
             prefix = "/".join(parts[:i])
@@ -3350,10 +3403,12 @@ class _Snapshot:
             self._entries[path] = entry
 
     def _index(self, path: str, entry: _TreeEntry | None) -> bool:
-        """`_add`, except that a path with a `.git` component is only noted.
+        """Count `path`, then `_add` it, except that a path with a `.git` component is
+        only noted.
 
         Returns False when the path was dropped, so a walk does not descend into it.
         """
+        self._count(path)
         parts = path.split("/")
         hit = next((i for i, p in enumerate(parts) if _is_git_name(p)), None)
         if hit is None:
@@ -3384,6 +3439,16 @@ class _Snapshot:
         return sorted(p for p in self._git_paths if p.startswith(prefix))
 
     def readlink(self, rel: str) -> str:
+        """A link's target text; its size is reserved before it is read."""
+        found = self._entries[rel]
+        if found.size > _LINK_TEXT_MAX:
+            raise CopyError(f"the link {rel} has an unreasonably long target")
+        if rel not in self._targets:
+            self.budget.reserve(found.size)
+            self._targets[rel] = self._read_target(rel)
+        return self._targets[rel]
+
+    def _read_target(self, rel: str) -> str:
         raise NotImplementedError
 
     def copy_file(self, rel: str, sink: Callable[[bytes], None]) -> None:
@@ -3403,12 +3468,9 @@ class _Snapshot:
         hops = 0
         while todo:
             part = todo.pop(0)
-            if part in ("", "."):
-                continue
-            if part == "..":
-                if not resolved:
+            if part in ("", ".", ".."):
+                if not self._dot_step(part, resolved):
                     return None
-                resolved.pop()
                 continue
             path = "/".join([*resolved, part])
             kind = self.kind_of(path)
@@ -3423,6 +3485,19 @@ class _Snapshot:
                 return None
             resolved.append(part)
         return self._file_or_none("/".join(resolved))
+
+    def _dot_step(self, part: str, resolved: list[str]) -> bool:
+        """Apply `..`, `.` or an empty part; False when it cannot lead to a file.
+
+        `..` above the clone fails; `.` or an empty part (a trailing slash, a `//`)
+        demands a folder, so after a file or link it never resolves to a regular file.
+        """
+        if part == "..":
+            if not resolved:
+                return False
+            resolved.pop()
+            return True
+        return self.kind_of("/".join(resolved)) == "dir"
 
     def _link_parts(self, rel: str, hops: int) -> list[str] | None:
         if hops > _LINK_HOPS:
@@ -3647,7 +3722,7 @@ class _GitSnapshot(_Snapshot):
 
     def _load(self) -> None:
         """Stream `git ls-tree`, checking every record against the ceilings."""
-        args = ("ls-tree", "-r", "-z", "-l", "--full-tree", self.commit)
+        args = ("ls-tree", "-r", "-t", "-z", "-l", "--full-tree", self.commit)
         proc = _git_popen(
             self.root, args, stdout=subprocess.PIPE, stderr=subprocess.PIPE
         )
@@ -3682,7 +3757,10 @@ class _GitSnapshot(_Snapshot):
         fields = meta.split()
         if len(fields) != 4:
             raise CopyError("git ls-tree gave an entry skillm cannot read")
-        mode, _kind, sha, size = fields
+        mode, kind, sha, size = fields
+        if kind == b"tree":
+            self._index(os.fsdecode(name), None)
+            return
         size_text = size.decode() if size != b"-" else "0"
         entry = _git_entry(mode.decode(), size_text, sha.decode())
         self._index(os.fsdecode(name), entry)
@@ -3718,10 +3796,8 @@ class _GitSnapshot(_Snapshot):
             remaining -= len(chunk)
         proc.stdout.read(1)
 
-    def readlink(self, rel: str) -> str:
+    def _read_target(self, rel: str) -> str:
         found = self._entries[rel]
-        if found.size > _LINK_TEXT_MAX:
-            raise CopyError(f"the link {rel} has an unreasonably long target")
         parts: list[bytes] = []
         self._blob(found.sha, found.size, parts.append)
         return os.fsdecode(b"".join(parts))
@@ -3766,14 +3842,16 @@ class _PlainSnapshot(_Snapshot):
                 target = folder.readlink(name)
                 if len(target) > _LINK_TEXT_MAX:
                     raise CopyError(f"the link {path} has an unreasonably long target")
+                self.budget.reserve(len(target))
                 self._index(path, _TreeEntry("link", size=len(target), target=target))
+                self._targets[path] = target
             else:
                 kind = "file" if stat.S_ISREG(st.st_mode) else "odd"
                 self._index(
                     path, _TreeEntry(kind, bool(st.st_mode & 0o100), st.st_size)
                 )
 
-    def readlink(self, rel: str) -> str:
+    def _read_target(self, rel: str) -> str:
         return self._entries[rel].target
 
     def copy_file(self, rel: str, sink: Callable[[bytes], None]) -> None:
@@ -3886,26 +3964,6 @@ def _require_real_dir(snap: _Snapshot, rel: str) -> None:
             )
 
 
-class _Budget:
-    def __init__(self) -> None:
-        self.files = 0
-        self.size = 0
-
-    def add_file(self) -> None:
-        self.files += 1
-        if self.files > COPY_MAX_FILES:
-            raise CopyError(f"the skill has more than {COPY_MAX_FILES} files")
-
-    def sink(self, fd: int) -> Callable[[bytes], None]:
-        def write(chunk: bytes) -> None:
-            self.size += len(chunk)
-            if self.size > COPY_MAX_BYTES:
-                raise CopyError(f"the skill is larger than {COPY_MAX_BYTES} bytes")
-            _write_all(fd, chunk)
-
-        return write
-
-
 class _DirTree:
     """The folders of a copy being written, each made once and held open."""
 
@@ -3937,11 +3995,13 @@ def _copy_one(
     snap: _Snapshot, src: str, tree: _DirTree, sub: str, budget: _Budget
 ) -> None:
     budget.add_file()
-    executable = snap.entry(src).executable
+    found = snap.entry(src)
+    budget.reserve(found.size)
+    executable = found.executable
     parent_rel, _, name = sub.rpartition("/")
     fd = tree.folder(parent_rel).create(name, 0o700 if executable else 0o600)
     try:
-        snap.copy_file(src, budget.sink(fd))
+        snap.copy_file(src, budget.sink(fd, found.size))
     finally:
         os.close(fd)
     tree.check_inside(sub)
@@ -3950,7 +4010,7 @@ def _copy_one(
 def _fill_copy(snap: _Snapshot, rel: str, dest: _Dir, copy: ScannedCopy) -> None:
     _require_real_dir(snap, rel)
     cut = len(rel) + 1 if rel else 0
-    budget = _Budget()
+    budget = snap.budget
     pending: list[str] = []
     tree = _DirTree(dest)
     try:
@@ -4264,19 +4324,34 @@ def _move_into_place(txn: _Dir, clone_dir: _Dir, skill: str, replacing: bool) ->
             raise
 
 
-def _read_small(folder: _Dir, name: str) -> str:
-    fd = folder.open_read(name)
+def _read_meta(folder: _Dir) -> tuple[str, str]:
+    """The (clone, skill) a work folder belongs to, from its JSON `meta` record.
+
+    The names are taken exactly as written (no stripping) and validated like any name;
+    anything else raises CopyError.
+    """
+    fd = folder.open_read("meta")
     try:
-        return os.read(fd, 4096).decode("utf-8", "replace")
+        raw = os.read(fd, 4096)
     finally:
         os.close(fd)
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+        clone, skill = data["clone"], data["skill"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise CopyError(f"the work folder's meta record is unreadable: {exc}") from exc
+    if not (isinstance(clone, str) and isinstance(skill, str)) or len(data) != 2:
+        raise CopyError("the work folder's meta record is not a clone and a skill")
+    return _check_name(clone, "clone"), _check_name(skill, "skill")
 
 
 def _recover_tmp(vetted: _Dir) -> None:
     """Under the writer lock: finish or discard what an interrupted run left behind.
 
     A work folder that parked an old copy as `old` while its published path is gone
-    gets the old copy back; every work folder is then removed.
+    gets the old copy back, read-only again. A work folder is removed only when it
+    holds no parked copy, or the published path is confirmed present; otherwise it
+    stays, since it may hold the only copy.
     """
     try:
         tmp = vetted.sub(_TMP)
@@ -4286,26 +4361,36 @@ def _recover_tmp(vetted: _Dir) -> None:
         for token in tmp.names():
             try:
                 with tmp.sub(token) as txn:
-                    _restore_parked(vetted, txn)
+                    safe = _restore_parked(vetted, txn)
             except (OSError, CopyError):
-                pass
+                continue
+            if not safe:
+                continue
             try:
                 _remove_at(tmp, token)
             except (OSError, CopyError):
                 pass
 
 
-def _restore_parked(vetted: _Dir, txn: _Dir) -> None:
-    if "old" not in txn.names() or "meta" not in txn.names():
-        return
-    clone, _, skill = _read_small(txn, "meta").partition("\n")
-    _check_name(clone, "clone")
-    _check_name(skill.strip(), "skill")
+def _restore_parked(vetted: _Dir, txn: _Dir) -> bool:
+    """Put a parked old copy back if its published path is missing; True when the work
+    folder can be removed (nothing parked, or the published path now exists)."""
+    if "old" not in txn.names():
+        return True
+    if "meta" not in txn.names():
+        return False
+    clone, skill = _read_meta(txn)
     with _sub_or_make(vetted, clone) as clone_dir:
         try:
-            clone_dir.stat(skill.strip())
+            clone_dir.stat(skill)
         except FileNotFoundError:
-            txn.rename("old", clone_dir, skill.strip())
+            txn.rename("old", clone_dir, skill)
+            with clone_dir.sub(skill) as restored:
+                restored.chmod_self(0o555)
+        try:
+            return stat.S_ISDIR(clone_dir.stat(skill).st_mode)
+        except FileNotFoundError:
+            return False
 
 
 def make_vetted_copy(
@@ -4341,6 +4426,41 @@ def make_vetted_copy(
     return VettedCopy(dest, digest, sorted({*left_out, *known_links}))
 
 
+def _check_alias(parent: _Dir, name: str) -> None:
+    """Refuse `name` when another entry of `parent` is, or on some filesystems would be,
+    the same folder: a name equal after case folding, or the same device and inode.
+    Otherwise a second lock key could replace the files a first key's installs show."""
+    wanted = name.casefold()
+    try:
+        mine = parent.stat(name)
+    except FileNotFoundError:
+        mine = None
+    for other in parent.names():
+        if other == name:
+            continue
+        same_inode = False
+        if mine is not None:
+            theirs = parent.stat(other)
+            same_inode = (theirs.st_dev, theirs.st_ino) == (mine.st_dev, mine.st_ino)
+        if other.casefold() == wanted or same_inode:
+            raise CopyError(
+                f"{name!r} would share its folder with {other!r} in {parent.path}: "
+                "two keys must not name one place"
+            )
+
+
+def check_key_free(lock: "Lock", clone: str, skill: str) -> str:
+    """The lock key for the pair, unless another key names the same vetted folder
+    (equal after case folding). Call it under `locked_lock` before recording."""
+    key = lock_key(clone, skill)
+    for other in lock.skills:
+        if other != key and other.casefold() == key.casefold():
+            raise CopyError(
+                f"the key {key!r} collides with {other!r}: same vetted folder"
+            )
+    return key
+
+
 def _build_and_publish(
     source: Path, clone: str, skill: str, expected_hash: str | None
 ) -> tuple[str, list[str]]:
@@ -4348,10 +4468,12 @@ def _build_and_publish(
     assert vetted is not None
     with vetted:
         _recover_tmp(vetted)
+        _check_alias(vetted, clone)
         with (
             _sub_or_make(vetted, _TMP) as tmp,
             _sub_or_make(vetted, clone) as clone_dir,
         ):
+            _check_alias(clone_dir, skill)
             token = os.urandom(8).hex()
             txn = tmp.make_sub(token)
             try:
@@ -4373,7 +4495,7 @@ def _stage(
     """Write `txn/new` (the copy, read-only, hash checked) and `txn/meta`."""
     fd = txn.create("meta", 0o600)
     try:
-        _write_all(fd, f"{clone}\n{skill}\n".encode())
+        _write_all(fd, json.dumps({"clone": clone, "skill": skill}).encode())
     finally:
         os.close(fd)
     left_out: list[str] = []
@@ -4456,6 +4578,18 @@ STORABLE_INCOMPLETE_REASONS = frozenset(
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 
 
+def cap_scan_output(text: str) -> str:
+    """Scanner output as stored: at most SCAN_OUTPUT_MAX_BYTES including a marker, so
+    one noisy scan cannot push the lock file past the size `load_lock` accepts. A
+    capped text is within the limit, so capping it again changes nothing."""
+    raw = text.encode("utf-8", "surrogatepass")
+    if len(raw) <= SCAN_OUTPUT_MAX_BYTES:
+        return text
+    marker = f"\n[truncated by skillm: {len(raw)} bytes in all]"
+    room = SCAN_OUTPUT_MAX_BYTES - len(marker.encode())
+    return raw[:room].decode("utf-8", "ignore") + marker
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -4481,6 +4615,9 @@ class RuleScanRecord:
     time: str
     commit: str | None = None
     fingerprint: str = ""  # scan_fingerprint() of the scanned copy it ran on
+
+    def __post_init__(self) -> None:
+        self.output = cap_scan_output(self.output)
 
 
 @dataclass
@@ -4679,6 +4816,11 @@ def lock_from_json(data: Any) -> Lock:
         except CopyError:
             raise _bad(f"skills.{key}", "the key must be <clone>/<skill>") from None
         lock.skills[key] = _entry_from_json(raw, f"skills.{key}")
+    folded: dict[str, str] = {}
+    for key in lock.skills:
+        other = folded.setdefault(key.casefold(), key)
+        if other != key:
+            raise _bad(f"skills.{key}", f"names the same vetted folder as {other!r}")
     return lock
 
 
@@ -4750,6 +4892,12 @@ def save_lock(lock: Lock, path: Path | None = None) -> None:
         lock_from_json(json.loads(text))
     except LockFileError as exc:
         raise LockFileError(f"refusing to save an invalid lock: {exc}") from exc
+    size = len(text.encode("utf-8"))
+    if size > LOCK_MAX_BYTES:
+        raise LockFileError(
+            f"refusing to save the lock: {size} bytes is more than the {LOCK_MAX_BYTES} "
+            "that skillm reads back; the old file is kept"
+        )
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".lock-", suffix=".tmp")
     try:

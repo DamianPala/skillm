@@ -1,5 +1,6 @@
 """R34, R35, R10f, R10g, R9a: scanned copies and vetted copies."""
 
+import json
 import os
 import re
 import shutil
@@ -671,7 +672,7 @@ class TestTreeConflicts:
                 ("100644", "SKILL.md", blob(clone, "x")),
             ],
         )
-        with pytest.raises(skillm.CopyError, match="both a file or link and a folder"):
+        with pytest.raises(skillm.CopyError, match="appears twice|both a file or link"):
             scanned(skill)
         assert list(outside.iterdir()) == []
 
@@ -1285,17 +1286,25 @@ class TestVettedCopy:
         assert vetted_files() == before
         assert work_folders() == []
 
+    def park(self, token, clone, skill, text="the old copy", meta=None):
+        """A work folder as an interrupted fallback publish leaves it."""
+        tmp = skillm.get_paths().vetted / ".tmp" / token
+        put(tmp / "old" / "SKILL.md", text)
+        meta = json.dumps({"clone": clone, "skill": skill}) if meta is None else meta
+        put(tmp / "meta", meta)
+        put(tmp / "new" / "SKILL.md", "half written")
+        (tmp / "old").chmod(0o755)  # as the fallback leaves the parked folder
+        return tmp
+
     def test_an_interrupted_run_is_recovered_under_the_lock_item9_item10(
         self, tmp_path
     ):
         skillm.make_vetted_copy(
             make_source(tmp_path / "x", {"SKILL.md": "other"}), "lib", "b"
         )
-        # a run that parked the old copy and died before the new one was in place
-        tmp = skillm.get_paths().vetted / ".tmp" / "deadbeefdeadbeef"
-        put(tmp / "old" / "SKILL.md", "the old copy")
-        put(tmp / "meta", "lib\na\n")
-        put(tmp / "new" / "SKILL.md", "half written")
+        self.park(
+            "deadbeefdeadbeef", "lib", "a"
+        )  # died before the new one was in place
         assert not skillm.vetted_path("lib", "a").exists()
         skillm.make_vetted_copy(
             make_source(tmp_path / "two", {"SKILL.md": "z"}), "lib", "b"
@@ -1303,24 +1312,79 @@ class TestVettedCopy:
         assert vetted_files() == {"SKILL.md": "the old copy"}
         assert work_folders() == []
 
+    @NOT_ROOT
+    def test_a_recovered_copy_is_read_only_again_item9(self, tmp_path):
+        skillm.make_vetted_copy(make_source(tmp_path / "x"), "lib", "b")
+        self.park("deadbeefdeadbeef", "lib", "a")
+        skillm.drop_vetted_copy("lib", "zzz")
+        path = skillm.vetted_path("lib", "a")
+        assert stat.S_IMODE(path.stat().st_mode) == 0o555
+        with pytest.raises(PermissionError):
+            (path / "new.txt").write_text("tamper")
+
+    def test_the_recovered_name_is_exactly_the_recorded_one_item9(self, tmp_path):
+        # " demo" is a legal name; it must not come back as "demo"
+        skillm.make_vetted_copy(make_source(tmp_path / "x"), "lib", "b")
+        self.park("deadbeefdeadbeef", "lib", " demo")
+        skillm.drop_vetted_copy("lib", "zzz")
+        assert clone_entries() == [" demo", "b"]
+        assert vetted_files(skill=" demo") == {"SKILL.md": "the old copy"}
+
     def test_stale_work_folders_with_a_published_copy_are_just_removed(self, tmp_path):
         skillm.make_vetted_copy(make_source(tmp_path / "one"), "lib", "a")
-        tmp = skillm.get_paths().vetted / ".tmp" / "0123456789abcdef"
-        put(tmp / "old" / "SKILL.md", "stale")
-        put(tmp / "meta", "lib\na\n")
+        self.park("0123456789abcdef", "lib", "a", text="stale")
         before = vetted_files()
         skillm.drop_vetted_copy("lib", "zzz")
         assert vetted_files() == before
         assert work_folders() == []
 
-    def test_a_recovery_with_a_bad_meta_file_changes_nothing_published(self, tmp_path):
+    @pytest.mark.parametrize(
+        "meta",
+        [
+            "lib\na\n",  # the old, ambiguous format
+            '{"clone": "../../etc", "skill": "passwd"}',
+            '{"clone": "lib"}',
+            '{"clone": "lib", "skill": "a", "extra": 1}',
+            '{"clone": "lib", "clone": "x", "skill": "a"}',
+            '{"clone": 1, "skill": "a"}',
+            "not json",
+        ],
+    )
+    def test_a_bad_meta_record_keeps_the_parked_copy_item9(self, tmp_path, meta):
         skillm.make_vetted_copy(make_source(tmp_path / "one"), "lib", "a")
-        tmp = skillm.get_paths().vetted / ".tmp" / "0123456789abcdef"
-        put(tmp / "old" / "SKILL.md", "stale")
-        put(tmp / "meta", "../../etc\npasswd\n")
+        before = vetted_files()
+        self.park("0123456789abcdef", "lib", "a", text="maybe the only copy", meta=meta)
         skillm.drop_vetted_copy("lib", "zzz")
-        assert work_folders() == []
+        assert vetted_files() == before
+        assert work_folders() == ["0123456789abcdef"]  # not deleted
         assert not (skillm.get_paths().skillm / "etc").exists()
+
+    def test_a_parked_copy_without_a_meta_record_is_kept_item9(self, tmp_path):
+        skillm.make_vetted_copy(make_source(tmp_path / "x"), "lib", "b")
+        tmp = self.park("deadbeefdeadbeef", "lib", "a")
+        (tmp / "meta").unlink()
+        skillm.drop_vetted_copy("lib", "zzz")
+        assert work_folders() == ["deadbeefdeadbeef"]
+        assert (tmp / "old" / "SKILL.md").read_text() == "the old copy"
+
+    def test_a_failed_restore_keeps_the_parked_copy_item9(self, tmp_path, monkeypatch):
+        skillm.make_vetted_copy(make_source(tmp_path / "x"), "lib", "b")
+        self.park("deadbeefdeadbeef", "lib", "a")
+        real = skillm._Dir.rename
+
+        def failing(self, name, dest, new_name):
+            if name == "old":
+                raise OSError("simulated restore failure")
+            return real(self, name, dest, new_name)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(skillm._Dir, "rename", failing)
+            skillm.drop_vetted_copy("lib", "zzz")
+        assert work_folders() == ["deadbeefdeadbeef"]
+        assert not skillm.vetted_path("lib", "a").exists()
+        skillm.drop_vetted_copy("lib", "zzz")  # the next run restores it
+        assert vetted_files() == {"SKILL.md": "the old copy"}
+        assert work_folders() == []
 
     def test_a_skill_with_a_temp_like_name_is_never_swept_item9(self, tmp_path):
         skillm.make_vetted_copy(
@@ -1668,3 +1732,332 @@ class TestWriterLock:
         assert list(vetted_files()) == ["SKILL.md"]
         assert work_folders() == []
         assert clone_entries() == ["a"]
+
+
+# --- Round 2 (second-family re-check) ---
+
+
+class TestListingsUseAFreshDescriptor:
+    """Fix 1: on Btrfs a descriptor opened before a write lists the old state."""
+
+    @POSIX
+    def test_names_never_lists_through_the_stored_descriptor(
+        self, tmp_path, monkeypatch
+    ):
+        listed: list[object] = []
+        real = os.listdir
+        monkeypatch.setattr(
+            os, "listdir", lambda arg: (listed.append(arg), real(arg))[1]
+        )
+        folder = tmp_path / "f"
+        folder.mkdir()
+        with skillm._Dir.open_root(folder) as top:
+            put(folder / "late.txt")
+            assert top.names() == ["late.txt"]
+            assert listed and listed[-1] != top.fd
+            assert isinstance(listed[-1], int)
+
+    @POSIX
+    def test_a_file_created_after_the_folder_was_opened_is_made_read_only(
+        self, tmp_path
+    ):
+        folder = tmp_path / "f"
+        folder.mkdir()
+        with skillm._Dir.open_root(folder) as top:
+            fd = top.create("SKILL.md", 0o600)
+            os.close(fd)
+            skillm._make_read_only_dir(top)
+        assert stat.S_IMODE((folder / "SKILL.md").stat().st_mode) == 0o444
+        folder.chmod(0o755)
+
+
+@NEEDS_LINKS
+class TestLinksNeedingAFolder:
+    """Fix 2: a target ending in `/` or `/.` never resolves to a regular file."""
+
+    @pytest.mark.parametrize(
+        "target",
+        ["note.txt/", "note.txt/.", "./note.txt/./", "note.txt//", "../a/note.txt/"],
+    )
+    def test_a_file_with_a_folder_demanding_target_stays_a_recorded_link(
+        self, clone, target
+    ):
+        skill = clone / "skills" / "a"
+        put(skill / "note.txt", "plain file")
+        os.symlink(target, skill / "lnk")
+        commit_all(clone)
+        with scanned(skill) as copy:
+            assert "lnk" not in files_of(copy.path)
+            assert copy.links == [("lnk", target)]
+            assert skillm.scan_forced_incomplete(copy) == "symlink_outside"
+
+    def test_the_same_in_a_plain_folder(self, bare_home):
+        folder = bare_home.library / "dl"
+        put(folder / "SKILL.md", "x")
+        put(folder / "note.txt", "plain file")
+        os.symlink("note.txt/.", folder / "lnk")
+        os.symlink("note.txt", folder / "ok")
+        with scanned(folder) as copy:
+            assert files_of(copy.path)["ok"] == "plain file"
+            assert copy.links == [("lnk", "note.txt/.")]
+
+    def test_a_folder_demand_through_a_chain_is_kept(self, clone):
+        skill = clone / "skills" / "a"
+        put(skill / "note.txt", "plain file")
+        os.symlink("note.txt", skill / "inner")
+        os.symlink("inner/", skill / "outer")
+        commit_all(clone)
+        with scanned(skill) as copy:
+            found = files_of(copy.path)
+            assert found["inner"] == "plain file"
+            assert "outer" not in found
+            assert [p for p, _ in copy.links] == ["outer"]
+
+    def test_the_fingerprint_differs_from_the_resolving_version(self, clone):
+        skill = clone / "skills" / "a"
+        put(skill / "note.txt", "plain file")
+        os.symlink("note.txt", skill / "lnk")
+        good = commit_all(clone)
+        os.unlink(skill / "lnk")
+        os.symlink("note.txt/", skill / "lnk")
+        bad = commit_all(clone)
+        with scanned(skill, commit=good) as one, scanned(skill, commit=bad) as two:
+            assert one.links == [] and two.links != []
+            assert one.fingerprint != two.fingerprint
+
+    def test_dot_parts_inside_a_target_still_resolve(self, clone):
+        skill = clone / "skills" / "a"
+        put(skill / "sub" / "note.txt", "plain file")
+        os.symlink("./sub/./note.txt", skill / "lnk")
+        os.symlink("sub/../sub/note.txt", skill / "lnk2")
+        commit_all(clone)
+        with scanned(skill) as copy:
+            assert files_of(copy.path)["lnk"] == "plain file"
+            assert files_of(copy.path)["lnk2"] == "plain file"
+            assert copy.links == []
+
+
+class TestOneByteBudget:
+    """Fix 3: link targets read and files written share one budget, reserved first."""
+
+    @NEEDS_LINKS
+    def test_many_small_links_to_one_target_run_out_of_budget(self, clone, monkeypatch):
+        skill = clone / "skills" / "a"
+        for i in range(20):
+            os.symlink("/" + "x" * 29, skill / f"l{i}")  # 30 bytes each, none resolves
+        commit_all(clone)
+        monkeypatch.setattr(skillm, "COPY_MAX_BYTES", 300)
+        with pytest.raises(skillm.CopyError, match="larger than 300 bytes"):
+            scanned(skill)
+
+    @NEEDS_LINKS
+    def test_files_and_link_targets_add_up(self, clone, monkeypatch):
+        skill = clone / "skills" / "a"
+        put(skill / "big.txt", "x" * 60)
+        for i in range(4):
+            os.symlink("/" + "x" * 19, skill / f"l{i}")  # 80 bytes of targets
+        commit_all(clone)
+        monkeypatch.setattr(skillm, "COPY_MAX_BYTES", 160)
+        with pytest.raises(skillm.CopyError, match="larger than 160 bytes"):
+            scanned(skill)
+        monkeypatch.setattr(skillm, "COPY_MAX_BYTES", 400)
+        with scanned(skill) as copy:
+            assert len(copy.links) == 4
+
+    @NEEDS_LINKS
+    def test_a_target_is_reserved_before_it_is_read(self, clone, monkeypatch):
+        skill = clone / "skills" / "a"
+        os.symlink("/" + "x" * 99, skill / "l")
+        commit_all(clone)
+        monkeypatch.setattr(skillm, "COPY_MAX_BYTES", 50)
+        reads: list[str] = []
+        real = skillm._GitSnapshot._read_target
+        monkeypatch.setattr(
+            skillm._GitSnapshot,
+            "_read_target",
+            lambda self, rel: (reads.append(rel), real(self, rel))[1],
+        )
+        with pytest.raises(skillm.CopyError, match="larger than"):
+            scanned(skill)
+        assert reads == []
+
+    @NEEDS_LINKS
+    def test_the_same_link_is_read_and_counted_once(self, clone, monkeypatch):
+        skill = clone / "skills" / "a"
+        put(skill / "note.txt", "n")
+        os.symlink("note.txt", skill / "a")
+        for i in range(10):
+            os.symlink("a", skill / f"b{i}")  # each hops through `a`
+        commit_all(clone)
+        monkeypatch.setattr(skillm, "COPY_MAX_BYTES", 60)
+        with scanned(skill) as copy:
+            assert copy.links == []
+
+    @NEEDS_LINKS
+    def test_a_plain_folders_link_targets_count_too(self, bare_home, monkeypatch):
+        folder = bare_home.library / "dl"
+        put(folder / "SKILL.md", "x")
+        for i in range(10):
+            os.symlink("/" + "x" * 29, folder / f"l{i}")
+        monkeypatch.setattr(skillm, "COPY_MAX_BYTES", 100)
+        with pytest.raises(skillm.CopyError, match="larger than 100 bytes"):
+            scanned(folder)
+
+    def test_a_file_that_grows_past_its_reservation_is_counted(self, tmp_path):
+        budget = skillm._Budget()
+        fd, name = tempfile.mkstemp(dir=tmp_path)
+        try:
+            sink = budget.sink(fd, 3)
+            sink(b"abc")
+            assert budget.size == 0
+            sink(b"de")
+            assert budget.size == 2
+        finally:
+            os.close(fd)
+            os.unlink(name)
+
+
+class TestEveryTreeEntryIsCounted:
+    """Fix 4: limits hit before the `.git` filter; directory records are read."""
+
+    def test_entries_under_a_git_named_folder_still_count(self, clone, monkeypatch):
+        files = {f"f{i}": blob(clone, str(i)) for i in range(12)}
+        evil = raw_tree(clone, [("100644", n, sha) for n, sha in sorted(files.items())])
+        skill = crafted_clone(
+            clone, [("100644", "SKILL.md", blob(clone, "x")), ("40000", ".GIT", evil)]
+        )
+        monkeypatch.setattr(skillm, "COPY_MAX_ENTRIES", 8)
+        with pytest.raises(skillm.CopyError, match="more than 8 entries"):
+            scanned(skill)
+
+    def test_a_long_or_deep_path_under_a_git_folder_still_counts(
+        self, clone, monkeypatch
+    ):
+        leaf = blob(clone, "x")
+        deep = raw_tree(clone, [("100644", "f", leaf)])
+        for name in ("d3", "d2", "d1"):
+            deep = raw_tree(clone, [("40000", name, deep)])
+        skill = crafted_clone(
+            clone, [("100644", "SKILL.md", blob(clone, "x")), ("40000", ".git", deep)]
+        )
+        monkeypatch.setattr(skillm, "COPY_MAX_DEPTH", 3)
+        with pytest.raises(skillm.CopyError, match="too long or too deep"):
+            scanned(skill)
+
+    def test_an_empty_folder_beside_a_link_of_one_name_is_refused(self, clone):
+        empty = raw_tree(clone, [])
+        skill = crafted_clone(
+            clone,
+            [
+                ("100644", "SKILL.md", blob(clone, "x")),
+                ("120000", "a", blob(clone, "SKILL.md")),
+                ("40000", "a", empty),
+            ],
+        )
+        with pytest.raises(skillm.CopyError, match="appears twice"):
+            scanned(skill)
+
+    def test_an_empty_folder_beside_a_file_of_one_name_is_refused(self, clone):
+        empty = raw_tree(clone, [])
+        skill = crafted_clone(
+            clone,
+            [
+                ("40000", "a", empty),
+                ("100644", "a", blob(clone, "x")),
+                ("100644", "SKILL.md", blob(clone, "x")),
+            ],
+        )
+        with pytest.raises(skillm.CopyError, match="appears twice"):
+            scanned(skill)
+
+    def test_ls_tree_is_asked_for_the_folder_records(self, clone, monkeypatch):
+        commit_all(clone)
+        seen: list[tuple[str, ...]] = []
+        real = skillm._git_popen
+        monkeypatch.setattr(
+            skillm,
+            "_git_popen",
+            lambda root, args, *a, **k: (
+                seen.append(tuple(args)),
+                real(root, args, *a, **k),
+            )[1],
+        )
+        with scanned(clone / "skills" / "a"):
+            pass
+        assert any(a[:3] == ("ls-tree", "-r", "-t") for a in seen)
+
+    def test_real_folders_still_copy(self, clone):
+        put(clone / "skills" / "a" / "d1" / "d2" / "f.txt", "deep")
+        commit_all(clone)
+        with scanned(clone / "skills" / "a") as copy:
+            assert files_of(copy.path)["d1/d2/f.txt"] == "deep"
+
+
+class TestNoTwoKeysOnePlace:
+    """Fix 6: under the writer lock, a key aliasing another key's folder is refused."""
+
+    def test_a_name_that_differs_only_in_case_is_refused(self, tmp_path):
+        skillm.make_vetted_copy(make_source(tmp_path / "one"), "lib", "Demo")
+        before = vetted_files(skill="Demo")
+        with pytest.raises(skillm.CopyError, match="share its folder"):
+            skillm.make_vetted_copy(
+                make_source(tmp_path / "two", {"SKILL.md": "other"}), "lib", "demo"
+            )
+        assert vetted_files(skill="Demo") == before
+        assert clone_entries() == ["Demo"]
+        assert work_folders() == []
+
+    def test_a_clone_that_differs_only_in_case_is_refused(self, tmp_path):
+        skillm.make_vetted_copy(make_source(tmp_path / "one"), "Lib", "a")
+        with pytest.raises(skillm.CopyError, match="share its folder"):
+            skillm.make_vetted_copy(make_source(tmp_path / "two"), "lib", "a")
+        assert sorted(p.name for p in skillm.get_paths().vetted.iterdir()) == [
+            ".tmp",
+            "Lib",
+        ]
+
+    def test_replacing_the_same_key_is_fine(self, tmp_path):
+        skillm.make_vetted_copy(make_source(tmp_path / "one"), "lib", "Demo")
+        skillm.make_vetted_copy(
+            make_source(tmp_path / "two", {"SKILL.md": "v2"}), "lib", "Demo"
+        )
+        assert vetted_files(skill="Demo") == {"SKILL.md": "v2"}
+
+    def test_the_same_folder_under_two_names_is_refused(self, tmp_path, monkeypatch):
+        skillm.make_vetted_copy(make_source(tmp_path / "one"), "lib", "alpha")
+        vetted = skillm.get_paths().vetted / "lib"
+        real = skillm._Dir.stat
+
+        def aliased(self, name):  # as on a filesystem where two names are one folder
+            return real(self, "alpha" if name == "beta" else name)
+
+        (vetted / "beta").mkdir()
+        with monkeypatch.context() as patched:
+            patched.setattr(skillm._Dir, "stat", aliased)
+            with pytest.raises(skillm.CopyError, match="share its folder"):
+                skillm.make_vetted_copy(make_source(tmp_path / "two"), "lib", "alpha")
+
+    def test_the_lock_refuses_two_keys_that_fold_together(self, bare_home):
+        lock = skillm.Lock(
+            {"lib/Demo": skillm.LockEntry(), "lib/demo": skillm.LockEntry()}
+        )
+        with pytest.raises(skillm.LockFileError, match="same vetted folder"):
+            skillm.save_lock(lock)
+        assert not skillm.get_paths().lock_file.exists()
+
+    def test_a_lock_file_with_such_keys_is_refused_on_load(self, bare_home):
+        path = skillm.get_paths().lock_file
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            json.dumps({"version": 1, "skills": {"lib/Demo": {}, "lib/demo": {}}}),
+            encoding="utf-8",
+        )
+        with pytest.raises(skillm.LockFileError, match="same vetted folder"):
+            skillm.load_lock()
+
+    def test_check_key_free_names_the_other_key(self):
+        lock = skillm.Lock({"lib/Demo": skillm.LockEntry()})
+        assert skillm.check_key_free(lock, "lib", "Demo") == "lib/Demo"
+        assert skillm.check_key_free(lock, "lib", "other") == "lib/other"
+        with pytest.raises(skillm.CopyError, match="collides with 'lib/Demo'"):
+            skillm.check_key_free(lock, "LIB", "demo")

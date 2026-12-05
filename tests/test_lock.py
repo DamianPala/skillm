@@ -379,6 +379,65 @@ class TestLockFileTrust:
                 assert inner is not outer
 
 
+class TestLockSizeLimit:
+    """Fix 5: what is written can always be read back."""
+
+    def test_save_refuses_a_lock_the_reader_would_refuse(self, bare_home, monkeypatch):
+        skillm.save_lock(skillm.Lock({"lib/a": full_entry()}))
+        path = skillm.get_paths().lock_file
+        before = path.read_bytes()
+        monkeypatch.setattr(skillm, "LOCK_MAX_BYTES", len(before) - 1)
+        with pytest.raises(skillm.LockFileError, match="more than the"):
+            skillm.save_lock(
+                skillm.Lock({"lib/a": full_entry(), "lib/b": full_entry()})
+            )
+        assert path.read_bytes() == before
+        assert sorted(p.name for p in path.parent.iterdir()) == ["lock.json"]
+
+    def test_a_lock_exactly_at_the_limit_round_trips(self, bare_home, monkeypatch):
+        skillm.save_lock(skillm.Lock({"lib/a": full_entry()}))
+        size = skillm.get_paths().lock_file.stat().st_size
+        monkeypatch.setattr(skillm, "LOCK_MAX_BYTES", size)
+        lock = skillm.Lock({"lib/a": full_entry()})
+        skillm.save_lock(lock)
+        assert skillm.load_lock() == lock
+
+    def test_a_big_scanner_output_is_capped_with_a_marker(self):
+        big = "x" * (skillm.SCAN_OUTPUT_MAX_BYTES * 4)
+        record = skillm.RuleScanRecord(H1, False, "1", big, "t", None, FP)
+        assert len(record.output.encode()) <= skillm.SCAN_OUTPUT_MAX_BYTES
+        assert record.output.startswith("xxx")
+        assert "truncated by skillm" in record.output
+        assert str(len(big)) in record.output
+
+    def test_a_short_output_is_untouched_and_capping_is_idempotent(self):
+        assert skillm.cap_scan_output("fine") == "fine"
+        big = "é" * skillm.SCAN_OUTPUT_MAX_BYTES  # two bytes each
+        once = skillm.cap_scan_output(big)
+        assert len(once.encode()) <= skillm.SCAN_OUTPUT_MAX_BYTES
+        assert skillm.cap_scan_output(once) == once
+        once.encode("utf-8")  # still valid text
+
+    def test_many_noisy_scans_stay_far_below_the_file_limit(self, bare_home):
+        big = "y" * (10 * 1024 * 1024)
+        lock = skillm.Lock()
+        for i in range(40):
+            entry = skillm.LockEntry()
+            entry.rule_scan = skillm.RuleScanRecord(H1, True, "1", big, "t", None, FP)
+            lock.skills[f"lib/s{i}"] = entry
+        skillm.save_lock(lock)
+        assert skillm.get_paths().lock_file.stat().st_size < 12 * 1024 * 1024
+        assert len(skillm.load_lock().skills) == 40
+
+    def test_a_capped_record_survives_save_and_load(self, bare_home):
+        entry = skillm.LockEntry()
+        entry.rule_scan = skillm.RuleScanRecord(
+            H1, False, "1", "z" * (skillm.SCAN_OUTPUT_MAX_BYTES + 5), "t", None, FP
+        )
+        skillm.save_lock(skillm.Lock({"lib/a": entry}))
+        assert skillm.load_lock().skills["lib/a"] == entry
+
+
 class TestRecords:
     def test_record_model_scan_keeps_the_fields_and_drops_extras(self):
         entry = skillm.LockEntry()

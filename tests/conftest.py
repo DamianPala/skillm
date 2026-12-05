@@ -4,6 +4,10 @@ Every test that touches skillm paths goes through `bare_home` or `spec_home`.
 Both set HOME to a folder under pytest's tmp_path, clear the env variables that
 move skill folders, and put stub `uvx`, `skilljudge` and `trash-put` first on
 PATH, so no test reads or writes the real home, the real trash or the network.
+
+The suite must pass on a non-tmpfs filesystem too (the owner's home is Btrfs, where a
+folder descriptor opened before a write can list the old state): run it once with
+`pytest --basetemp=/var/tmp/<some-folder>` as well as with the default `/tmp`.
 """
 
 import importlib
