@@ -31,15 +31,14 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
-if sys.platform == "win32":
-    import ctypes
-else:
+if sys.platform != "win32":
     import fcntl
 from pathlib import Path
 from typing import Any, NoReturn
@@ -195,7 +194,9 @@ def read_action_log() -> list[dict[str, Any]]:
     except FileNotFoundError:
         return []
     records: list[dict[str, Any]] = []
-    for line in text.splitlines():
+    # Records end at a line feed only: a name may hold U+2028 or a lone CR, which
+    # `splitlines()` would cut a record at.
+    for line in text.split("\n"):
         try:
             record = json.loads(line)
         except ValueError:
@@ -390,18 +391,35 @@ def set_run_context(ctx: RunContext) -> None:
     _run_context = ctx
 
 
-_CONTROL_CHARS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# C0 and C1 controls except LF and TAB, the line and paragraph separators, and the
+# bidirectional controls that reorder what a terminal shows.
+_CONTROL_CHARS = re.compile(
+    "[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029"
+    "\u202a-\u202e\u2066-\u2069]"
+)
+
+
+def _escape_one(char: str) -> str:
+    code = ord(char)
+    return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}"
 
 
 def escape_controls(text: str) -> str:
-    """Show ESC, C1 and other control characters as text (O3d); keep LF and TAB."""
-    return _CONTROL_CHARS.sub(lambda m: f"\\x{ord(m.group()):02x}", text)
+    """Show ESC, C1, bidi and other control characters as text (O3d); keep LF and TAB."""
+    return _CONTROL_CHARS.sub(lambda m: _escape_one(m.group()), text)
+
+
+def scanner_text(text: str) -> str:
+    """Text a scanner or a model produced, on one line: every control character,
+    newline and bidi mark is a visible escape, so it cannot pass for a line the
+    program wrote."""
+    return escape_controls(text.replace("\n", "\\n").replace("\t", "\\t"))
 
 
 def emit_result(data: Mapping[str, object], text: str = "") -> None:
     """Write the result of a command to stdout: JSON with --json, else `text`."""
     if run_context().json_output:
-        sys.stdout.write(json.dumps(data, ensure_ascii=False) + "\n")
+        sys.stdout.write(json.dumps(data, ensure_ascii=True) + "\n")
     elif text:
         print(escape_controls(text))
 
@@ -422,7 +440,7 @@ def emit_error(err: CliError) -> int:
     terminal (F2b); at a terminal the same facts print as plain lines.
     """
     if run_context().json_output or not sys.stderr.isatty():
-        line = json.dumps(err.document(), ensure_ascii=False)
+        line = json.dumps(err.document(), ensure_ascii=True)
     else:
         line = _human_error(err)
     sys.stderr.write(line + "\n")
@@ -1343,6 +1361,19 @@ def detect_agents(base: Path) -> dict[str, Path]:
     return found
 
 
+def _create_junction(link: Path, target: Path) -> bool:
+    """Make an NTFS junction with the system call, never through a shell: a skill name
+    can hold `&` or `%`, which `cmd` would read as syntax. False where it cannot be."""
+    if sys.platform != "win32":
+        return False
+    try:
+        winapi = importlib.import_module("_winapi")
+        winapi.CreateJunction(str(target), str(link))
+    except (ImportError, AttributeError, OSError):
+        return False
+    return True
+
+
 def _create_link(link: Path, target: Path) -> None:
     """Create a directory link: symlink on Unix, junction on Windows, copy as fallback."""
     # Try symlink first (works everywhere if permissions allow)
@@ -1351,17 +1382,9 @@ def _create_link(link: Path, target: Path) -> None:
         return
     except OSError:
         pass
-    # On Windows, fall back to NTFS junction (no admin required)
-    if sys.platform == "win32":
-        try:
-            subprocess.run(
-                ["cmd", "/c", "mklink", "/J", str(link), str(target)],
-                check=True,
-                capture_output=True,
-            )
-            return
-        except subprocess.CalledProcessError:
-            pass
+    # On Windows, fall back to an NTFS junction (no admin required)
+    if _create_junction(link, target):
+        return
     # Fallback: copy directory (loses live-edit)
     shutil.copytree(target, link)
     log.warning(f"Copied (no symlink/junction support): {home_short(link)}")
@@ -1369,30 +1392,15 @@ def _create_link(link: Path, target: Path) -> None:
 
 def _is_link(path: Path) -> bool:
     """Check if path is a symlink or junction."""
-    if path.is_symlink():
-        return True
-    if sys.platform == "win32" and path.is_dir():
-        # Check for NTFS junction via reparse point attribute
-        FILE_ATTRIBUTE_REPARSE_POINT = 0x400
-        attrs = ctypes.windll.kernel32.GetFileAttributesW(str(path))
-        if attrs != -1 and attrs & FILE_ATTRIBUTE_REPARSE_POINT:
-            return True
-    return False
+    return path.is_symlink() or os.path.isjunction(path)
 
 
 def _remove_link(link: Path) -> None:
     """Remove a symlink, junction, or copied directory."""
     if link.is_symlink():
         link.unlink()
-    elif sys.platform == "win32" and link.is_dir():
-        # Check reparse point directly (junction) without re-calling _is_link
-        attrs = ctypes.windll.kernel32.GetFileAttributesW(str(link))
-        if attrs != -1 and attrs & 0x400:
-            subprocess.run(
-                ["cmd", "/c", "rmdir", str(link)], check=True, capture_output=True
-            )
-        else:
-            shutil.rmtree(link)
+    elif os.path.isjunction(link):
+        os.rmdir(link)  # a junction goes without touching what it points to
     elif link.is_dir():
         shutil.rmtree(link)
     elif link.is_file():
@@ -1782,23 +1790,30 @@ class TargetOptions:
     """What `prepare_target` and the scan gate need from the command line."""
 
     force: bool = False  # skip both scans (R10, R10b)
-    confirm: bool = False  # --confirm: confirm a stored flagged result this run reuses
+    confirm: bool = (
+        False  # --confirm[=ID]: confirm a stored flagged result this run reuses
+    )
+    confirm_id: str | None = None  # --confirm=ID: only the stored result with this id
     eu: bool = False  # --eu: the model scan goes to OpenRouter's EU endpoint (R10e)
     command: str = "install"  # the command a printed `--confirm --yes` repeats
     repeat_flags: tuple[str, ...] = ()  # the flags of this run the repeat carries
 
 
-def prepare_target(skill: Skill, opts: TargetOptions) -> Path | CliError:
-    """The folder an install folder links to: an own skill's resolved real folder
-    (R7); for a library skill its vetted copy, made by the scan gate (R10 to R35).
-
-    A library skill needs `--yes` (R46): the gate refuses without it, and the caller
-    asks the owner first with `require_library_yes`.
-    """
+def prepare_outcome(skill: Skill, opts: TargetOptions) -> "GateOutcome":
+    """The folder an install folder links to, with the notes to show the owner: an own
+    skill's resolved real folder (R7); for a library skill its vetted copy, made by
+    the scan gate (R10 to R35), with the scan notes (R10h) and the links left out of
+    the copy (R10f). A library skill needs `--yes` (R46): the gate refuses without it,
+    and the caller asks first with `require_library_yes`."""
     if skill.source == "library":
-        outcome = scan_gate(skill, opts)
-        return outcome.error or outcome.target  # type: ignore[return-value]
-    return skill.path.resolve()
+        return scan_gate(skill, opts)
+    return GateOutcome(target=skill.path.resolve())
+
+
+def prepare_target(skill: Skill, opts: TargetOptions) -> Path | CliError:
+    """`prepare_outcome` without the notes, for a caller that wants the folder only."""
+    outcome = prepare_outcome(skill, opts)
+    return outcome.error or outcome.target  # type: ignore[return-value]
 
 
 # Harness folders `install` never writes: Claude Code is written by default when
@@ -2180,17 +2195,11 @@ def _report(
     return fail(failure) if failure else EXIT_OK
 
 
-def _library_install(skill: Skill, opts: TargetOptions, dry_run: bool) -> SkillResult:
-    """The target and notes of one library skill: through the scan gate, or for a
-    `--dry-run` a preview that runs no scanner and writes nothing (R46)."""
-    if dry_run:
-        preview = scan_preview(skill, opts)
-        target = vetted_path(preview.clone, skill.name) if preview.clone else None
-        return SkillResult(skill.name, target=target, notes=[preview.dry_run_note()])
-    outcome = scan_gate(skill, opts)
-    if outcome.error:
-        return SkillResult(skill.name, error=outcome.error, notes=list(outcome.notes))
-    return SkillResult(skill.name, target=outcome.target, notes=list(outcome.notes))
+def _preview_install(skill: Skill, opts: TargetOptions) -> SkillResult:
+    """A `--dry-run` of a library skill: what it would cost, no scanner, no write."""
+    preview = scan_preview(skill, opts)
+    target = vetted_path(preview.clone, skill.name) if preview.clone else None
+    return SkillResult(skill.name, target=target, notes=[preview.dry_run_note()])
 
 
 def _install_one(
@@ -2203,13 +2212,16 @@ def _install_one(
     if isinstance(resolved, CliError):
         return SkillResult(name, error=resolved)
     skill = resolved
-    if skill.source == "library":
-        gated = _library_install(skill, opts, dry_run)
-        if gated.error or gated.target is None:
-            return SkillResult(name, error=gated.error, notes=gated.notes)
+    if dry_run and skill.source == "library":
+        gated = _preview_install(skill, opts)
         target, notes = gated.target, gated.notes
     else:
-        target, notes = skill.path.resolve(), []
+        outcome = prepare_outcome(skill, opts)
+        target, notes = outcome.target, list(outcome.notes)
+        if outcome.error or target is None:
+            return SkillResult(name, error=outcome.error, notes=notes)
+    if target is None:
+        return SkillResult(name, notes=notes)
     off = (
         take_off_shelf(skill.name, target, dry_run) if scope.label == "global" else None
     )
@@ -2231,7 +2243,7 @@ def _repeat_flags(args: argparse.Namespace) -> tuple[str, ...]:
     if args.project:
         flags.append("--project")
     if args.agent:
-        flags += ["--agent", args.agent]
+        flags.append(f"--agent={args.agent}")
     if args.eu:
         flags.append("--eu")
     return tuple(flags)
@@ -2243,7 +2255,8 @@ def cmd_install(args: argparse.Namespace) -> int:
         return fail(scope)
     opts = TargetOptions(
         force=args.force,
-        confirm=args.confirm,
+        confirm=args.confirm is not False,
+        confirm_id=args.confirm if isinstance(args.confirm, str) else None,
         eu=args.eu,
         repeat_flags=_repeat_flags(args),
     )
@@ -5612,6 +5625,111 @@ def model_scan_cleared(record: ModelScanRecord | None) -> bool:
     return record.verdict in ("warn", "incomplete") and record.confirmed_at is not None
 
 
+# Scanner processes: bounded output (R10i)
+
+TOOL_STDOUT_MAX_BYTES = 1024 * 1024
+TOOL_STDERR_MAX_BYTES = 256 * 1024
+_READ_CHUNK = 64 * 1024
+
+
+class ToolRunError(Exception):
+    """A tool did not run to its end within its limits: it could not start, ran past
+    its time, or printed more than its byte caps; the process group was killed."""
+
+
+@dataclass(frozen=True)
+class ToolRun:
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+class _Capture(threading.Thread):
+    """Read one pipe up to `cap` bytes, keeping the head; `over` is set at the first
+    byte past the cap and the reader stops, so the caller can kill the process."""
+
+    def __init__(self, stream: Any, cap: int) -> None:
+        super().__init__(daemon=True)
+        self.stream = stream
+        self.cap = cap
+        self.data = bytearray()
+        self.over = threading.Event()
+
+    def run(self) -> None:
+        try:
+            while chunk := self.stream.read1(_READ_CHUNK):
+                room = self.cap - len(self.data)
+                self.data += chunk[: max(room, 0)]
+                if len(chunk) > room:
+                    self.over.set()
+                    return
+        except (OSError, ValueError):
+            return
+
+
+def _wait_for_tool(
+    proc: "subprocess.Popen[bytes]",
+    readers: Sequence[_Capture],
+    timeout: float,
+    name: str,
+) -> None:
+    """Wait for the process; kill its group on the time limit or a byte cap."""
+    end = time.monotonic() + timeout
+    while True:
+        try:
+            proc.wait(timeout=0.05)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        if any(r.over.is_set() for r in readers):
+            _kill(proc)
+            proc.wait()
+            raise ToolRunError(f"{name} printed more than its output limit")
+        if time.monotonic() >= end:
+            _kill(proc)
+            proc.wait()
+            raise ToolRunError(f"{name} did not finish within {timeout:.0f} s")
+
+
+def run_tool(command: Sequence[str], timeout: float, name: str) -> ToolRun:
+    """Run a tool with the caller's environment and no input, reading stdout up to 1
+    MiB and stderr up to 256 KiB. A tool that goes past a cap or the time limit is
+    killed with its process group and raises ToolRunError; text is decoded leniently,
+    since it echoes a hostile skill."""
+    try:
+        proc = subprocess.Popen(
+            list(command),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=os.name == "posix",
+        )
+    except OSError as exc:
+        raise ToolRunError(f"cannot run {name}: {exc}") from exc
+    assert proc.stdout is not None and proc.stderr is not None
+    readers = [
+        _Capture(proc.stdout, TOOL_STDOUT_MAX_BYTES),
+        _Capture(proc.stderr, TOOL_STDERR_MAX_BYTES),
+    ]
+    for reader in readers:
+        reader.start()
+    try:
+        _wait_for_tool(proc, readers, timeout, name)
+    finally:
+        for reader in readers:
+            reader.join(1)
+        if any(r.is_alive() for r in readers):
+            _kill(proc)  # a child that outlived the tool holds a pipe open
+            for reader in readers:
+                reader.join(5)
+        proc.stdout.close()
+        proc.stderr.close()
+    if any(r.over.is_set() for r in readers):
+        raise ToolRunError(f"{name} printed more than its output limit")
+    out, err = (bytes(r.data).decode("utf-8", "replace") for r in readers)
+    return ToolRun(proc.returncode, out, err)
+
+
 # skilljudge hash (R32b)
 
 
@@ -5638,17 +5756,11 @@ def skill_hash(folder: Path, timeout: float = 120.0) -> SkillHash:
             "skilljudge is not on PATH (version 0.3.0 or later has `hash`)"
         )
     try:
-        done = subprocess.run(
-            [exe, "hash", str(folder)],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        done = run_tool([exe, "hash", str(folder)], timeout, "skilljudge hash")
+    except ToolRunError as exc:
         raise SkillHashError(f"skilljudge hash failed to run: {exc}") from exc
     if done.returncode == 4:
-        detail = done.stderr.strip()[:300]
+        detail = scanner_text(done.stderr.strip()[:300])
         raise SkillHashError(
             f"skilljudge hash rejected {folder} (exit 4: bad input): {detail}"
         )
@@ -5659,7 +5771,7 @@ def skill_hash(folder: Path, timeout: float = 120.0) -> SkillHash:
         sha, prompt, version = (
             data[k] for k in ("skill_sha256", "prompt_hash", "version")
         )
-    except (ValueError, KeyError, TypeError) as exc:
+    except (ValueError, KeyError, TypeError, RecursionError) as exc:
         raise SkillHashError(
             f"skilljudge hash printed no usable JSON hash line: {exc}"
         ) from exc
@@ -5721,30 +5833,15 @@ def _as_text(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
-def _stdio_run(command: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
-    """Run a scanner with the caller's environment and no input; text is decoded
-    leniently, since it echoes a hostile skill."""
-    return subprocess.run(
-        command,
-        capture_output=True,
-        stdin=subprocess.DEVNULL,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-        check=False,
-    )
-
-
 # The two scanners
 
 
 def run_rule_scanner(folder: Path) -> tuple[bool, str]:
     """Run the pinned rule-based scanner on a scanned copy (R10): (passed, output).
 
-    A scanner that cannot run, times out, is killed or exits non-zero without its
-    summary is a failed call (nothing stored, R32e); a non-zero exit with the summary
-    is the scanner's refusal.
+    A scanner that cannot run, times out, is killed, prints past its byte caps or ends
+    without its summary is a failed call (nothing stored, R32e); with the summary, the
+    exit code is its verdict.
     """
     exe = shutil.which("uvx")
     if exe is None:
@@ -5764,43 +5861,74 @@ def run_rule_scanner(folder: Path) -> tuple[bool, str]:
         "summary",
     ]
     try:
-        done = _stdio_run(command, RULE_SCAN_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        raise ScanToolError(
-            f"the rule-based scanner did not finish within {RULE_SCAN_TIMEOUT:.0f} s"
-        ) from None
-    except OSError as exc:
-        raise ScanToolError(f"cannot run the rule-based scanner: {exc}") from exc
+        done = run_tool(command, RULE_SCAN_TIMEOUT, "the rule-based scanner")
+    except ToolRunError as exc:
+        raise ScanToolError(str(exc)) from exc
     if done.returncode < 0:
         raise ScanToolError(
             f"the rule-based scanner was killed (signal {-done.returncode})"
         )
     output = (done.stdout + done.stderr).strip()
-    if done.returncode != 0 and not RULE_SCAN_SUMMARY.search(done.stdout):
-        raise ScanToolError(  # R32e: it ended before the scanner reported
+    if not RULE_SCAN_SUMMARY.search(done.stdout):
+        # R32e: no report, so no result: an exit 0 with none is no pass, and a
+        # non-zero exit with none came from `uvx` or a crash, not from a verdict.
+        raise ScanToolError(
             f"the rule-based scanner exited {done.returncode} without its summary "
-            f"({_clip(output, 300) or 'no output'})"
+            f"({scanner_text(_clip(output, 300)) or 'no output'})"
         )
     return done.returncode == 0, cap_scan_output(output)
 
 
-def _checked_arms(value: Any) -> dict[str, dict[str, Any]]:
-    """The arms of a scan result, validated: at least one, each with list findings and
-    notes and a string or null reason (R10h)."""
+_VERDICT_RANK = {"pass": 0, "warn": 1, "incomplete": 2, "block": 3}
+MODEL_DEPTH_MAX = 12
+
+
+def _deeper_than(value: Any, limit: int) -> bool:
+    """True when JSON `value` nests more than `limit` levels (no recursion)."""
+    stack = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if depth > limit:
+            return True
+        children = (
+            item.values()
+            if isinstance(item, dict)
+            else item
+            if isinstance(item, list)
+            else ()
+        )
+        stack.extend((child, depth + 1) for child in children)
+    return False
+
+
+def _checked_arm(name: str, arm: Any) -> str:
+    """One arm of a scan result must hold what skilljudge 0.3.0 writes for it: one of
+    the four verdicts, lists `findings` and `notes`, a string or null reason (R10h).
+    Returns the arm's verdict."""
+    where = f"skilljudge scan arm {scanner_text(name)!r}"
+    if not isinstance(arm, dict):
+        raise ScanToolError(f"{where} is not an object")
+    if arm.get("verdict") not in _VERDICT_RANK:
+        raise ScanToolError(f"{where} has no valid verdict")
+    for key in ("findings", "notes"):
+        if not isinstance(arm.get(key), list):
+            raise ScanToolError(f"{where}: {key} is not a list")
+    reason = arm.get("incomplete_reason")
+    if reason is not None and not isinstance(reason, str):
+        raise ScanToolError(f"{where}: bad incomplete_reason")
+    return arm["verdict"]
+
+
+def _checked_arms(value: Any) -> tuple[dict[str, dict[str, Any]], str]:
+    """The arms of a scan result, validated, and the worst of their verdicts (block >
+    incomplete > warn > pass, as skilljudge combines them)."""
     if not isinstance(value, dict) or not value or len(value) > MODEL_ARMS_MAX:
         raise ScanToolError("skilljudge scan printed no usable `arms` object")
-    for name, arm in value.items():
-        if not isinstance(arm, dict):
-            raise ScanToolError(f"skilljudge scan arm {name!r} is not an object")
-        for key in ("findings", "notes"):
-            if not isinstance(arm.get(key, []), list):
-                raise ScanToolError(
-                    f"skilljudge scan arm {name!r}: {key} is not a list"
-                )
-        reason = arm.get("incomplete_reason")
-        if reason is not None and not isinstance(reason, str):
-            raise ScanToolError(f"skilljudge scan arm {name!r}: bad incomplete_reason")
-    return _normalize_arms(value)
+    verdicts = [_checked_arm(str(name), arm) for name, arm in value.items()]
+    arms = _normalize_arms(value)
+    if _deeper_than(arms, MODEL_DEPTH_MAX):
+        raise ScanToolError("skilljudge scan printed findings nested too deeply")
+    return arms, max(verdicts, key=_VERDICT_RANK.__getitem__)
 
 
 def _model_json(stdout: str, code: int) -> dict[str, Any]:
@@ -5814,7 +5942,7 @@ def _model_json(stdout: str, code: int) -> dict[str, Any]:
         raise ScanToolError("skilljudge scan printed more than 1 MiB")
     try:
         data = json.loads(stdout, object_pairs_hook=_no_duplicate_keys)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise ScanToolError("skilljudge scan did not print one JSON result") from None
     if not isinstance(data, dict):
         raise ScanToolError("skilljudge scan did not print one JSON object")
@@ -5828,8 +5956,9 @@ def parse_model_output(
 
     Anything unusable raises ScanToolError, so nothing is stored: an exit code other
     than 0 to 3, output that is not one JSON object, a verdict that disagrees with the
-    exit code, hashes other than the ones `skilljudge hash` gave for this copy, and an
-    `incomplete` whose reasons are not all a gap or a refusal.
+    exit code or from the worst of its arms' verdicts, hashes other than the ones
+    `skilljudge hash` gave for this copy, and an `incomplete` whose reasons are not all
+    a gap or a refusal.
     """
     data = _model_json(stdout, code)
     verdict = data.get("verdict")
@@ -5841,7 +5970,11 @@ def parse_model_output(
         raise ScanToolError("skilljudge scanned other files than the copy skillm made")
     if data.get("prompt_hash") != expected.prompt_hash:
         raise ScanToolError("skilljudge changed its prompt between hash and scan")
-    arms = _checked_arms(data.get("arms"))
+    arms, worst_arm = _checked_arms(data.get("arms"))
+    if verdict != worst_arm:
+        raise ScanToolError(
+            f"the verdict {verdict!r} is not the worst arm verdict ({worst_arm!r})"
+        )
     if verdict == "incomplete" and not incomplete_is_storable(arms):
         reasons = sorted({r for a in arms.values() if (r := a["incomplete_reason"])})
         raise ScanToolError(
@@ -5862,18 +5995,15 @@ def run_model_scan(
     if eu:
         command += ["--base-url", EU_BASE_URL]
     try:
-        done = _stdio_run(command, MODEL_SCAN_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        raise ScanToolError(
-            f"skilljudge scan did not finish within {MODEL_SCAN_TIMEOUT:.0f} s"
-        ) from None
-    except OSError as exc:
-        raise ScanToolError(f"cannot run skilljudge: {exc}") from exc
+        done = run_tool(command, MODEL_SCAN_TIMEOUT, "skilljudge scan")
+    except ToolRunError as exc:
+        raise ScanToolError(str(exc)) from exc
     try:
         return parse_model_output(done.stdout, done.returncode, expected)
     except ScanToolError as exc:
         if done.returncode == 4 and done.stderr.strip():
-            raise ScanToolError(f"{exc}: {done.stderr.strip()[:300]}") from None
+            detail = scanner_text(done.stderr.strip()[:300])
+            raise ScanToolError(f"{exc}: {detail}") from None
         raise
 
 
@@ -5901,15 +6031,32 @@ def apply_link_rule(
 # What the owner reads
 
 
+def result_id(record: ModelScanRecord) -> str:
+    """The short name of a stored result: the first 12 hex digits of its hash. A printed
+    confirm command carries it, so it can only confirm the result that was shown."""
+    return record.skill_sha256[:12]
+
+
+def _data_line(label: str, value: object) -> str:
+    """One line of scanner or model text, escaped and prefixed so it cannot pass for a
+    line the program wrote."""
+    return f"{label}: {scanner_text(_clip(_as_text(value), _FINDING_CHARS))}"
+
+
 def _finding_lines(arms: dict[str, dict[str, Any]]) -> list[str]:
     lines = [
-        f"finding ({arm}): {_clip(_as_text(f), _FINDING_CHARS)}"
+        _data_line(f"finding ({scanner_text(arm)})", f)
         for arm, data in arms.items()
         for f in data["findings"]
     ]
     for arm, data in arms.items():
         if data["incomplete_reason"]:
-            lines.append(f"incomplete reason ({arm}): {data['incomplete_reason']}")
+            lines.append(
+                _data_line(
+                    f"incomplete reason ({scanner_text(arm)})",
+                    data["incomplete_reason"],
+                )
+            )
     if len(lines) > _FINDINGS_SHOWN:
         extra = len(lines) - _FINDINGS_SHOWN
         lines = lines[:_FINDINGS_SHOWN] + [f"... and {extra} more"]
@@ -5918,19 +6065,22 @@ def _finding_lines(arms: dict[str, dict[str, Any]]) -> list[str]:
 
 def _note_lines(arms: dict[str, dict[str, Any]]) -> list[str]:
     return [
-        f"note ({arm}): {_clip(_as_text(n), _FINDING_CHARS)}"
+        _data_line(f"note ({scanner_text(arm)})", n)
         for arm, data in arms.items()
         for n in data["notes"]
     ]
 
 
-def repeat_command(skill: Skill, opts: TargetOptions) -> str:
-    """The command that repeats the run with the stored result confirmed (R10j, R10k),
-    with `--from <top folder>` when the name is shared (R3a)."""
-    argv = ["skillm", opts.command, skill.name]
+def repeat_command(skill: Skill, opts: TargetOptions, record_id: str) -> str:
+    """The command that repeats the run with the shown result confirmed (R10j, R10k):
+    options first, then `--from=<top folder>` when the name is shared (R3a), then `--`
+    and the name, so a name such as `--help` still selects the skill. The program writes
+    it on a line of its own; no scanner text goes into it."""
+    argv = ["skillm", opts.command, *opts.repeat_flags]
+    argv += [f"--confirm={record_id}", "--yes"]
     if len(find_all_by_name(skill.name)) > 1:
-        argv += ["--from", skill_repo_name(skill)]
-    argv += [*opts.repeat_flags, "--confirm", "--yes"]
+        argv.append(f"--from={skill_repo_name(skill)}")
+    argv += ["--", skill.name]
     return " ".join(shlex.quote(a) for a in argv)
 
 
@@ -6012,7 +6162,7 @@ def require_library_yes(
 def _scan_failed(skill: str, cause: object) -> CliError:
     return CliError(
         KIND_SCAN_FAILED,
-        f"'{skill}': {cause}. Nothing was stored; retry",
+        f"'{skill}': {scanner_text(str(cause))}. Nothing was stored; retry",
         retryable=True,
     )
 
@@ -6073,7 +6223,12 @@ class _ScanGate:
             KIND_SCAN_BLOCKED,
             f"'{self.skill.name}': the rule-based scanner refused it "
             "(medium severity or higher), skipped",
-            hint=_clip(output, _ERROR_OUTPUT_CHARS) or None,
+            hint="\n".join(
+                f"rule scanner: {scanner_text(line)}"
+                for line in _clip(output, _ERROR_OUTPUT_CHARS).split("\n")
+            )
+            if output
+            else None,
             context={"scanner": "rule"},
         )
 
@@ -6131,7 +6286,6 @@ class _ScanGate:
         return fresh, False
 
     def _decide(self, record: ModelScanRecord, reused: bool) -> GateOutcome:
-        name = self.skill.name
         verdict = record.verdict
         self.notes.append(
             f"model scan: {verdict}" + (" (stored result reused)" if reused else "")
@@ -6141,6 +6295,9 @@ class _ScanGate:
         if verdict == "pass":
             self.notes += _finding_lines(record.arms) + _note_lines(record.arms)
             return self._publish()
+        named = self.opts.confirm_id
+        if reused and named is not None and named != result_id(record):
+            return GateOutcome(error=self._other_result(record, named))
         if record.confirmed_at is None and self.opts.confirm and reused:
             self._confirm_reused(record)
             self.notes.append("confirmed the stored result (--confirm)")
@@ -6149,22 +6306,40 @@ class _ScanGate:
             self.notes.append(f"confirmed by the owner at {record.confirmed_at}")
             self.notes += _finding_lines(record.arms)
             return self._publish()
-        hint = [
-            f"verdict: {verdict}",
-            *_finding_lines(record.arms),
-            "To let it in after reading the findings, the owner runs "
-            f"`{repeat_command(self.skill, self.opts)}`",
-            ASK_OWNER_LINE,
-        ]
         return GateOutcome(
             error=CliError(
                 KIND_SCAN_FLAGGED,
-                f"'{name}': the model scan gave {verdict}; it waits for the owner's "
-                "confirmation, skipped",
-                hint="\n".join(hint),
+                f"'{self.skill.name}': the model scan gave {verdict}; it waits for "
+                "the owner's confirmation, skipped",
+                hint=self._shown(record),
                 action="user",
-                context={"verdict": verdict, "skill": name},
+                context={"verdict": verdict, "result_id": result_id(record)},
             )
+        )
+
+    def _shown(self, record: ModelScanRecord) -> str:
+        """What the owner is shown for a result that waits: its verdict, its id, its
+        findings, and the command, which the program writes on a line of its own."""
+        return "\n".join(
+            [
+                f"verdict: {record.verdict}",
+                f"result id: {result_id(record)}",
+                *_finding_lines(record.arms),
+                "To let it in after reading the findings, the owner runs this command:",
+                "  " + repeat_command(self.skill, self.opts, result_id(record)),
+                ASK_OWNER_LINE,
+            ]
+        )
+
+    def _other_result(self, record: ModelScanRecord, named: str) -> CliError:
+        """R10k: the stored result is not the one the owner confirmed; show it."""
+        return CliError(
+            KIND_CONFLICT,
+            f"'{self.skill.name}': the stored result is not the one named {named} "
+            f"(it is {result_id(record)}), so nothing was confirmed; decide again",
+            hint=self._shown(record),
+            action="user",
+            context={"named": named, "result_id": result_id(record)},
         )
 
     def _blocked(self, record: ModelScanRecord) -> CliError:
@@ -6254,7 +6429,7 @@ def scan_gate(skill: Skill, opts: TargetOptions) -> GateOutcome:
     try:
         with copy:
             return _ScanGate(skill, clone, copy, opts).run()
-    except (ScanToolError, SkillHashError) as exc:
+    except (ScanToolError, SkillHashError, RecursionError) as exc:
         return GateOutcome(error=_scan_failed(skill.name, exc))
     except (CopyError, LockFileError, OSError, ValueError) as exc:
         return GateOutcome(
@@ -6263,6 +6438,30 @@ def scan_gate(skill: Skill, opts: TargetOptions) -> GateOutcome:
 
 
 # confirm (R10j, R46)
+
+
+def add_confirm_option(p: argparse.ArgumentParser) -> None:
+    """`--confirm[=ID]` for a command that installs library skills (R10k, D106)."""
+    p.add_argument(
+        "--confirm",
+        nargs="?",
+        const=True,
+        default=False,
+        metavar="ID",
+        type=_result_id_arg,
+        help="confirm a stored warn or incomplete result this run reuses, then go on; "
+        "with =ID only the result with that id (write the ID after an equals sign)",
+    )
+
+
+def _result_id_arg(text: str) -> str:
+    """A result id as typed: 12 lowercase hex digits."""
+    if not re.fullmatch(r"[0-9a-f]{12}", text):
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not a result id (12 lowercase hex digits); "
+            "write --confirm=ID, or put --confirm after the skill names"
+        )
+    return text
 
 
 def _confirm_problem(skill: Skill, record: ModelScanRecord | None) -> CliError | None:
@@ -6313,6 +6512,8 @@ def cmd_confirm(args: argparse.Namespace) -> int:
     if problem:
         return fail(problem)
     assert record is not None
+    if args.id is not None and args.id != result_id(record):
+        return fail(_other_stored_result(skill, record, args.id))
     if record.confirmed_at:
         return _confirm_report(skill, record, changed=False)
     item = f"{skill.name} (from {clone}): confirm the stored {record.verdict} result"
@@ -6321,6 +6522,24 @@ def cmd_confirm(args: argparse.Namespace) -> int:
     ):
         return _confirm_report(skill, record, changed=False)
     return _confirm_store(skill, clone, record)
+
+
+def _other_stored_result(skill: Skill, record: ModelScanRecord, named: str) -> CliError:
+    """The owner named a result that is not the stored one: show the stored one."""
+    return CliError(
+        KIND_CONFLICT,
+        f"'{skill.name}': the stored result is not the one named {named} (it is "
+        f"{result_id(record)}), so nothing was confirmed; decide again",
+        hint="\n".join(
+            [
+                f"verdict: {record.verdict}",
+                f"result id: {result_id(record)}",
+                *_finding_lines(record.arms),
+            ]
+        ),
+        action="user",
+        context={"named": named, "result_id": result_id(record)},
+    )
 
 
 def _confirm_store(skill: Skill, clone: str, seen: ModelScanRecord) -> int:
@@ -6371,23 +6590,26 @@ def _confirm_report(skill: Skill, record: ModelScanRecord, *, changed: bool) -> 
 # R9a: dropping the vetted copy of a skill nothing links to any more
 
 
-def _vetted_link_folders() -> list[Path]:
-    """Every folder a link to a vetted copy can sit in: the global install folders,
-    the current project root's, the shelf link folder, and the folders of the extra
-    harnesses `--agent` writes (R6a)."""
-    paths = get_paths()
-    folders = [paths.shared_skills, paths.claude_skills, paths.shelf_links]
+def _vetted_link_folders() -> tuple[list[Path], list[str]]:
+    """Every folder a link to a vetted copy can sit in, and the problems met finding
+    them: the folders `remove` checks (the global install folders, the shelf link
+    folder, the current project's, and every install folder the action log names,
+    other projects included), and the folders of the extra harnesses `--agent`
+    writes (R6a)."""
+    folders, problems = _install_folders_to_check()
     extra = extra_agent_names()
-    folders += [d for a in extra if (d := _agent_global_dir(a)) is not None]
+    more = [d for a in extra if (d := _agent_global_dir(a)) is not None]
     root = find_project_root()
     if root is not None:
-        folders += [root / ".claude" / "skills", root / ".agents" / "skills"]
-        folders += [root / AGENT_CONFIGS[a] for a in extra]
-    return folders
+        more += [root / AGENT_CONFIGS[a] for a in extra]
+    unique = dict.fromkeys([*folders, *(Path(os.path.normpath(f)) for f in more)])
+    return list(unique), problems
 
 
 def _links_into(folder: Path, vetted: Path) -> bool:
-    """True when an entry of `folder` is a link that leads to the vetted copy."""
+    """True when an entry of `folder` is a link that leads to the vetted copy. A
+    folder that does not exist holds none; one that cannot be read raises OSError, so
+    the caller keeps the copy."""
     wanted = os.path.realpath(vetted)
     try:
         with os.scandir(folder) as entries:
@@ -6395,15 +6617,33 @@ def _links_into(folder: Path, vetted: Path) -> bool:
                 _is_link(Path(e.path)) and os.path.realpath(e.path) == wanted
                 for e in entries
             )
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return False
+
+
+def _unchecked_or_linked(vetted: Path) -> tuple[bool, str | None]:
+    """(a link to the vetted copy was found, why the check could not be completed).
+    The copy may be dropped only when both are false and None (R9a)."""
+    folders, problems = _vetted_link_folders()
+    if problems:
+        return False, problems[0].strip()
+    for folder in folders:
+        try:
+            if _links_into(folder, vetted):
+                return True, None
+        except OSError as exc:
+            return False, f"{home_short(folder)} cannot be read: {exc.strerror or exc}"
+    return False, None
 
 
 def _release_one(key: str) -> list[str]:
     clone, _, skill = key.partition("/")
     vetted = vetted_path(clone, skill)
-    if any(_links_into(folder, vetted) for folder in _vetted_link_folders()):
+    linked, unchecked = _unchecked_or_linked(vetted)
+    if linked:
         return []
+    if unchecked:
+        return [f"warning: the vetted copy of {skill} ({clone}) stays: {unchecked}"]
     try:
         with locked_lock() as lock:
             entry = lock.skills.get(key)
@@ -8311,11 +8551,7 @@ def _add_install_parser(sub: _SubParsers) -> None:
         action="store_true",
         help="skip both scans for library skills (the files are still copied)",
     )
-    p.add_argument(
-        "--confirm",
-        action="store_true",
-        help="confirm a stored warn or incomplete result this run reuses, then go on",
-    )
+    add_confirm_option(p)
     p.add_argument(
         "--eu",
         action="store_true",
@@ -8337,6 +8573,12 @@ def _add_confirm_parser(sub: _SubParsers) -> None:
         "--from", dest="from_repo", help="pick skill from specific library repo"
     )
     p.add_argument("skill", help="library skill name")
+    p.add_argument(
+        "id",
+        nargs="?",
+        type=_result_id_arg,
+        help="the result id a refusal printed: confirm only that result",
+    )
     p.set_defaults(func=cmd_confirm, writes=True)
 
 

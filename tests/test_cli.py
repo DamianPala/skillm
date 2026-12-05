@@ -70,7 +70,12 @@ class TestStubs:
         data = json.loads(result.stdout)
         assert data["verdict"] == verdict
         assert set(data) >= {"verdict", "skill_sha256", "prompt_hash", "arms"}
-        assert set(data["arms"]["stub"]) == {"findings", "notes", "incomplete_reason"}
+        assert set(data["arms"]["stub"]) == {
+            "verdict",
+            "findings",
+            "notes",
+            "incomplete_reason",
+        }
 
     def test_skilljudge_hash_tracks_file_contents(self, spec_home):
         folder = spec_home.library / "lib" / "delta"

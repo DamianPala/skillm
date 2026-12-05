@@ -93,7 +93,12 @@ findings = spec.get(
     "findings", ["stub finding for " + name] if verdict in ("block", "warn") else []
 )
 notes = spec.get("notes", ["stub note for " + name] if verdict == "pass" else [])
-arm = {"findings": findings, "notes": notes, "incomplete_reason": reason}
+arm = {
+    "verdict": verdict,
+    "findings": findings,
+    "notes": notes,
+    "incomplete_reason": reason,
+}
 result = {
     "verdict": spec.get("out_verdict", verdict),
     "skill_sha256": spec.get("scan_sha", digest),
@@ -124,6 +129,8 @@ name = target.name
 if (target / "SKILL.md").is_file():
     match = re.search(r"^name:\s*(\S+)", (target / "SKILL.md").read_text(), re.M)
     name = match.group(1) if match else name
+if cfg.get("uvx_silent"):  # exits 0 and prints no report
+    sys.exit(0)
 if cfg.get("uvx_broken"):  # uvx itself fails: the scanner never reports
     print("error: Failed to fetch cisco-ai-skill-scanner", file=sys.stderr)
     sys.exit(2)
@@ -583,14 +590,14 @@ class TestVerdicts:
         error = error_of(result)
         assert error["kind"] == "scan_flagged"
         assert "curl | sh in setup.md" in error["hint"]
-        assert "skillm install epsilon --confirm --yes" in error["hint"]
+        assert "--confirm=" in error["hint"] and "-- epsilon" in error["hint"]
         assert nothing_installed(home, "epsilon")
         assert record_of("epsilon").verdict == "warn"  # type: ignore[union-attr]
 
     def test_an_incomplete_waits_then_confirm_and_install_go_through(self, home, gate):
         first = install(home, "epsilon")
         assert first.returncode == 1
-        assert "skillm install epsilon --confirm --yes" in error_of(first)["hint"]
+        assert "-- epsilon" in error_of(first)["hint"]
         assert nothing_installed(home, "epsilon")
         confirm = home.run("confirm", "epsilon", "--yes")
         assert confirm.returncode == 0, confirm.stderr
@@ -609,9 +616,8 @@ class TestVerdicts:
     def test_the_command_carries_from_for_a_shared_name(self, home, gate):
         gate.judge("beta", verdict="warn")
         result = install(home, "beta", "--from", "lib")
-        assert (
-            "skillm install beta --from lib --confirm --yes" in error_of(result)["hint"]
-        )
+        hint = error_of(result)["hint"]
+        assert "--yes --from=lib -- beta" in hint
 
     def test_the_command_repeats_the_scope_and_the_endpoint(self, home, gate):
         project = home.scratch / "proj"
@@ -620,7 +626,7 @@ class TestVerdicts:
             "install", "epsilon", "--project", "--eu", "--yes", cwd=project
         )
         hint = error_of(result)["hint"]
-        assert "skillm install epsilon --project --eu --confirm --yes" in hint
+        assert "skillm install --project --eu --confirm=" in hint
 
     def test_findings_show_as_text_with_controls_escaped(self, home, gate):
         gate.judge("epsilon", verdict="warn", findings=["\x1b[31mred\x1b[0m"])
@@ -634,8 +640,8 @@ class TestVerdicts:
         result = install(home, "epsilon", "beta", "--from", "lib")
         assert result.returncode == 1
         text = result.stderr
-        assert "skillm install epsilon --confirm --yes" in text
-        assert "skillm install beta --from lib --confirm --yes" in text
+        assert "-- epsilon" in text
+        assert "--from=lib -- beta" in text
 
     def test_one_failed_skill_makes_the_exit_1_but_the_others_install(self, home, gate):
         gate.judge("epsilon", verdict="pass")
@@ -726,9 +732,41 @@ FAILURES = {
     "other_sha": ({"scan_sha": "0" * 64}, "other files"),
     "other_prompt": ({"scan_prompt": "0" * 64}, "prompt"),
     "no_arms": ({"arms": {}}, "arms"),
-    "bad_arm": ({"arms": {"a": {"findings": "x"}}}, "findings"),
+    "empty_arm": ({"arms": {"haiku3": {}}}, "verdict"),
+    "arm_without_verdict": (
+        {"arms": {"a": {"findings": [], "notes": [], "incomplete_reason": None}}},
+        "verdict",
+    ),
+    "arm_verdict_unknown": (
+        {"arms": {"a": {"verdict": "ok", "findings": [], "notes": []}}},
+        "verdict",
+    ),
+    "pass_over_a_block_arm": (
+        {
+            "verdict": "pass",
+            "arms": {
+                "a": {"verdict": "block", "findings": ["x"], "notes": []},
+                "b": {"verdict": "pass", "findings": [], "notes": []},
+            },
+        },
+        "worst",
+    ),
+    "deep_json": (_raw("[" * 300000), "JSON"),
+    "deep_findings": (
+        {
+            "arms": {
+                "a": {
+                    "verdict": "pass",
+                    "findings": [json.loads("[" * 40 + "]" * 40)],
+                    "notes": [],
+                }
+            }
+        },
+        "deeply",
+    ),
+    "bad_arm": ({"arms": {"a": {"verdict": "pass", "findings": "x"}}}, "findings"),
     "unknown_verdict": ({"out_verdict": "maybe", "exit": 0}, "disagrees"),
-    "huge": (_raw('{"pad": "' + "x" * (1024 * 1024 + 10) + '"}'), "1 MiB"),
+    "huge": (_raw('{"pad": "' + "x" * (1024 * 1024 + 10) + '"}'), "output limit"),
 }
 
 
@@ -786,18 +824,28 @@ class TestFailedCalls:
 class TestParseModelOutput:
     EXPECTED = skillm.SkillHash("a" * 64, "b" * 64, "0.3.0")
 
+    @staticmethod
+    def _arm(verdict: str = "pass", **over: Any) -> dict[str, Any]:
+        arm = {
+            "verdict": verdict,
+            "findings": [],
+            "notes": [],
+            "incomplete_reason": None,
+        }
+        return {**arm, **over}
+
     def _ok(self, verdict: str = "pass", **over: Any) -> str:
         data = {
             "verdict": verdict,
             "skill_sha256": "a" * 64,
             "prompt_hash": "b" * 64,
-            "arms": {"x": {"findings": [], "notes": [], "incomplete_reason": None}},
+            "arms": {"x": self._arm(verdict)},
         }
         return json.dumps({**data, **over})
 
     def test_each_exit_code_has_one_verdict(self):
         for code, verdict in skillm.MODEL_EXIT_VERDICTS.items():
-            arms = {"x": {"findings": [], "notes": [], "incomplete_reason": None}}
+            arms = {"x": self._arm(verdict)}
             if verdict == "incomplete":
                 arms["x"]["incomplete_reason"] = "refusal"
             got = skillm.parse_model_output(
@@ -811,7 +859,7 @@ class TestParseModelOutput:
             skillm.parse_model_output(self._ok(), code, self.EXPECTED)
 
     def test_the_arms_are_reduced_to_the_three_fields(self):
-        arms = {"x": {"findings": ["f"], "notes": [], "extra": 1}}
+        arms = {"x": self._arm(findings=["f"], extra=1)}
         _, kept = skillm.parse_model_output(self._ok(arms=arms), 0, self.EXPECTED)
         assert kept == {
             "x": {"findings": ["f"], "notes": [], "incomplete_reason": None}
@@ -819,7 +867,7 @@ class TestParseModelOutput:
 
     def test_a_refusal_and_a_gap_are_storable_incompletes(self):
         for reason in ("refusal", "oversize", "unreadable", "missing_skill_md"):
-            arms = {"x": {"findings": [], "notes": [], "incomplete_reason": reason}}
+            arms = {"x": self._arm("incomplete", incomplete_reason=reason)}
             skillm.parse_model_output(
                 self._ok("incomplete", arms=arms), 3, self.EXPECTED
             )

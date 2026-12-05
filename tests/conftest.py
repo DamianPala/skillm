@@ -116,7 +116,7 @@ name = skill_name(folder)
 verdict = {{"beta": "block", "epsilon": "incomplete"}}.get(name, "pass")
 if not (folder / "SKILL.md").is_file():
     verdict = "incomplete"  # like the real tool: a folder without SKILL.md
-arm = {{"findings": [], "notes": [], "incomplete_reason": None}}
+arm = {{"verdict": verdict, "findings": [], "notes": [], "incomplete_reason": None}}
 if verdict == "block":
     arm["findings"] = ["stub finding for " + name]
 if verdict == "incomplete":
