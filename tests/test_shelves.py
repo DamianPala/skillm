@@ -352,7 +352,10 @@ class TestOneTier:
 
     def test_a_move_that_empties_a_shelf_removes_it(self, spec_home: HomeEnv):
         _shelve(spec_home, "gamma", "misc")
-        _shelve(spec_home, "gamma", "other")
+        result = _shelve(spec_home, "gamma", "other", "--json")
+        shelves = json.loads(result.stdout)["shelves"]
+        removed = {(s["topic"], s["form"]) for s in shelves if s["status"] == "removed"}
+        assert removed == {("misc", "shared"), ("misc", "claude")}
         assert not _shared(spec_home, "misc").parent.exists()
         assert not _claude(spec_home, "misc").parent.exists()
         assert _shared(spec_home, "other").is_file()
@@ -753,6 +756,33 @@ class TestInterrupted:
         assert "gamma" not in _description(_shared(spec_home, "misc"))
         assert not (spec_home.skillm_dir / "shelf" / "gamma").exists()
 
+    @pytest.mark.parametrize(
+        ("keep_zeta", "fail_on"),
+        [(False, 1), (False, 2), (True, 1), (True, 2), (True, 3)],
+    )
+    def test_an_interrupted_move_and_its_rerun_leave_no_stale_shelf(
+        self,
+        spec_home: HomeEnv,
+        monkeypatch: pytest.MonkeyPatch,
+        keep_zeta: bool,
+        fail_on: int,
+    ):
+        _shelve(spec_home, "gamma", "misc")
+        if keep_zeta:
+            _zeta(spec_home)
+            _shelve(spec_home, "zeta", "misc")
+        _, mend = self._break_replace(monkeypatch, fail_on)
+        req = skillm.ShelveRequest("gamma", "other")
+        assert isinstance(skillm.shelve_skill(req), skillm.CliError)
+        mend()
+        assert isinstance(skillm.shelve_skill(req), skillm.ShelfChange)
+        for shelf in (_shared, _claude):
+            assert _description(shelf(spec_home, "other")).endswith("Skills: gamma.")
+            if keep_zeta:
+                assert _description(shelf(spec_home, "misc")).endswith("Skills: zeta.")
+            else:
+                assert not shelf(spec_home, "misc").parent.exists()
+
     def test_the_state_replace_is_atomic(
         self, spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
     ):
@@ -801,6 +831,23 @@ class TestActionLog:
     def test_a_dry_run_logs_nothing(self, spec_home: HomeEnv):
         assert _shelve(spec_home, "gamma", "misc", "--dry-run").returncode == 0
         assert _log(spec_home) == []
+
+    def test_a_new_hint_or_lead_logs_one_line(self, spec_home: HomeEnv):
+        _shelve(spec_home, "gamma", "misc")
+        _shelve(spec_home, "gamma", "misc", "--hint", "new")
+        _shelve(spec_home, "gamma", "misc", "--about", "Odds.")
+        lines = [r for r in _log(spec_home) if r["skill"] == "gamma"]
+        assert [r["action"] for r in lines] == ["shelve", "shelve", "shelve"]
+
+    def test_install_json_names_the_shelf_it_took_the_skill_off(
+        self, spec_home: HomeEnv
+    ):
+        _shelve(spec_home, "gamma", "misc")
+        result = spec_home.run("install", "gamma", "alpha", "--json")
+        assert result.returncode == 0, result.stderr
+        skills = {s["skill"]: s for s in json.loads(result.stdout)["skills"]}
+        assert skills["gamma"]["unshelved_from"] == "misc"
+        assert "unshelved_from" not in skills["alpha"]
 
 
 # --- R42: the standard layer ---

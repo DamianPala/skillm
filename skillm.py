@@ -812,6 +812,7 @@ _LINK_CALL_SCHEMA: dict[str, object] = {
                     "skill": {"type": "string"},
                     "ok": {"type": "boolean"},
                     "target": {"type": "string"},
+                    "unshelved_from": {"type": "string"},
                     "links": {"type": "array", "items": _LINK_RESULT_SCHEMA},
                     "error": {
                         "type": "object",
@@ -1906,6 +1907,7 @@ class SkillResult:
     target: Path | None = None
     error: CliError | None = None
     links: list[LinkResult] = field(default_factory=list)
+    unshelved_from: str | None = None  # the topic a global install took it off (R11d)
 
     @property
     def failure(self) -> CliError | None:
@@ -1926,6 +1928,8 @@ class SkillResult:
         }
         if self.target is not None:
             data["target"] = str(self.target)
+        if self.unshelved_from is not None:
+            data["unshelved_from"] = self.unshelved_from
         failure = self.failure
         if failure:
             data["error"] = {"kind": failure.kind, "message": failure.message}
@@ -2155,12 +2159,15 @@ def _install_one(
     target = prepare_target(skill, opts)
     if isinstance(target, CliError):
         return SkillResult(name, error=target)
-    if scope.label == "global":
-        problem = take_off_shelf(skill.name, target, dry_run)  # R11d
-        if problem:
-            return SkillResult(name, error=problem)
+    off = (
+        take_off_shelf(skill.name, target, dry_run) if scope.label == "global" else None
+    )
+    if isinstance(off, CliError):  # R11d
+        return SkillResult(name, error=off)
     links = install_into_folders(skill.name, target, scope.folders, dry_run=dry_run)
-    return SkillResult(name, target=target, links=links)
+    return SkillResult(
+        name, target=target, links=links, unshelved_from=off.topic if off else None
+    )
 
 
 def cmd_install(args: argparse.Namespace) -> int:
@@ -6258,7 +6265,8 @@ def _apply_shelve(
     installed: list[Path],
 ) -> CliError | None:
     """The writes, in the order that keeps an interrupted run repeatable: the link,
-    the state, the shelves, then the old install links (R18, R11c)."""
+    the shelf a move leaves (while the state still names its topic), the state, the
+    shelves, then the old install links (R18, R11c, R11e)."""
     paths, name = get_paths(), change.skill
     try:
         [change.shelf_link] = install_into_folders(
@@ -6267,19 +6275,38 @@ def _apply_shelve(
         problem = _shelve_failure(change)
         if problem:
             return problem
+        left = _settle_left_shelf(new_state, change.previous_topic)
         if changed:
             save_shelf_state(new_state)
-        retired = {change.previous_topic} if change.previous_topic else set()
-        change.shelves = write_shelves(new_state, retired)
+        change.shelves = left + write_shelves(new_state)
         change.uninstalled = uninstall_from_folders(name, installed)
-        if change.action == "moved":
-            moved = f"{change.previous_topic} -> {change.topic}"
-            logged = _log_change("move", name, paths.shelf_links, moved)
-            if logged:
-                return CliError(KIND_OPERATION_FAILED, logged)
+        logged = _log_shelf_change(change, target)
+        if logged:
+            return CliError(KIND_OPERATION_FAILED, logged)
     except OSError as err:
         return _interrupted("shelve", name, err)
     return _shelve_failure(change)
+
+
+def _settle_left_shelf(state: ShelfState, topic: str | None) -> list[ShelfFile]:
+    """Regenerate, or remove when empty, the shelf of the topic a move leaves, from
+    the new `state`; the removals, since the full regeneration no longer sees them."""
+    if topic is None:
+        return []
+    rest = {n: e for n, e in state.entries.items() if e.topic == topic}
+    done = write_shelves(ShelfState(rest, dict(state.leads)), {topic})
+    return [f for f in done if f.status == "removed"]
+
+
+def _log_shelf_change(change: ShelfChange, target: Path) -> str | None:
+    """R26a beyond the link: a move, and a new hint or lead, each get one line."""
+    links = get_paths().shelf_links
+    if change.action == "moved":
+        moved = f"{change.previous_topic} -> {change.topic}"
+        return _log_change("move", change.skill, links, moved)
+    if change.action == "updated":
+        return _log_change("shelve", change.skill, links, target)
+    return None
 
 
 def _checked_request(req: ShelveRequest) -> tuple[ShelfState, Skill] | CliError:
@@ -6411,9 +6438,12 @@ def unshelve_skill(name: str, *, dry_run: bool = False) -> ShelfChange | CliErro
     return change
 
 
-def take_off_shelf(name: str, target: Path, dry_run: bool) -> CliError | None:
+def take_off_shelf(
+    name: str, target: Path, dry_run: bool
+) -> ShelfChange | CliError | None:
     """R11d: a global install of a shelved skill first takes it off its shelf, so a
-    skill has one tier. A shelf entry from another folder is a conflict."""
+    skill has one tier; the unshelve made, None when it was on no shelf. A shelf
+    entry from another folder is a conflict."""
     state = load_shelf_state()
     if isinstance(state, CliError):
         return state
@@ -6428,7 +6458,7 @@ def take_off_shelf(name: str, target: Path, dry_run: bool) -> CliError | None:
         return result
     verb = "would be taken" if dry_run else "taken"
     log.info(f"'{name}' {verb} off the shelf '{entry.topic}'")
-    return None
+    return result
 
 
 def _moved_entries(state: ShelfState, moves: list[tuple[Path, Path]]) -> ShelfState:
