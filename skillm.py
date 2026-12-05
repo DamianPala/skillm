@@ -5,6 +5,7 @@ Manages per-project and global skill installation and the skill library.
 
 Discovery:    list, info
 Install:      install, uninstall
+Shelves:      shelve, unshelve
 Library:      add, remove, update
 Infra:        doctor, schema
 """
@@ -1967,7 +1968,9 @@ def _replace_link(link: Path, target: Path) -> None:
         raise
 
 
-def _link_one(name: str, target: Path, folder: Path, dry_run: bool) -> LinkResult:
+def _link_one(
+    name: str, target: Path, folder: Path, dry_run: bool, action: str = "install"
+) -> LinkResult:
     """Link `target` as `name` in `folder` (R7, R8): a link to another folder, or a
     broken one, is replaced; a real folder or file is left alone with a warning."""
     link = folder / name
@@ -1989,7 +1992,7 @@ def _link_one(name: str, target: Path, folder: Path, dry_run: bool) -> LinkResul
         detail = getattr(err, "strerror", None) or err
         message = f"cannot link {home_short(link)}: {detail}"
         return LinkResult(folder, link, LINK_FAILED, message)
-    problem = _log_change("install", name, folder, target)
+    problem = _log_change(action, name, folder, target)
     if problem:
         return LinkResult(folder, link, LINK_FAILED, problem)
     if not _is_link(link):
@@ -2000,7 +2003,12 @@ def _link_one(name: str, target: Path, folder: Path, dry_run: bool) -> LinkResul
 
 
 def install_into_folders(
-    name: str, target: Path, folders: Sequence[Path], *, dry_run: bool = False
+    name: str,
+    target: Path,
+    folders: Sequence[Path],
+    *,
+    dry_run: bool = False,
+    action: str = "install",
 ) -> list[LinkResult]:
     """Link `target` as `name` into every folder; one result per folder.
 
@@ -2008,9 +2016,10 @@ def install_into_folders(
     another folder, or a broken one, is `replaced` atomically; a real folder or file
     is `not_a_link`, left alone, a warning and no failure. A link that cannot be
     made becomes a copy and the result says `copied` (R7). Every link made is logged
-    (R26a). With `dry_run` nothing is written.
+    (R26a) under `action` (`shelve` for the shelf link folder). With `dry_run` nothing
+    is written.
     """
-    return [_link_one(name, target, folder, dry_run) for folder in folders]
+    return [_link_one(name, target, folder, dry_run, action) for folder in folders]
 
 
 def _link_text(link: Path) -> str:
@@ -2021,7 +2030,9 @@ def _link_text(link: Path) -> str:
         return str(link)
 
 
-def _unlink_one(name: str, folder: Path, dry_run: bool) -> LinkResult:
+def _unlink_one(
+    name: str, folder: Path, dry_run: bool, action: str = "uninstall"
+) -> LinkResult:
     link = folder / name
     if not os.path.lexists(link):
         return LinkResult(folder, link, LINK_ABSENT)
@@ -2037,21 +2048,26 @@ def _unlink_one(name: str, folder: Path, dry_run: bool) -> LinkResult:
         detail = getattr(err, "strerror", None) or err
         message = f"cannot remove {home_short(link)}: {detail}"
         return LinkResult(folder, link, LINK_FAILED, message)
-    problem = _log_change("uninstall", name, folder, target)
+    problem = _log_change(action, name, folder, target)
     if problem:
         return LinkResult(folder, link, LINK_FAILED, problem)
     return LinkResult(folder, link, LINK_REMOVED)
 
 
 def uninstall_from_folders(
-    name: str, folders: Sequence[Path], *, dry_run: bool = False
+    name: str,
+    folders: Sequence[Path],
+    *,
+    dry_run: bool = False,
+    action: str = "uninstall",
 ) -> list[LinkResult]:
     """Remove the links named `name` from every folder; one result per folder (R9).
 
     A real folder or file with that name is left alone (`not_a_link`); a folder
-    without the name is `absent`. Every link removed is logged (R26a).
+    without the name is `absent`. Every link removed is logged (R26a) under `action`
+    (`unshelve` for the shelf link folder).
     """
-    return [_unlink_one(name, folder, dry_run) for folder in folders]
+    return [_unlink_one(name, folder, dry_run, action) for folder in folders]
 
 
 def _failure_error(command: str, results: list[SkillResult]) -> CliError | None:
@@ -2130,7 +2146,7 @@ def _install_one(
     name: str,
     from_repo: str | None,
     opts: TargetOptions,
-    folders: Sequence[Path],
+    scope: InstallScope,
     dry_run: bool,
 ) -> SkillResult:
     skill = resolve_skill(name, from_repo)
@@ -2139,7 +2155,11 @@ def _install_one(
     target = prepare_target(skill, opts)
     if isinstance(target, CliError):
         return SkillResult(name, error=target)
-    links = install_into_folders(skill.name, target, folders, dry_run=dry_run)
+    if scope.label == "global":
+        problem = take_off_shelf(skill.name, target, dry_run)  # R11d
+        if problem:
+            return SkillResult(name, error=problem)
+    links = install_into_folders(skill.name, target, scope.folders, dry_run=dry_run)
     return SkillResult(name, target=target, links=links)
 
 
@@ -2150,7 +2170,7 @@ def cmd_install(args: argparse.Namespace) -> int:
     opts = TargetOptions(force=args.force)
     dry_run = run_context().dry_run
     results = [
-        _install_one(name, args.from_repo, opts, scope.folders, dry_run)
+        _install_one(name, args.from_repo, opts, scope, dry_run)
         for name in dict.fromkeys(args.skills)
     ]
     done = "Would install" if dry_run else "Installed"
@@ -5672,6 +5692,837 @@ def _report_doctor(issues: list[str], dupes: dict[str, list[str]]) -> int:
     )
 
 
+# --- Shelves ---
+# The shelf state file, the generator of both shelf forms, and `shelve` /
+# `unshelve` (R11 to R18, R37 to R40). The commands are thin: `shelve_skill`,
+# `unshelve_skill` and `take_off_shelf` take no argparse namespace, so `apply` and
+# the dashboard can call them. An interrupted call is finished by running it again
+# (R18): the order of the writes below is what makes that true.
+
+SHELF_STATE_VERSION = 1
+SHELF_DESCRIPTION_LIMIT = 1024  # R14
+SHELF_FORM_SHARED = "shared"  # R39: Codex and Antigravity read it
+SHELF_FORM_CLAUDE = "claude"  # R40: Claude Code reads it
+_TOPIC_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+# A name that goes into a shelf description is held to the Agent Skills name
+# alphabet, so a third-party skill's name cannot carry text into a shelf.
+_SHELF_SKILL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_PATHS_NOTE = "The skill's relative paths resolve from its folder."
+_SHELF_TMP_NAME = ".SKILL.md.skillm-tmp"
+
+
+@dataclass(frozen=True)
+class ShelfEntry:
+    """One shelved skill: its name, its folder (what the shelf link points to)."""
+
+    name: str
+    folder: str  # absolute path of the skill folder or its vetted copy
+    topic: str
+    hint: str | None = None
+
+
+@dataclass
+class ShelfState:
+    """The state file: entries by skill name, and a lead sentence per topic."""
+
+    entries: dict[str, ShelfEntry] = field(default_factory=dict)
+    leads: dict[str, str] = field(default_factory=dict)
+
+    def topics(self) -> list[str]:
+        return sorted({e.topic for e in self.entries.values()})
+
+    def topic_entries(self, topic: str) -> list[ShelfEntry]:
+        return sorted(
+            (e for e in self.entries.values() if e.topic == topic),
+            key=lambda e: e.name,
+        )
+
+    def lead(self, topic: str) -> str:
+        """The topic's lead sentence (R38), the default when none was set."""
+        return self.leads.get(topic) or f"{topic} skills, by name."
+
+    def copy(self) -> "ShelfState":
+        return ShelfState(dict(self.entries), dict(self.leads))
+
+    def document(self) -> dict[str, object]:
+        topics = self.topics()
+        entries: dict[str, object] = {}
+        for name in sorted(self.entries):
+            e = self.entries[name]
+            item: dict[str, object] = {"folder": e.folder, "topic": e.topic}
+            if e.hint:
+                item["hint"] = e.hint
+            entries[name] = item
+        return {
+            "version": SHELF_STATE_VERSION,
+            "topics": {t: {"lead": self.leads[t]} for t in topics if t in self.leads},
+            "entries": entries,
+        }
+
+
+def _single_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _text_problem(text: object) -> bool:
+    """True unless `text` is a non-empty single line without control characters."""
+    return (
+        not isinstance(text, str)
+        or not text
+        or text != _single_line(text)
+        or bool(_CONTROL_CHARS.search(text))
+    )
+
+
+def _parse_entry(name: object, raw: object) -> ShelfEntry | str:
+    """One entry of the state file, or why it is bad."""
+    if not isinstance(name, str) or not _SHELF_SKILL_NAME_RE.match(name):
+        return f"has an entry with the bad name {name!r}"
+    if not isinstance(raw, dict):
+        return f"has the entry '{name}' that is not an object"
+    folder, topic, hint = raw.get("folder"), raw.get("topic"), raw.get("hint")
+    if not isinstance(folder, str) or not os.path.isabs(folder):
+        return f"has the entry '{name}' without an absolute folder"
+    if not isinstance(topic, str) or not _TOPIC_RE.match(topic):
+        return f"has the entry '{name}' without a valid topic"
+    if hint is not None and _text_problem(hint):
+        return f"has the entry '{name}' with a bad hint"
+    return ShelfEntry(name, folder, topic, hint)
+
+
+def parse_shelf_state(data: object) -> ShelfState | str:
+    """The state from parsed JSON, or why it is bad (R17)."""
+    if not isinstance(data, dict):
+        return "is not a JSON object"
+    if data.get("version", SHELF_STATE_VERSION) != SHELF_STATE_VERSION:
+        return f"has the unknown version {data.get('version')!r}"
+    raw_entries, raw_topics = data.get("entries", {}), data.get("topics", {})
+    if not isinstance(raw_entries, dict) or not isinstance(raw_topics, dict):
+        return "has entries or topics that are not objects"
+    state = ShelfState()
+    for name, raw in raw_entries.items():
+        entry = _parse_entry(name, raw)
+        if isinstance(entry, str):
+            return entry
+        state.entries[entry.name] = entry
+    for topic, raw in raw_topics.items():
+        problem = _parse_lead(state, topic, raw)
+        if problem:
+            return problem
+    return state
+
+
+def _parse_lead(state: ShelfState, topic: object, raw: object) -> str | None:
+    """Read one topic's lead into `state`; why it is bad, or None."""
+    lead = raw.get("lead") if isinstance(raw, dict) else None
+    if not isinstance(topic, str) or not _TOPIC_RE.match(topic):
+        return f"has the bad topic {topic!r}"
+    if _text_problem(lead):
+        return f"has the topic '{topic}' without a valid lead"
+    state.leads[topic] = str(lead)
+    return None
+
+
+def _state_error(path: Path, why: str) -> CliError:
+    return CliError(
+        KIND_PRECONDITION_FAILED,
+        f"the shelf state {home_short(path)} {why}; nothing was changed",
+        hint="Fix or move the file by hand: skillm never resets it",
+    )
+
+
+def load_shelf_state() -> ShelfState | CliError:
+    """Read the state file: empty without a file; a corrupt file is an error and is
+    never reset (R17)."""
+    path = get_paths().shelf_state
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return ShelfState()
+    except (OSError, ValueError) as err:
+        return _state_error(
+            path,
+            f"cannot be read ({getattr(err, 'strerror', None) or 'not valid JSON'})",
+        )
+    parsed = parse_shelf_state(data)
+    return _state_error(path, parsed) if isinstance(parsed, str) else parsed
+
+
+def _atomic_write(path: Path, text: str, mode: int) -> None:
+    """Write `text` to a temp file next to `path`, fsync it, then replace `path`
+    (R18): a reader sees the old file or the new one, never a part of either."""
+    tmp = path.with_name(f".{path.name}.skillm-tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(tmp, flags, mode)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def save_shelf_state(state: ShelfState) -> None:
+    path = get_paths().shelf_state
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(state.document(), indent=2, ensure_ascii=False) + "\n"
+    _atomic_write(path, text, 0o600)
+
+
+# The generator.
+
+
+def _shelf_link_dir() -> str:
+    """The absolute shelf link folder every shelf states its paths from (R15)."""
+    return os.path.abspath(get_paths().shelf_links)
+
+
+def _entry_label(entry: ShelfEntry) -> str:
+    return f"{entry.name} ({entry.hint})" if entry.hint else entry.name
+
+
+def shelf_description(form: str, lead: str, entries: Sequence[ShelfEntry]) -> str:
+    """The description of one shelf form (R39, R40); entries sorted by name (R13)."""
+    listed = ", ".join(_entry_label(e) for e in entries)
+    if form == SHELF_FORM_CLAUDE:
+        how = "To use one, invoke this skill with the skill's name as its argument."
+    else:
+        how = (
+            f"If a task fits one, read {_shelf_link_dir()}/[name]/SKILL.md directly "
+            "and follow it; you need not open this skill first."
+        )
+    return f"{lead} {how} Skills: {listed}."
+
+
+def shelf_body(form: str, entries: Sequence[ShelfEntry]) -> str:
+    links = _shelf_link_dir()
+    listing = "\n".join(f"- {_entry_label(e)}" for e in entries)
+    if form == SHELF_FORM_CLAUDE:
+        return (
+            f"Read `{links}/$0/SKILL.md` now and follow it.\n\n{_PATHS_NOTE}\n\n"
+            f"Skills, for a call without a name:\n\n{listing}\n"
+        )
+    return (
+        f"If a task fits one of the skills below, read `{links}/[name]/SKILL.md` "
+        f"directly and follow it; you need not open this skill first.\n\n"
+        f"{_PATHS_NOTE}\n\nSkills:\n\n{listing}\n"
+    )
+
+
+def render_shelf(
+    form: str, topic: str, lead: str, entries: Sequence[ShelfEntry]
+) -> tuple[str, str]:
+    """(description, whole SKILL.md text) of one shelf; the same entries give the
+    same bytes (R13)."""
+    description = shelf_description(form, lead, entries)
+    quoted = "'" + description.replace("'", "''") + "'"  # YAML single-quoted
+    head = f"---\nname: {SHELF_PREFIX}{topic}\ndescription: {quoted}\n---\n\n"
+    return description, head + shelf_body(form, entries)
+
+
+def live_entries(state: ShelfState, topic: str) -> list[ShelfEntry]:
+    """The topic's entries whose folder still exists; a missing one stays out of
+    the shelf (R16)."""
+    return [e for e in state.topic_entries(topic) if os.path.isdir(e.folder)]
+
+
+def _shelf_install_folders() -> list[tuple[str, Path]]:
+    """(form, folder) a shelf is written to: the Claude Code folder when its parent
+    exists, the shared folder always (R11)."""
+    paths = get_paths()
+    found = [(SHELF_FORM_SHARED, paths.shared_skills)]
+    if paths.claude_config.is_dir():
+        found.insert(0, (SHELF_FORM_CLAUDE, paths.claude_skills))
+    return found
+
+
+def check_shelf_sizes(state: ShelfState, topics: Iterable[str]) -> CliError | None:
+    """R14: the error when a description of one of `topics` would pass the limit."""
+    for topic in sorted(set(topics)):
+        live = live_entries(state, topic)
+        for form in (SHELF_FORM_SHARED, SHELF_FORM_CLAUDE):
+            length = (
+                len(shelf_description(form, state.lead(topic), live)) if live else 0
+            )
+            if length > SHELF_DESCRIPTION_LIMIT:
+                return CliError(
+                    KIND_PRECONDITION_FAILED,
+                    f"the shelf '{topic}' would have a description of {length} "
+                    f"characters, over the {SHELF_DESCRIPTION_LIMIT} limit; "
+                    "nothing was changed",
+                    hint="Put the skill on another topic, or shorten the hints",
+                )
+    return None
+
+
+@dataclass(frozen=True)
+class ShelfFile:
+    """One generated shelf skill file."""
+
+    topic: str
+    form: str
+    path: Path
+    length: int  # characters of its description
+    status: str  # written | removed
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "topic": self.topic,
+            "form": self.form,
+            "path": str(self.path),
+            "description_length": self.length,
+            "status": self.status,
+        }
+
+
+def _write_shelf_skill(folder: Path, text: str) -> None:
+    if folder.is_symlink():
+        raise OSError(f"{home_short(folder)} is a link, not writing through it")
+    folder.mkdir(parents=True, exist_ok=True)
+    _atomic_write(folder / "SKILL.md", text, 0o644)
+
+
+def _remove_shelf_skill(folder: Path) -> bool:
+    """Remove a generated shelf skill; True when one was there."""
+    if folder.is_symlink() or not folder.is_dir():
+        return False
+    for name in ("SKILL.md", _SHELF_TMP_NAME):
+        (folder / name).unlink(missing_ok=True)
+    try:
+        folder.rmdir()
+    except OSError:
+        log.warning(f"{home_short(folder)} holds other files, left in place")
+    return True
+
+
+def write_shelves(state: ShelfState, retired: Iterable[str] = ()) -> list[ShelfFile]:
+    """Generate every shelf from `state` alone (R17); remove the shelf of each topic
+    in `retired` or without a live entry (R12, R16). Each file is replaced
+    atomically (R18). Raises OSError."""
+    done: list[ShelfFile] = []
+    written: set[str] = set()
+    for topic in state.topics():
+        live = live_entries(state, topic)
+        for form, folder in _shelf_install_folders() if live else []:
+            description, text = render_shelf(form, topic, state.lead(topic), live)
+            target = folder / f"{SHELF_PREFIX}{topic}"
+            _write_shelf_skill(target, text)
+            done.append(
+                ShelfFile(topic, form, target / "SKILL.md", len(description), "written")
+            )
+            written.add(topic)
+    paths = get_paths()
+    for topic in sorted((set(retired) | set(state.topics())) - written):
+        for form, folder in (
+            (SHELF_FORM_CLAUDE, paths.claude_skills),
+            (SHELF_FORM_SHARED, paths.shared_skills),
+        ):
+            target = folder / f"{SHELF_PREFIX}{topic}"
+            if _remove_shelf_skill(target):
+                done.append(ShelfFile(topic, form, target / "SKILL.md", 0, "removed"))
+    return done
+
+
+# Commands.
+
+
+@dataclass(frozen=True)
+class ShelveRequest:
+    name: str
+    topic: str
+    from_repo: str | None = None
+    hint: str | None = None
+    about: str | None = None
+    force: bool = False
+
+
+@dataclass
+class ShelfChange:
+    """What a `shelve` or `unshelve` did, or would do."""
+
+    skill: str
+    topic: str
+    folder: str
+    action: str  # shelved | moved | updated | already_shelved | unshelved
+    previous_topic: str | None = None
+    shelf_link: LinkResult | None = None
+    uninstalled: list[LinkResult] = field(default_factory=list)
+    shelves: list[ShelfFile] = field(default_factory=list)
+
+    def as_dict(self, dry_run: bool) -> dict[str, object]:
+        data: dict[str, object] = {
+            "dry_run": dry_run,
+            "skill": self.skill,
+            "action": self.action,
+            "topic": self.topic,
+            "folder": self.folder,
+            "uninstalled": [link.as_dict() for link in self.uninstalled],
+            "shelves": [f.as_dict() for f in self.shelves],
+        }
+        if self.previous_topic:
+            data["previous_topic"] = self.previous_topic
+        if self.shelf_link:
+            data["shelf_link"] = self.shelf_link.as_dict()
+        return data
+
+    def text(self, dry_run: bool) -> str:
+        shelf = f"{SHELF_PREFIX}{self.topic}"
+        words = {
+            "shelved": ("Shelved", "Would shelve", f"on {shelf}"),
+            "moved": (
+                "Moved",
+                "Would move",
+                f"to {shelf} from {SHELF_PREFIX}{self.previous_topic}",
+            ),
+            "updated": ("Updated", "Would update", f"on {shelf}"),
+            "already_shelved": ("Already shelved", "Already shelved", f"on {shelf}"),
+            "unshelved": ("Unshelved", "Would unshelve", f"from {shelf}"),
+        }
+        done, would, where = words[self.action]
+        lines = [f"{would if dry_run else done} '{self.skill}' {where}"]
+        probe = SkillResult(self.skill, links=self.uninstalled)
+        lines += _link_lines(probe)
+        lines += [
+            f"{home_short(f.path)}: {f.status}, {f.length} of {SHELF_DESCRIPTION_LIMIT} characters"
+            for f in self.shelves
+        ]
+        return "\n".join(lines)
+
+
+def _interrupted(command: str, name: str, err: OSError) -> CliError:
+    return CliError(
+        KIND_OPERATION_FAILED,
+        f"{command} of '{name}' stopped: {err.strerror or err}",
+        hint="Run the same command again: it finishes the change",
+        retryable=True,
+    )
+
+
+def _codex_system_skill_names() -> set[str]:
+    """Folder and skill names in `skills/.system` of the Codex home (R37)."""
+    system = get_paths().codex_home / "skills" / ".system"
+    names: set[str] = set()
+    try:
+        entries = sorted(system.iterdir())
+    except OSError:
+        return names
+    for entry in entries:
+        if entry.is_dir():
+            names.add(entry.name)
+            skill = find_skill(entry)
+            if skill:
+                names.add(skill.name)
+    return names
+
+
+def check_topic_name(topic: str, state: ShelfState) -> CliError | None:
+    """R37: the shelf name `shelf-<topic>` of a new topic must not be another
+    skill's name, a Codex system skill's name, or a folder in an install folder."""
+    if topic in state.topics():
+        return None
+    shelf = f"{SHELF_PREFIX}{topic}"
+    paths = get_paths()
+    clash = None
+    if find_all_by_name(shelf):
+        clash = "a skill has that name"
+    elif shelf in _codex_system_skill_names():
+        clash = "a Codex system skill has that name"
+    elif any(
+        os.path.lexists(f / shelf) for f in (paths.claude_skills, paths.shared_skills)
+    ):
+        clash = "an install folder already holds something of that name"
+    if clash is None:
+        return None
+    return CliError(
+        KIND_CONFLICT,
+        f"the topic '{topic}' is refused: its shelf would be named '{shelf}' and {clash}",
+        hint="Pick another topic",
+    )
+
+
+def _check_request(req: ShelveRequest) -> CliError | None:
+    if not _TOPIC_RE.match(req.topic):
+        return CliError(
+            KIND_INVALID_INPUT,
+            f"'{req.topic}' is not a topic: use lowercase letters, digits and hyphens",
+            hint="For example `web` or `writing`; no leading, trailing or double hyphen",
+        )
+    for label, text in (("--hint", req.hint), ("--about", req.about)):
+        if text and _text_problem(_single_line(text)):
+            return CliError(KIND_INVALID_INPUT, f"{label} holds a control character")
+    return None
+
+
+def _same_folder(first: str | Path, second: str | Path) -> bool:
+    return os.path.realpath(first) == os.path.realpath(second)
+
+
+def _with_entry(
+    state: ShelfState, name: str, folder: str, req: ShelveRequest
+) -> ShelfState:
+    """The state after the request; an empty `--hint` or `--about` clears the value,
+    none keeps the old one."""
+    new = state.copy()
+    old = state.entries.get(name)
+    hint = old.hint if old else None
+    if req.hint is not None:
+        hint = _single_line(req.hint) or None
+    new.entries[name] = ShelfEntry(name, folder, req.topic, hint)
+    if req.about is not None:
+        lead = _single_line(req.about)
+        if lead:
+            new.leads[req.topic] = lead
+        else:
+            new.leads.pop(req.topic, None)
+    for topic in list(new.leads):
+        if topic not in new.topics():
+            del new.leads[topic]
+    return new
+
+
+def _folder_clash(
+    existing: ShelfEntry | None, name: str, target: Path
+) -> CliError | None:
+    """R11b: one name never has two folders."""
+    if existing is None or _same_folder(existing.folder, target):
+        return None
+    return CliError(
+        KIND_CONFLICT,
+        f"'{name}' is already on the shelf '{existing.topic}' from "
+        f"{existing.folder}, and this one is {target}",
+        hint=f"Run `skillm unshelve {name}` first to shelve the other one",
+    )
+
+
+def _global_install_folders(name: str, target: Path) -> list[Path] | CliError:
+    """The global install folders holding `name` as a link to `target` (R11c); an
+    error when something else holds that name, since it cannot be shelved over."""
+    scope = resolve_scope(project=False, for_install=False)
+    if isinstance(scope, CliError):
+        return scope
+    found: list[Path] = []
+    for folder in scope.folders:
+        link = folder / name
+        if not os.path.lexists(link):
+            continue
+        if _is_link(link) and _same_folder(link, target):
+            found.append(folder)
+            continue
+        what = "a link to another folder" if _is_link(link) else "not a link"
+        return CliError(
+            KIND_CONFLICT,
+            f"{home_short(link)} is {what}, so '{name}' is installed from elsewhere "
+            "and cannot be shelved",
+            hint=f"Run `skillm uninstall {name}` or move it away, then shelve",
+        )
+    return found
+
+
+def _shelve_failure(change: ShelfChange) -> CliError | None:
+    links = ([change.shelf_link] if change.shelf_link else []) + change.uninstalled
+    for link in links:
+        kind = _LINK_FAILURE_KINDS.get(link.status)
+        if kind:
+            return CliError(kind, link.message)
+    if change.shelf_link and change.shelf_link.status == LINK_NOT_A_LINK:
+        return CliError(KIND_CONFLICT, change.shelf_link.message)
+    return None
+
+
+def _apply_shelve(
+    change: ShelfChange,
+    target: Path,
+    new_state: ShelfState,
+    changed: bool,
+    installed: list[Path],
+) -> CliError | None:
+    """The writes, in the order that keeps an interrupted run repeatable: the link,
+    the state, the shelves, then the old install links (R18, R11c)."""
+    paths, name = get_paths(), change.skill
+    try:
+        [change.shelf_link] = install_into_folders(
+            name, target, [paths.shelf_links], action="shelve"
+        )
+        problem = _shelve_failure(change)
+        if problem:
+            return problem
+        if changed:
+            save_shelf_state(new_state)
+        retired = {change.previous_topic} if change.previous_topic else set()
+        change.shelves = write_shelves(new_state, retired)
+        change.uninstalled = uninstall_from_folders(name, installed)
+        if change.action == "moved":
+            moved = f"{change.previous_topic} -> {change.topic}"
+            logged = _log_change("move", name, paths.shelf_links, moved)
+            if logged:
+                return CliError(KIND_OPERATION_FAILED, logged)
+    except OSError as err:
+        return _interrupted("shelve", name, err)
+    return _shelve_failure(change)
+
+
+def _checked_request(req: ShelveRequest) -> tuple[ShelfState, Skill] | CliError:
+    """The state and the skill of a request that passed every check that needs no
+    scan: syntax, the state file, the skill, the topic name, the size (R14, R37)."""
+    problem = _check_request(req)
+    if problem:
+        return problem
+    state = load_shelf_state()
+    if isinstance(state, CliError):
+        return state
+    skill = resolve_skill(req.name, req.from_repo)
+    if isinstance(skill, CliError):
+        return skill
+    if not _SHELF_SKILL_NAME_RE.match(skill.name):
+        return CliError(
+            KIND_INVALID_INPUT,
+            f"'{skill.name}' cannot be shelved: a shelved name uses letters, "
+            "digits, dot, underscore and hyphen only",
+        )
+    preview = _with_entry(state, skill.name, str(skill.path.resolve()), req)
+    problem = check_topic_name(req.topic, state) or check_shelf_sizes(
+        preview, [req.topic]
+    )
+    return problem or (state, skill)
+
+
+def _plan_shelve(
+    req: ShelveRequest, state: ShelfState, name: str, target: Path
+) -> tuple[ShelfChange, ShelfState, list[Path]] | CliError:
+    """What shelving `name` from `target` changes, or why it cannot (R11b, R11c)."""
+    existing = state.entries.get(name)
+    problem = _folder_clash(existing, name, target)
+    if problem:
+        return problem
+    installed = _global_install_folders(name, target)
+    if isinstance(installed, CliError):
+        return installed
+    new_state = _with_entry(state, name, str(target), req)
+    previous = existing.topic if existing and existing.topic != req.topic else None
+    action = "moved" if previous else "shelved" if existing is None else "updated"
+    if existing is not None and new_state == state:
+        action = "already_shelved"
+    return (
+        ShelfChange(name, req.topic, str(target), action, previous),
+        new_state,
+        installed,
+    )
+
+
+def shelve_skill(
+    req: ShelveRequest, *, dry_run: bool = False
+) -> ShelfChange | CliError:
+    """Put one skill on a topic shelf (R11, R11a to R11e, R14, R37, R38)."""
+    checked = _checked_request(req)
+    if isinstance(checked, CliError):
+        return checked
+    state, skill = checked
+    # TODO(s6): R46 and R11a. A library skill is not scanned, vetted or shelved
+    # without `--yes`: the gate (`require_yes`) and `--confirm` go here, before
+    # `prepare_target`.
+    target = prepare_target(skill, TargetOptions(force=req.force))
+    if isinstance(target, CliError):
+        return target
+    plan = _plan_shelve(req, state, skill.name, target)
+    if isinstance(plan, CliError):
+        return plan
+    change, new_state, installed = plan
+    if dry_run:
+        [change.shelf_link] = install_into_folders(
+            skill.name, target, [get_paths().shelf_links], dry_run=True, action="shelve"
+        )
+        change.uninstalled = uninstall_from_folders(skill.name, installed, dry_run=True)
+        return _shelve_failure(change) or change
+    problem = _apply_shelve(change, target, new_state, new_state != state, installed)
+    return problem or change
+
+
+def unshelve_skill(name: str, *, dry_run: bool = False) -> ShelfChange | CliError:
+    """Take a skill off its shelf (R12); a shelf left empty goes."""
+    state = load_shelf_state()
+    if isinstance(state, CliError):
+        return state
+    entry = state.entries.get(name)
+    if entry is None:
+        return CliError(
+            KIND_NOT_FOUND,
+            f"'{name}' is not on a shelf",
+            hint="Shelved skills show in `skillm list --installed`",
+        )
+    new_state = state.copy()
+    del new_state.entries[name]
+    new_state.leads = {
+        t: v for t, v in new_state.leads.items() if t in new_state.topics()
+    }
+    change = ShelfChange(name, entry.topic, entry.folder, "unshelved")
+    paths = get_paths()
+    if dry_run:
+        change.uninstalled = uninstall_from_folders(
+            name, [paths.shelf_links], dry_run=True, action="unshelve"
+        )
+        return change
+    # The state goes last, so a run that stopped before it is repeated whole.
+    try:
+        change.shelves = write_shelves(new_state, {entry.topic})
+        change.uninstalled = uninstall_from_folders(
+            name, [paths.shelf_links], action="unshelve"
+        )
+        problem = _shelve_failure(change)
+        if problem:
+            return problem
+        # TODO(s6): R9a. A library skill left with no link anywhere loses its
+        # vetted copy here (its lock entry keeps the scan results).
+        save_shelf_state(new_state)
+    except OSError as err:
+        return _interrupted("unshelve", name, err)
+    return change
+
+
+def take_off_shelf(name: str, target: Path, dry_run: bool) -> CliError | None:
+    """R11d: a global install of a shelved skill first takes it off its shelf, so a
+    skill has one tier. A shelf entry from another folder is a conflict."""
+    state = load_shelf_state()
+    if isinstance(state, CliError):
+        return state
+    entry = state.entries.get(name)
+    if entry is None:
+        return None
+    problem = _folder_clash(entry, name, target)
+    if problem:
+        return problem
+    result = unshelve_skill(name, dry_run=dry_run)
+    if isinstance(result, CliError):
+        return result
+    verb = "would be taken" if dry_run else "taken"
+    log.info(f"'{name}' {verb} off the shelf '{entry.topic}'")
+    return None
+
+
+def regenerate_shelves_after_move(moves: list[tuple[Path, Path]]) -> bool:
+    """R48: after the old folders moved, point state entries that lay inside one of
+    them at the new place and regenerate every shelf. False (logged) on failure."""
+    state = load_shelf_state()
+    if isinstance(state, CliError):
+        log.error(f"Layout migration could not regenerate the shelves: {state.message}")
+        return False
+    if not state.entries:
+        return True
+    moved = state.copy()
+    for entry in state.entries.values():
+        for old, new in moves:
+            rest = _below(Path(entry.folder), old)
+            if rest is not None:
+                moved.entries[entry.name] = ShelfEntry(
+                    entry.name, str(new / rest), entry.topic, entry.hint
+                )
+                break
+    try:
+        if moved != state:
+            save_shelf_state(moved)
+        write_shelves(moved)
+    except OSError as err:
+        log.error(
+            f"Layout migration could not regenerate the shelves: {err}. Run it again."
+        )
+        return False
+    log.info("Regenerated the shelves with the new paths")
+    return True
+
+
+def cmd_shelve(args: argparse.Namespace) -> int:
+    req = ShelveRequest(
+        args.skill, args.shelf, args.from_repo, args.hint, args.about, args.force
+    )
+    dry_run = run_context().dry_run
+    result = shelve_skill(req, dry_run=dry_run)
+    if isinstance(result, CliError):
+        return fail(result)
+    emit_result(result.as_dict(dry_run), result.text(dry_run))
+    return EXIT_OK
+
+
+def cmd_unshelve(args: argparse.Namespace) -> int:
+    dry_run = run_context().dry_run
+    result = unshelve_skill(args.skill, dry_run=dry_run)
+    if isinstance(result, CliError):
+        return fail(result)
+    emit_result(result.as_dict(dry_run), result.text(dry_run))
+    return EXIT_OK
+
+
+_SHELF_CHANGE_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "required": [
+        "dry_run",
+        "skill",
+        "action",
+        "topic",
+        "folder",
+        "uninstalled",
+        "shelves",
+    ],
+    "properties": {
+        "dry_run": {"type": "boolean"},
+        "skill": {"type": "string"},
+        "action": {
+            "type": "string",
+            "enum": ["shelved", "moved", "updated", "already_shelved", "unshelved"],
+        },
+        "topic": {"type": "string"},
+        "previous_topic": {"type": "string"},
+        "folder": {"type": "string"},
+        "shelf_link": _LINK_RESULT_SCHEMA,
+        "uninstalled": {"type": "array", "items": _LINK_RESULT_SCHEMA},
+        "shelves": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["topic", "form", "path", "description_length", "status"],
+                "properties": {
+                    "topic": {"type": "string"},
+                    "form": {"type": "string", "enum": ["shared", "claude"]},
+                    "path": {"type": "string"},
+                    "description_length": {"type": "integer"},
+                    "status": {"type": "string", "enum": ["written", "removed"]},
+                },
+            },
+        },
+    },
+}
+
+register_command_meta(
+    "shelve",
+    CommandMeta(
+        effects="idempotent",
+        output=_SHELF_CHANGE_SCHEMA,
+        output_description=(
+            "The skill, its topic and what happened (`action`), the shelf link, the "
+            "global install links removed, and each shelf file written or removed "
+            "with its description length."
+        ),
+        exit_codes={
+            "1": "failure: name clash, a shelf over 1024 characters, a skill from "
+            "another folder, or a write that stopped (run it again)"
+        },
+    ),
+)
+register_command_meta(
+    "unshelve",
+    CommandMeta(
+        effects="idempotent",
+        output=_SHELF_CHANGE_SCHEMA,
+        output_description="As `shelve`, with `action` unshelved.",
+        exit_codes={"1": "failure: the skill is not on a shelf, or a write stopped"},
+    ),
+)
+
+
 # --- Migration (R48) ---
 
 
@@ -5779,8 +6630,8 @@ def migrate_old_layout() -> int:
     the renames, links in the global install folders and the shelf link folder that
     point into a moved old folder are repointed, only where the new target exists;
     this also runs when nothing moved, so an interrupted run is finished by the
-    next one (F2). Moves are plain renames inside `~/.agents`. The shelves
-    themselves are regenerated by the shelf code (TODO(s7)).
+    next one (F2). Moves are plain renames inside `~/.agents`. After a move, or
+    a repoint, the shelves are regenerated from the shelf state with the new paths.
     """
     paths = get_paths()
     moves = [(paths.old_library, paths.library), (paths.old_shelf, paths.shelf_links)]
@@ -5807,7 +6658,11 @@ def migrate_old_layout() -> int:
     if not _rename_old_folders(paths, pending):
         done = [m for m in moves if not _is_present(m[0])]
         return _finish_repoints(done, folders, 1)
-    return _finish_repoints(moves, folders, 0)
+    code = _finish_repoints(moves, folders, 0)
+    if code == 0 and (pending or plan):
+        if not regenerate_shelves_after_move(moves):
+            return 1
+    return code
 
 
 def _rename_old_folders(paths: Paths, renames: list[tuple[Path, Path]]) -> bool:
@@ -5917,6 +6772,35 @@ def _add_uninstall_parser(sub: _SubParsers) -> None:
 
 
 @_parser_builder
+def _add_shelve_parser(sub: _SubParsers) -> None:
+    p = sub.add_parser("shelve", help="put a skill on a topic shelf")
+    p.add_argument("skill", help="skill name")
+    p.add_argument(
+        "--shelf", required=True, metavar="TOPIC", help="topic shelf, e.g. web"
+    )
+    p.add_argument(
+        "--from", dest="from_repo", help="pick skill from specific library repo"
+    )
+    p.add_argument(
+        "--hint", help="short note after the name on the shelf; empty clears"
+    )
+    p.add_argument(
+        "--about", help="lead sentence of the topic's shelf; empty restores the default"
+    )
+    p.add_argument(
+        "--force", action="store_true", help="skip security scan for library skills"
+    )
+    p.set_defaults(func=cmd_shelve, writes=True)
+
+
+@_parser_builder
+def _add_unshelve_parser(sub: _SubParsers) -> None:
+    p = sub.add_parser("unshelve", help="take a skill off its shelf")
+    p.add_argument("skill", help="skill name")
+    p.set_defaults(func=cmd_unshelve, writes=True)
+
+
+@_parser_builder
 def _add_add_parser(sub: _SubParsers) -> None:
     p = sub.add_parser("add", help="add skill repo or single skill to library")
     p.add_argument(
@@ -5984,6 +6868,11 @@ Install (default: global; --project for the project root):
   install --from REPO SKILL Disambiguate when skill exists in multiple repos
   install --agent NAME ...  Also write one more harness's skills folder
   uninstall SKILL [...]     Uninstall skills (same scope rule)
+
+Shelves (global only; a shelf lists skills by name, one generated skill per topic):
+  shelve SKILL --shelf TOPIC [--hint TEXT] [--about TEXT] [--from REPO]
+                            Put a skill on the topic's shelf (uninstalls it)
+  unshelve SKILL            Take a skill off its shelf
 
 Library:
   add SOURCE                Add skill repo to library (git URL, owner/repo, local path)

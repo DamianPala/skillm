@@ -111,10 +111,11 @@ class TestIndex:
 
     def test_commands_off_the_standard_are_outside_the_claim(self, spec_home):
         entries = {c["name"]: c for c in schema(spec_home)["commands"]}
-        for name in entries.keys() - {"install", "uninstall"}:
+        conforming = ("install", "uninstall", "shelve", "unshelve")
+        for name in entries.keys() - set(conforming):
             assert entries[name]["conforming"] is False
             assert "Retained" in entries[name]["description"]
-        for name in ("install", "uninstall"):
+        for name in conforming:
             assert "conforming" not in entries[name]
         for entry in entries.values():
             assert entry["effects"] in skillm.EFFECTS
