@@ -228,6 +228,7 @@ IGNORED_DIRS = {
 
 HELPER_DIRS = {"scripts", "references", "assets"}
 CHARS_PER_TOKEN = 4  # rough estimate for English text
+ESTIMATE_READ_MAX = 1024 * 1024  # bytes of a SKILL.md a token estimate reads
 
 # Relative paths from a base dir (home for global, project root for local).
 # Used for project-level detection and as fallback for global detection.
@@ -1437,11 +1438,27 @@ def estimate_tokens(skill: Skill) -> tuple[int, int]:
     idle = frontmatter fields loaded on session start (name, description, triggers).
     active = full SKILL.md content loaded when skill is activated.
     """
+    idle, active, _approximate = estimate_tokens_marked(skill)
+    return idle, active
+
+
+def estimate_tokens_marked(skill: Skill) -> tuple[int, int, bool]:
+    """`estimate_tokens` and whether the active figure is approximate: at most
+    ESTIMATE_READ_MAX bytes of `SKILL.md` are read, and a larger file is estimated
+    from its size in bytes."""
     skill_file = skill.path / "SKILL.md"
     if not skill_file.is_file():
-        return 0, 0
-    content = skill_file.read_text(encoding="utf-8", errors="replace")
-    return idle_tokens(skill), len(content) // CHARS_PER_TOKEN
+        return 0, 0, False
+    try:
+        with skill_file.open("rb") as handle:
+            raw = handle.read(ESTIMATE_READ_MAX + 1)
+            size = os.fstat(handle.fileno()).st_size
+    except OSError:
+        return idle_tokens(skill), 0, False
+    if len(raw) > ESTIMATE_READ_MAX:
+        return idle_tokens(skill), size // CHARS_PER_TOKEN, True
+    content = raw.decode("utf-8", errors="replace")
+    return idle_tokens(skill), len(content) // CHARS_PER_TOKEN, False
 
 
 def idle_tokens(skill: Skill) -> int:
@@ -9971,8 +9988,25 @@ def _not_vetted_error(skill: Skill, record: ModelScanRecord | None) -> CliError:
     )
 
 
+def _repair_command(skill: Skill) -> list[str]:
+    """The command that makes a changed vetted copy again: the shelving command for a
+    shelved skill (`install` would take it off its shelf, R11d), else `install`."""
+    clone = library_repo_name(skill)
+    shelves = load_shelf_state()
+    if clone is not None and isinstance(shelves, ShelfState):
+        try:
+            argv = _shelved_fix(
+                clone, skill.name, vetted_path(clone, skill.name), shelves
+            )
+        except CopyError:
+            argv = ()
+        if argv:
+            return list(argv)
+    return _install_command(skill)
+
+
 def _changed_error(skill: Skill, state: str) -> CliError:
-    argv = _install_command(skill)
+    argv = _repair_command(skill)
     missing = state == "missing"
     what = "is missing" if missing else "no longer matches its recorded hash"
     return CliError(
@@ -10145,7 +10179,7 @@ def _vetted_summary(
 
 def _skill_row(skill: Skill, ctx: _ReportContext) -> dict[str, object]:
     """One skill of the Skills tab (R43, R43b); `list --json` prints these rows."""
-    idle, active = estimate_tokens(skill)
+    idle, active, approximate = estimate_tokens_marked(skill)
     clone, entry = _lock_entry(ctx, skill)
     tier, shelf, folders = _tier_of(skill, clone, ctx)
     row: dict[str, object] = {
@@ -10159,6 +10193,7 @@ def _skill_row(skill: Skill, ctx: _ReportContext) -> dict[str, object]:
         "description": skill.description,
         "idle_tokens": idle,
         "active_tokens": active,
+        "tokens_approximate": approximate,
         "shadowed": skill.shadowed,
         "clone": clone or None,
         "vetted": None,
@@ -10196,6 +10231,11 @@ def _short(value: object) -> str:
     return scanner_text(str(value))
 
 
+def _active_text(row: Mapping[str, Any]) -> str:
+    """The active cost of a row, `~` before a figure taken from the file's size."""
+    return ("~" if row.get("tokens_approximate") else "") + str(row["active_tokens"])
+
+
 def _skills_text(doc: Mapping[str, Any], query: str | None) -> str:
     rows: list[dict[str, Any]] = doc["skills"]
     if not rows:
@@ -10211,7 +10251,7 @@ def _skills_text(doc: Mapping[str, Any], query: str | None) -> str:
         desc = desc if len(desc) <= 72 else desc[:69] + "..."
         lines.append(
             f"{r['name']:<{width}}  {r['origin']:<11}  {r['tier']:<9}  "
-            f"{r['idle_tokens']:>7}  {r['active_tokens']:>9}  {desc}"
+            f"{r['idle_tokens']:>7}  {_active_text(r):>9}  {desc}"
         )
         if r["name"] in shared:
             mark = " (shadowed)" if r["shadowed"] else ""
@@ -10535,12 +10575,18 @@ class DoctorItem:
         }
 
 
+DOCTOR_MESSAGE_MAX = 4096  # characters of one doctor message, `[cut]` marking a cut
+DOCTOR_SOURCES_SHOWN = 50  # sources a shared-name note names
+
+
 def _problem(group: str, code: str, message: str, **more: Any) -> DoctorItem:
-    return DoctorItem(SEVERITY_PROBLEM, group, code, message, **more)
+    text = _clip(message, DOCTOR_MESSAGE_MAX)
+    return DoctorItem(SEVERITY_PROBLEM, group, code, text, **more)
 
 
 def _note_item(group: str, code: str, message: str, **more: Any) -> DoctorItem:
-    return DoctorItem(SEVERITY_NOTE, group, code, message, **more)
+    text = _clip(message, DOCTOR_MESSAGE_MAX)
+    return DoctorItem(SEVERITY_NOTE, group, code, text, **more)
 
 
 def _plain_name(name: str) -> bool:
@@ -10756,6 +10802,19 @@ def _vetted_tree() -> tuple[list[tuple[str, str]], list[DoctorItem]]:
     return copies, items
 
 
+def _shelved_fix(
+    clone: str, skill: str, folder: Path, state: ShelfState
+) -> tuple[str, ...]:
+    """The command that shelves a shelved skill's vetted copy again on its topic, or
+    () when the skill is not shelved from this copy or a name is not plain."""
+    if not (_plain_name(clone) and _plain_name(skill)):
+        return ()
+    entry = state.entries.get(skill)
+    if entry is not None and _same_folder(entry.folder, folder):
+        return ("skillm", "shelve", skill, "--shelf", entry.topic, f"--from={clone}")
+    return ()
+
+
 def _vetted_fix(
     clone: str, skill: str, folder: Path, state: ShelfState
 ) -> tuple[str, ...]:
@@ -10763,10 +10822,12 @@ def _vetted_fix(
     shelved again on its topic, since `install` would take it off its shelf (R11d)."""
     if not (_plain_name(clone) and _plain_name(skill)):
         return ()
-    entry = state.entries.get(skill)
-    if entry is not None and _same_folder(entry.folder, folder):
-        return ("skillm", "shelve", skill, "--shelf", entry.topic, f"--from={clone}")
-    return ("skillm", "install", f"--from={clone}", skill)
+    return _shelved_fix(clone, skill, folder, state) or (
+        "skillm",
+        "install",
+        f"--from={clone}",
+        skill,
+    )
 
 
 def _vetted_state_item(
@@ -10847,7 +10908,10 @@ def _check_shared_names(raw: list[Skill]) -> list[DoctorItem]:
     items: list[DoctorItem] = []
     for name, copies in sorted(_group_by_name(raw).items()):
         if len(copies) > 1:
-            repos = ", ".join(_short(skill_repo_name(s)) for s in copies)
+            names = [_short(skill_repo_name(s)) for s in copies[:DOCTOR_SOURCES_SHOWN]]
+            if len(copies) > DOCTOR_SOURCES_SHOWN:
+                names.append(f"{len(copies) - DOCTOR_SOURCES_SHOWN} more")
+            repos = ", ".join(names)
             items.append(
                 _note_item(
                     "duplicates",
@@ -10895,9 +10959,18 @@ def doctor_document(items: Sequence[DoctorItem]) -> dict[str, object]:
     }
 
 
+def fix_text(argv: Sequence[str]) -> str:
+    """A doctor fix as the owner is shown it: the one shell-quoted line `render_command`
+    makes, else the argument list as JSON (no line is safe to paste then)."""
+    command = render_command(argv)
+    if command is not None:
+        return command
+    return "arguments " + json.dumps(list(argv), ensure_ascii=True)
+
+
 def _item_line(item: Mapping[str, Any]) -> str:
     line = f"  [{item['group']}] {_short(item['message'])}"
-    return line + (f"  fix: {shlex.join(item['fix'])}" if item["fix"] else "")
+    return line + (f"  fix: {fix_text(item['fix'])}" if item["fix"] else "")
 
 
 def _doctor_text(doc: Mapping[str, Any]) -> str:
@@ -11003,6 +11076,7 @@ _SKILL_ROW_PROPERTIES: dict[str, object] = {
     "description": _NULL_STR,
     "idle_tokens": {"type": "integer"},
     "active_tokens": {"type": "integer"},
+    "tokens_approximate": {"type": "boolean"},
     "shadowed": {"type": "boolean"},
     "clone": _NULL_STR,
     "vetted": _VETTED_SCHEMA,
@@ -11224,6 +11298,9 @@ class ChangeRequest:
     # yes to the question a shadowed skill asks first (R43c).
     source: str | None = None
     replace_ok: bool = False
+    # What the owner said yes to: the state of the links the click replaces, as the
+    # question showed it (`ChangeResult.replaces`); a changed state asks again.
+    replaces: str | None = None
 
 
 @dataclass
@@ -11236,6 +11313,7 @@ class ChangeResult:
     no_undo: str | None = None  # why there is no undo, shown instead (R24f)
     row: dict[str, object] | None = None
     removed: bool = False  # a leftover that is gone (R24g)
+    replaces: str | None = None  # the links a `confirm_replace` question is about
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -11247,6 +11325,7 @@ class ChangeResult:
             "no_undo": self.no_undo,
             "row": self.row,
             "removed": self.removed,
+            "replaces": self.replaces,
         }
 
 
@@ -11278,6 +11357,7 @@ def parse_change_request(body: Mapping[str, object]) -> ChangeRequest | str:
         hint = _optional_text(body, "hint", DASHBOARD_HINT_MAX)
         result_id_text = _optional_text(body, "result_id", 12)
         source = _optional_text(body, "source", 4096)
+        replaces = _optional_text(body, "replaces", 64)
     except ValueError as err:
         return str(err)
     if source is not None and not source:
@@ -11297,6 +11377,7 @@ def parse_change_request(body: Mapping[str, object]) -> ChangeRequest | str:
         result_id_text,
         source,
         body.get("replace_ok") is True,
+        replaces,
     )
 
 
@@ -11515,9 +11596,22 @@ def _leave_places(
         if isinstance(change, CliError):
             return _error_result(change, None)
         notes.append(f"taken off the shelf '{change.topic}'")
+        shelved = [p for p in places if p.kind == TIER_SHELVED]
+        notes += [
+            scanner_text(f"removed the shelf entry for {home_short(p.resolved)}")
+            for p in shelved
+        ]
     failed = _unlink_places(req.name, links) if links else None
-    if failed or not real:
+    if failed:
         return failed
+    notes += [
+        scanner_text(
+            f"removed the link {home_short(p.entry)} to {home_short(p.resolved)}"
+        )
+        for p in links
+    ]
+    if not real:
+        return None
     problem = rescue_real_folders(req.name, real)
     if problem:
         return _error_result(problem, None)
@@ -11896,6 +11990,23 @@ def _skill_of_row(req: ChangeRequest) -> Skill | str:
     return found[0]
 
 
+def _twin_in_clone(skill: Skill) -> str | None:
+    """Why a shadowed library skill cannot change tier: its clone holds the skill the
+    shared-name rule picks under the same name, and the two share one vetted copy and
+    one scan record, so a change could act on the other one."""
+    clone = library_repo_name(skill)
+    if clone is None or not skill.shadowed:
+        return None
+    rivals = [
+        s
+        for s in scan_all_marked()
+        if s.name == skill.name and not s.shadowed and library_repo_name(s) == clone
+    ]
+    if not rivals:
+        return None
+    return scanner_text(f"two folders in {clone} declare {skill.name}; rename one")
+
+
 def _skill_row_now(skill: Skill) -> dict[str, object]:
     """The Skills row of one skill as it is now, shadowed mark included."""
     marked = next(
@@ -11935,11 +12046,24 @@ def _linked_skills(name: str, places: Sequence[_Place]) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def _link_state(places: Sequence[_Place]) -> str:
+    """A short digest of every link and shelf entry under a name: what a yes to the
+    replace question is a yes to (R43c)."""
+    lines = sorted(
+        f"{p.kind}|{p.entry}|{p.resolved}"
+        for p in places
+        if p.kind in (TIER_INSTALLED, TIER_SHELVED)
+    )
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16]
+
+
 def _replace_question(
-    req: ChangeRequest, skill: Skill, places: Sequence[_Place]
+    req: ChangeRequest, skill: Skill, places: Sequence[_Place], state: str
 ) -> ChangeResult:
     """R43c: a tier click on a shadowed skill asks first. It names the skill whose
-    link the click would replace, or says that nothing is linked under the name yet."""
+    link the click would replace, or says that nothing is linked under the name yet.
+    A yes counts only for the links it was asked about: when they changed since, the
+    question comes again."""
     winner = min(find_all_by_name(req.name), key=_skill_priority)
     linked = _linked_skills(req.name, places)
     if linked:
@@ -11949,10 +12073,12 @@ def _replace_question(
             f"Nothing is linked under '{req.name}' now, so this click takes the name "
             "from the skill the shared-name rule picks."
         )
+    again = "The links changed since you were asked. " if req.replace_ok else ""
     return ChangeResult(
         ST_CONFIRM_REPLACE,
-        f"{_describe_skill(skill)} is shadowed: the shared-name rule picks "
+        f"{again}{_describe_skill(skill)} is shadowed: the shared-name rule picks "
         f"{_describe_skill(winner)}. {effect}",
+        replaces=state,
     )
 
 
@@ -12031,6 +12157,30 @@ def _vetted_record_of(name: str, clone: str) -> VettedRecord | ChangeResult:
     return record
 
 
+_NOT_THE_SKILL = (
+    "the clone no longer holds this skill at its recorded commit; install it again"
+)
+
+
+def _commit_holds_the_skill(
+    name: str, picked: Skill, record: VettedRecord
+) -> ChangeResult | None:
+    """R44a: the files at the recorded commit, at the skill's folder, must be the
+    files the vetted copy was made from (their hash is the recorded one), or a moved
+    checkout could put another skill behind the install links. The commit must be a
+    full object id that git resolves to itself. A skill with no recorded commit (a
+    download) has nothing to rebuild from. Returns the refusal, or None."""
+    commit = record.commit
+    if commit is None or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+        return _refused(f"'{name}': {_NOT_THE_SKILL}")
+    try:
+        with make_scanned_copy(picked.path, commit=commit) as copy:
+            holds = copy.commit == commit and copy.tree_hash == record.sha256
+    except CopyError as exc:
+        return ChangeResult(ST_FAILED, scanner_text(f"'{name}': {exc}"))
+    return None if holds else _refused(f"'{name}': {_NOT_THE_SKILL}")
+
+
 def reinstall_vetted_copy(request: ReinstallRequest, eu: bool = False) -> ChangeResult:
     """R44a: a new scanned copy from the commit the lock file records for the vetted
     copy (not the clone's checked-out one), through the gate of the install rules
@@ -12045,6 +12195,9 @@ def reinstall_vetted_copy(request: ReinstallRequest, eu: bool = False) -> Change
     record = _vetted_record_of(name, request.clone)
     if isinstance(record, ChangeResult):
         return record
+    refusal = _commit_holds_the_skill(name, picked, record)
+    if refusal:
+        return refusal
     named = request.result_id
     opts = TargetOptions(confirm=named is not None, confirm_id=named, eu=eu)
     outcome = scan_gate(picked, opts, commit=record.commit)
@@ -12057,10 +12210,10 @@ def reinstall_vetted_copy(request: ReinstallRequest, eu: bool = False) -> Change
     problem = _log_change("reinstall", name, outcome.target.parent, outcome.target)
     if problem:
         notes.append(problem)
-    commit = record.commit[:12] if record.commit else "its files as they are"
+    assert record.commit is not None
     result = ChangeResult(
         ST_DONE,
-        f"'{name}' was reinstalled from {commit}",
+        f"'{name}' was reinstalled from {record.commit[:12]}",
         notes=notes,
         row=_skill_row_now(picked),
     )
@@ -12126,13 +12279,22 @@ def health_document() -> dict[str, object]:
     document = doctor_document(items)
     document["groups"] = _health_groups(items)
     document["controls"] = [_health_control(i) for i in items]
+    document["fix_texts"] = [fix_text(i.fix) if i.fix else None for i in items]
     return document
+
+
+def _is_broken_link(entry: Path) -> bool:
+    """A link whose target is missing, looked at now."""
+    return _is_link(entry) and not entry.exists()
 
 
 def _unshelve_broken_link(name: str, entry: Path) -> ChangeResult:
     """A broken link in the shelf link folder: the skill leaves its shelf, which
-    removes the link; a link no shelf entry knows is removed by itself."""
-    change = unshelve_skill(name, release=False)
+    removes the link; a link no shelf entry knows is removed by itself. A vetted copy
+    left with no link goes, the scan results stay (R9a, as `unshelve` does)."""
+    if not _is_broken_link(entry):
+        return _refused(f"{home_short(entry)} is not a broken link any more")
+    change = unshelve_skill(name)
     if isinstance(change, CliError):
         if change.kind != KIND_NOT_FOUND:
             return _error_result(change, None)
@@ -12140,26 +12302,45 @@ def _unshelve_broken_link(name: str, entry: Path) -> ChangeResult:
         failed = [r for r in results if r.status == LINK_FAILED]
         if failed:
             return ChangeResult(ST_FAILED, failed[0].message)
-    return ChangeResult(ST_DONE, f"the broken link {home_short(entry)} was removed")
+        notes = release_vetted_copies(name)
+    else:
+        notes = list(change.notes)
+    message = f"the broken link {home_short(entry)} was removed"
+    return ChangeResult(ST_DONE, message, notes=[scanner_text(n) for n in notes])
+
+
+def _removable_link(name: str, folder: str) -> tuple[Path, bool] | ChangeResult:
+    """The link `folder` names and whether it is on the shelf, or why it is not one
+    the page may remove: an absolute path of one link directly in an install folder or
+    the shelf link folder, found broken now."""
+    if "\x00" in folder or not os.path.isabs(folder):
+        return _refused("'folder' must be the absolute path of the broken link")
+    entry = Path(os.path.abspath(folder))
+    if not safe_folder_name(name) or entry.name != name:
+        return _refused("'name' and 'folder' do not name one link")
+    here = os.path.realpath(entry.parent)
+    on_shelf = here == os.path.realpath(get_paths().shelf_links)
+    install = {os.path.realpath(root) for _scope, root in _scope_folders()}
+    if not on_shelf and here not in install:
+        return _refused(f"{home_short(entry)} is not in an install folder or the shelf")
+    if not _is_broken_link(entry):
+        return _refused(f"{home_short(entry)} is not a broken link any more")
+    return entry, on_shelf
 
 
 def uninstall_broken_link(name: str, folder: str) -> ChangeResult:
     """R44: remove one broken link the doctor named, from an install folder or the
     shelf link folder, as `uninstall` does (R9, R9a) and logs (R26a). Only a link that
-    is broken now, directly in one of those folders, is removed."""
-    entry = Path(os.path.abspath(folder))
-    if not safe_folder_name(name) or entry.name != name:
-        return _refused("'name' and 'folder' do not name one link")
-    shelf = get_paths().shelf_links
-    install = [root for _scope, root in _scope_folders()]
-    here = os.path.realpath(entry.parent)
-    on_shelf = here == os.path.realpath(shelf)
-    if not on_shelf and here not in {os.path.realpath(r) for r in install}:
-        return _refused(f"{home_short(entry)} is not in an install folder or the shelf")
-    if not _is_link(entry) or entry.exists():
-        return _refused(f"{home_short(entry)} is not a broken link any more")
+    is broken now, directly in one of those folders, is removed; it is looked at again
+    right before the removal, and one that changed is refused, not reported as done."""
+    found = _removable_link(name, folder)
+    if isinstance(found, ChangeResult):
+        return found
+    entry, on_shelf = found
     if on_shelf:
         result = _unshelve_broken_link(name, entry)
+    elif not _is_broken_link(entry):
+        return _refused(f"{home_short(entry)} is not a broken link any more")
     else:
         links = uninstall_from_folders(name, [entry.parent])
         if links[0].status == LINK_FAILED:
@@ -12364,9 +12545,14 @@ class DashboardApp:
             )
         if req.tier == tier and _skill_is_current(req, shelf, ctx.state):
             return ChangeResult(ST_UNCHANGED, f"'{req.name}' is already {req.tier}")
+        twin = _twin_in_clone(picked)
+        if twin:
+            return _refused(twin)
         places = _places_for(req.name)
-        if req.tier != TIER_LIBRARY and picked.shadowed and not req.replace_ok:
-            return _replace_question(req, picked, places)
+        state = _link_state(places)
+        if req.tier != TIER_LIBRARY and picked.shadowed:
+            if not (req.replace_ok and req.replaces == state):
+                return _replace_question(req, picked, places, state)
         previous = _skill_choice(tier, shelf, ctx.state, req.name)
         if req.tier == TIER_LIBRARY:
             result = _to_library(req, places, previous)
@@ -12376,9 +12562,7 @@ class DashboardApp:
             return result
         result.row = _skill_row_now(picked)
         if result.undo is not None:
-            result.undo.update(
-                source=req.source, shown_folder=str(picked.path), replace_ok=True
-            )
+            result.undo.update(source=req.source, shown_folder=str(picked.path))
         return result
 
     def _finish(
@@ -12980,10 +13164,17 @@ let working = false;
 let lastTopic = '';
 let skillTexts = new Map();
 
+// Invisible format characters (Unicode Cf: bidi controls, joiners and the like) show
+// as their code point, so a name or a path cannot pass for another one. Display only:
+// what a request carries is the value as it is.
+const INVISIBLE = /\p{Cf}/gu;
+function showable(text) {
+  return String(text).replace(INVISIBLE, (c) => '\u27e8U+' + c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0') + '\u27e9');
+}
 function el(tag, cls, text) {
   const node = document.createElement(tag);
   if (cls) node.className = cls;
-  if (text !== undefined && text !== null) node.textContent = String(text);
+  if (text !== undefined && text !== null) node.textContent = showable(text);
   return node;
 }
 function add(parent, ...kids) {
@@ -13222,7 +13413,7 @@ function noteCell(row) {
   const status = el('div', 'small muted');
   input.addEventListener('change', async () => {
     const res = await api('/api/note', { name: row.name, text: input.value });
-    status.textContent = res.json && res.json.message ? res.json.message : (res.json && res.json.error) || 'not saved';
+    status.textContent = showable(res.json && res.json.message ? res.json.message : (res.json && res.json.error) || 'not saved');
     if (res.ok && res.json.status === 'done') row.note = input.value.trim() || null;
   });
   add(cell, input, status);
@@ -13406,7 +13597,7 @@ function renderListing(listing) {
   const form = el('p');
   add(form, field('Skills total from /context (tokens)', input), button('Save', async () => {
     const res = await api('/api/listing', { skills_total_tokens: Number.parseInt(input.value, 10) });
-    saved.textContent = res.json && (res.json.message || res.json.error) || 'not saved';
+    saved.textContent = showable(res.json && (res.json.message || res.json.error) || 'not saved');
     if (res.ok && res.json.status === 'done') refreshSummary();
   }), saved);
   box.append(form);
@@ -13606,7 +13797,7 @@ function replacePanel(panel, st, redraw) {
   const p = st.prompt;
   panel.append(el('p', '', st.message));
   add(panel,
-    button('Replace the link', () => runChange(st, redraw, p.path, Object.assign({}, p.payload, { replace_ok: true }), p.onDone), { primary: true, disabled: panelBusy }),
+    button('Replace the link', () => runChange(st, redraw, p.path, Object.assign({}, p.payload, { replace_ok: true, replaces: p.replaces }), p.onDone), { primary: true, disabled: panelBusy }),
     button('Cancel', () => closeOutcome(st, redraw)));
   return panel;
 }
@@ -13653,7 +13844,7 @@ async function runChange(st, redraw, path, body, onDone, scanning) {
       st.noUndo = result.no_undo;
       if (onDone) await onDone(result);
     } else if (ASKING.includes(result.status)) {
-      st.prompt = { kind: result.status, scan: result.scan, payload: body, path, onDone };
+      st.prompt = { kind: result.status, scan: result.scan, payload: body, path, onDone, replaces: result.replaces };
     }
   }
   redraw();
@@ -13849,7 +14040,8 @@ function skillScanCell(row) {
 function buildSkillRow(row) {
   const tr = el('tr');
   add(tr, skillNameCell(row), el('td', '', row.origin), el('td', '', row.source),
-    skillTierCell(row), el('td', '', tokensText(row.idle_tokens)), el('td', '', tokensText(row.active_tokens)),
+    skillTierCell(row), el('td', '', tokensText(row.idle_tokens)),
+    el('td', '', tokensText(row.active_tokens) + (row.tokens_approximate ? ' (from the file size)' : '')),
     skillVettedCell(row), skillScanCell(row));
   return tr;
 }
@@ -13992,11 +14184,11 @@ async function healthChange(item, control) {
   };
   await runChange(st, renderHealth, path, healthControlBody(control), done, control.kind === 'reinstall');
 }
-function healthItem(item, control) {
+function healthItem(item, control, fixText) {
   const li = el('li');
   const st = healthState(item);
   add(li, el('span', 'badge', item.severity), el('span', '', ' ' + item.message));
-  if (item.fix) li.append(el('div', 'small muted mono', 'fix: ' + item.fix.join(' ')));
+  if (fixText) li.append(el('div', 'small muted mono', 'fix: ' + fixText));
   if (control) li.append(button(control.kind, () => healthChange(item, control), { disabled: panelBusy }));
   li.append(outcome(st, renderHealth));
   return li;
@@ -14020,7 +14212,7 @@ function renderHealth() {
     add(section, el('h2', '', (GROUP_LABELS[g.group] || g.group) + ' (' + g.problems + ' problems, ' + g.notes + ' notes)'));
     const list = el('ul', 'plain');
     d.checks.forEach((item, at) => {
-      if (item.group === g.group) list.append(healthItem(item, d.controls[at]));
+      if (item.group === g.group) list.append(healthItem(item, d.controls[at], d.fix_texts[at]));
     });
     section.append(list);
     box.append(section);

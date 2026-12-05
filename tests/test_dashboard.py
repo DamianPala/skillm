@@ -1324,11 +1324,20 @@ class TestLimits:
             port = page.server.server_address[1]
             held = [socket.create_connection(("127.0.0.1", port)) for _ in range(3)]
             try:
-                time.sleep(0.3)  # the three threads are waiting for their headers
-                extra = socket.create_connection(("127.0.0.1", port))
-                extra.settimeout(5)
-                assert extra.recv(1) == b""  # closed at once
-                extra.close()
+                # Wait on the condition, not on the clock: an extra connection is
+                # closed at once only when the three held ones have their slots, so
+                # try until one is (an earlier try that stays open ends with the test).
+                deadline = time.monotonic() + 20
+                closed_at_once = False
+                while not closed_at_once and time.monotonic() < deadline:
+                    extra = socket.create_connection(("127.0.0.1", port))
+                    extra.settimeout(0.5)
+                    try:
+                        closed_at_once = extra.recv(1) == b""
+                    except socket.timeout:
+                        pass  # it holds a slot: the held ones were not all counted yet
+                    extra.close()
+                assert closed_at_once
                 held[0].sendall(self.raw_request(page))  # a held one is still served
                 assert b" 200 " in held[0].recv(4096)
             finally:
