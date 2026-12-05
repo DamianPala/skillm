@@ -711,7 +711,7 @@ class TestLibraryLinks:
         write_skill(bare_home.library / "lib" / "real", "real", "d")
         (bare_home.library / "lib" / "evil").symlink_to(outside)
         assert [s.name for s in skillm.scan_all_marked()] == ["real"]
-        assert skillm._resolve_skill("evil", None) is None
+        assert isinstance(skillm.resolve_skill("evil", None), skillm.CliError)
 
     def test_a_link_deeper_in_a_clone_is_not_descended_into(self, bare_home: HomeEnv):
         write_skill(bare_home.home / "elsewhere" / "pack" / "evil", "evil", "d")
@@ -756,7 +756,7 @@ class TestLibraryLinks:
     def test_install_finds_nothing_for_the_link(self, spec_home: HomeEnv):
         outside = self._outside(spec_home)
         (spec_home.library / "lib" / "evil").symlink_to(outside)
-        result = spec_home.run("install", "-g", "evil")
+        result = spec_home.run("install", "evil")
         assert result.returncode == 1
         assert "'evil' not found" in result.stderr
         assert not (spec_home.home / ".agents" / "skills" / "evil").exists()

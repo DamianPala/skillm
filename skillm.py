@@ -4,7 +4,7 @@
 Manages per-project and global skill installation and the skill library.
 
 Discovery:    list, info
-Install:      install [-g], uninstall [-g]
+Install:      install, uninstall
 Library:      add, remove, update
 Infra:        doctor, schema
 """
@@ -755,8 +755,6 @@ _PROTOTYPE_TEXT = "text output only until its slice rewrites it to the standard"
 for _name, _effects in (
     ("list", "read_only"),
     ("info", "read_only"),
-    ("install", "idempotent"),
-    ("uninstall", "idempotent"),
     ("add", "non_idempotent"),
     ("remove", "non_idempotent"),
     ("update", "non_idempotent"),
@@ -765,6 +763,75 @@ for _name, _effects in (
         _name,
         CommandMeta(effects=_effects, conforming=False, retained=_PROTOTYPE_TEXT),
     )
+
+_LINK_RESULT_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "required": ["folder", "path", "status"],
+    "properties": {
+        "folder": {"type": "string"},
+        "path": {"type": "string"},
+        "status": {"type": "string"},
+        "message": {"type": "string"},
+    },
+}
+_LINK_CALL_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "required": ["scope", "dry_run", "skills", "failed"],
+    "properties": {
+        "scope": {"type": "string", "enum": ["global", "project"]},
+        "dry_run": {"type": "boolean"},
+        "failed": {"type": "integer"},
+        "skills": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["skill", "ok", "links"],
+                "properties": {
+                    "skill": {"type": "string"},
+                    "ok": {"type": "boolean"},
+                    "target": {"type": "string"},
+                    "links": {"type": "array", "items": _LINK_RESULT_SCHEMA},
+                    "error": {
+                        "type": "object",
+                        "required": ["kind", "message"],
+                        "properties": {
+                            "kind": {"type": "string"},
+                            "message": {"type": "string"},
+                        },
+                    },
+                },
+            },
+        },
+    },
+}
+
+register_command_meta(
+    "install",
+    CommandMeta(
+        effects="idempotent",
+        output=_LINK_CALL_SCHEMA,
+        output_description=(
+            "One entry per named skill, each with one link result per install "
+            "folder (`status`: installed, copied, already_installed, would_install, "
+            "conflict, failed); also written when a skill failed."
+        ),
+        exit_codes={"1": "failure: at least one named skill failed (R10a)"},
+    ),
+)
+register_command_meta(
+    "uninstall",
+    CommandMeta(
+        effects="idempotent",
+        output=_LINK_CALL_SCHEMA,
+        output_description=(
+            "One entry per named skill, each with one link result per install "
+            "folder (`status`: removed, would_remove, absent, not_a_link, failed)."
+        ),
+        exit_codes={
+            "1": "failure: the scope has no install folder, or a removal failed"
+        },
+    ),
+)
 
 register_command_meta(
     "doctor",
@@ -1264,19 +1331,6 @@ def _remove_link(link: Path) -> None:
         link.unlink()
 
 
-def symlink_skill(link: Path, target: Path) -> bool:
-    if _is_link(link):
-        if link.resolve() == target:
-            return False
-        _remove_link(link)
-    if link.exists():
-        log.warning(f"  {link} exists and is not a link, skipping")
-        return False
-    link.parent.mkdir(parents=True, exist_ok=True)
-    _create_link(link, target)
-    return True
-
-
 def home_short(p: Path) -> str:
     return str(p).replace(str(get_paths().home), "~")
 
@@ -1628,124 +1682,461 @@ def run_security_scan(skill_path: Path) -> tuple[bool, str]:
     return result.returncode == 0, output.strip()
 
 
-def _resolve_skill(name: str, from_repo: str | None) -> Skill | None:
-    """Resolve a skill name to a single Skill, checking for ambiguity.
+def resolve_skill(name: str, from_repo: str | None) -> Skill | CliError:
+    """Resolve a skill name to one skill by the shared-name rule (R3, R3a, R3b).
 
-    Returns the Skill or None (with error logged).
+    A name no skill has, or a shared name given without `--from`, is returned as a
+    CliError that names the way out; the caller skips that skill and goes on.
     """
     all_matches = find_all_by_name(name)
     if not all_matches:
-        log.error(f"  '{name}' not found. Run 'skillm list' to see available.")
-        return None
+        return CliError(
+            KIND_NOT_FOUND,
+            f"'{name}' not found. Run 'skillm list' to see available.",
+            next_argv=["skillm", "list"],
+        )
 
     if from_repo:
         filtered = [s for s in all_matches if skill_repo_name(s) == from_repo]
         if not filtered:
             repos = [skill_repo_name(s) for s in all_matches]
-            log.error(
-                f"  '{name}' not found in '{from_repo}'. Available in: {', '.join(repos)}"
+            return CliError(
+                KIND_NOT_FOUND,
+                f"'{name}' not found in '{from_repo}'. Available in: {', '.join(repos)}",
             )
-            return None
         return min(filtered, key=_skill_priority)
 
     if len(all_matches) > 1:
-        candidates = []
-        for s in sorted(all_matches, key=_skill_priority):
-            _, active = estimate_tokens(s)
-            candidates.append(
-                f"    --from {skill_repo_name(s)}  ({s.origin}, ~{active} active "
-                f"tokens, {home_short(s.path)})"
-            )
-        log.error(
-            f"  '{name}' is shared by {len(all_matches)} skills, skipped. "
-            f"Use --from <top folder> to pick one:\n" + "\n".join(candidates)
-        )
-        return None
-
+        return _shared_name_error(name, all_matches)
     return all_matches[0]
 
 
-def cmd_install(args: argparse.Namespace) -> int:
-    if args.is_global:
-        agents = detect_agents(get_paths().home)
-        if not agents:
-            log.error("No agents detected")
-            return 1
-        scope_label = "globally"
-    else:
+def _shared_name_error(name: str, matches: list[Skill]) -> CliError:
+    """The R3a refusal: one line per candidate with its top folder."""
+    lines: list[str] = []
+    candidates: list[dict[str, object]] = []
+    for s in sorted(matches, key=_skill_priority):
+        _, active = estimate_tokens(s)
+        lines.append(
+            f"--from {skill_repo_name(s)}  ({s.origin}, ~{active} active "
+            f"tokens, {home_short(s.path)})"
+        )
+        candidates.append(
+            {"from": skill_repo_name(s), "origin": s.origin, "path": str(s.path)}
+        )
+    return CliError(
+        KIND_CONFLICT,
+        f"'{name}' is shared by {len(matches)} skills, skipped. "
+        "Use --from <top folder> to pick one.",
+        hint="\n".join(lines),
+        context={"candidates": candidates},
+    )
+
+
+@dataclass(frozen=True)
+class TargetOptions:
+    """What `prepare_target` needs from the command line."""
+
+    force: bool = False
+
+
+def _prepare_library_target(skill: Skill, opts: TargetOptions) -> Path | CliError:
+    """The prototype's library path: scan the clone's own folder, then link it.
+
+    Slice 6 replaces this function with the vetted-copy flow (R34, R35, R10 to
+    R10k); nothing else in the install commands changes when it does.
+    """
+    if not opts.force:
+        passed, output = run_security_scan(skill.path)
+        if not passed:
+            hint = "Use --force to install anyway"
+            return CliError(
+                KIND_OPERATION_FAILED,
+                f"'{skill.name}': the security scan found issues (MEDIUM+), skipped",
+                hint=f"{output}\n{hint}" if output else hint,
+                context={"scan_output": output},
+            )
+    return skill.path.resolve()
+
+
+def prepare_target(skill: Skill, opts: TargetOptions) -> Path | CliError:
+    """The folder an install folder links to: an own skill's resolved real folder
+    (R7); for a library skill whatever `_prepare_library_target` makes ready."""
+    if skill.source == "library":
+        return _prepare_library_target(skill, opts)
+    return skill.path.resolve()
+
+
+# Harness folders `install` never writes: Claude Code is written by default when
+# its folder exists, Codex reads the shared folder instead (R5a, R6a).
+_DEFAULT_AGENTS = frozenset({"claude-code", "codex"})
+
+
+def extra_agent_names() -> list[str]:
+    """The harnesses `--agent` accepts: the table minus the ones written by default
+    or never (R6a)."""
+    return sorted(set(AGENT_CONFIGS) - _DEFAULT_AGENTS)
+
+
+@dataclass(frozen=True)
+class InstallScope:
+    """The install folders one call writes, global or of the project root."""
+
+    label: str  # "global" or "project"
+    folders: list[Path]
+
+
+def resolve_scope(
+    *, project: bool, agent: str | None = None, for_install: bool = True
+) -> InstallScope | CliError:
+    """The install folders of the scope (R5, R6, R6a, R9, D103).
+
+    Global: the shared folder, and the Claude Code folder when its parent exists
+    (always for `uninstall`, which only reads what is there). Project: the project
+    root's `.agents/skills` and `.claude/skills`. `agent` adds one more harness.
+    """
+    if agent is not None and agent not in extra_agent_names():
+        return CliError(
+            KIND_INVALID_INPUT,
+            f"--agent '{agent}' is not accepted: claude-code and the shared folder "
+            "are written by default, and codex is never written (R5a)",
+            hint=f"Accepted: {', '.join(extra_agent_names())}",
+        )
+    paths = get_paths()
+    if project:
         root = find_project_root()
-        if not root:
-            log.error("No project root found (no .git above CWD, or CWD is home)")
-            return 1
-        agents = detect_agents(root)
-        if not agents:
-            agents = {"claude-code": root / AGENT_CONFIGS["claude-code"]}
-        scope_label = f"in {home_short(root)}"
+        if root is None:
+            return CliError(
+                KIND_PRECONDITION_FAILED,
+                "--project needs a project root: no folder with .git at or above "
+                "the working directory (the home folder never counts)",
+                hint="Run it inside a git repository, or drop --project for global",
+            )
+        claude, shared = root / ".claude" / "skills", root / ".agents" / "skills"
+        use_claude = True
+        extra = root / AGENT_CONFIGS[agent] if agent else None
+    else:
+        claude, shared = paths.claude_skills, paths.shared_skills
+        use_claude = paths.claude_config.is_dir() or not for_install
+        extra = _agent_global_dir(agent) if agent else None
+    folders = ([claude] if use_claude else []) + [shared] + ([extra] if extra else [])
+    return InstallScope("project" if project else "global", folders)
 
-    from_repo = getattr(args, "from_repo", None)
-    total = 0
-    errors = 0
-    for name in args.skills:
-        skill = _resolve_skill(name, from_repo)
-        if not skill:
-            errors += 1
-            continue
-        # Security gate: scan library skills before install
-        if skill.source == "library" and not args.force:
-            passed, output = run_security_scan(skill.path)
-            if not passed:
-                log.warning(f"  {name}: security scan found issues (MEDIUM+):")
-                for line in output.splitlines():
-                    log.warning(f"    {line}")
-                log.warning(f"  Skipping '{name}'. Use --force to install anyway.")
-                errors += 1
-                continue
-            log.info(f"  {name}: security scan passed")
-        target = skill.path.resolve()
-        for agent, sdir in sorted(agents.items()):
-            link = sdir / name
-            if symlink_skill(link, target):
-                log.info(f"  {name}: {agent} installed")
-                total += 1
-            elif _is_link(link) and link.resolve() == target:
-                log.info(f"  {name}: {agent} already installed")
 
-    if total:
-        log.info(f"Installed {total} symlink(s) {scope_label}")
-    return 1 if errors and not total else 0
+# Per-folder outcomes. The last two of the install group are failures.
+LINK_INSTALLED = "installed"
+LINK_COPIED = "copied"
+LINK_ALREADY = "already_installed"
+LINK_WOULD_INSTALL = "would_install"
+LINK_CONFLICT = "conflict"
+LINK_FAILED = "failed"
+LINK_REMOVED = "removed"
+LINK_WOULD_REMOVE = "would_remove"
+LINK_ABSENT = "absent"
+LINK_NOT_A_LINK = "not_a_link"
+LINK_STATUSES = (
+    LINK_INSTALLED,
+    LINK_COPIED,
+    LINK_ALREADY,
+    LINK_WOULD_INSTALL,
+    LINK_CONFLICT,
+    LINK_FAILED,
+    LINK_REMOVED,
+    LINK_WOULD_REMOVE,
+    LINK_ABSENT,
+    LINK_NOT_A_LINK,
+)
+_LINK_FAILURE_KINDS = {LINK_CONFLICT: KIND_CONFLICT, LINK_FAILED: KIND_OPERATION_FAILED}
+
+
+@dataclass(frozen=True)
+class LinkResult:
+    """What one install folder got for one skill."""
+
+    folder: Path
+    path: Path
+    status: str
+    message: str = ""
+
+    def as_dict(self) -> dict[str, object]:
+        data: dict[str, object] = {
+            "folder": str(self.folder),
+            "path": str(self.path),
+            "status": self.status,
+        }
+        if self.message:
+            data["message"] = self.message
+        return data
+
+
+@dataclass
+class SkillResult:
+    """What one named skill got: a skill-level error, or one result per folder."""
+
+    skill: str
+    target: Path | None = None
+    error: CliError | None = None
+    links: list[LinkResult] = field(default_factory=list)
+
+    @property
+    def failure(self) -> CliError | None:
+        """Why this skill counts as failed for the exit rule (R10a), else None."""
+        if self.error:
+            return self.error
+        for link in self.links:
+            kind = _LINK_FAILURE_KINDS.get(link.status)
+            if kind:
+                return CliError(kind, link.message)
+        return None
+
+    def as_dict(self) -> dict[str, object]:
+        data: dict[str, object] = {
+            "skill": self.skill,
+            "ok": self.failure is None,
+            "links": [link.as_dict() for link in self.links],
+        }
+        if self.target is not None:
+            data["target"] = str(self.target)
+        failure = self.failure
+        if failure:
+            data["error"] = {"kind": failure.kind, "message": failure.message}
+        return data
+
+
+def _log_change(
+    action: str, skill: str, folder: Path, target: Path | str
+) -> str | None:
+    """Append the R26a line; the problem text when it cannot be written."""
+    try:
+        append_action_log(action, skill, os.path.abspath(folder), target)
+    except OSError as err:
+        return (
+            f"{action} of '{skill}' in {home_short(folder)} was made but the action "
+            f"log cannot be written: {err.strerror or err}"
+        )
+    return None
+
+
+def _link_one(name: str, target: Path, folder: Path, dry_run: bool) -> LinkResult:
+    """Link `target` as `name` in `folder`; never overwrite anything (R7, R8)."""
+    link = folder / name
+    if _is_link(link):
+        if link.resolve() == target.resolve():
+            return LinkResult(folder, link, LINK_ALREADY)
+        return LinkResult(
+            folder,
+            link,
+            LINK_CONFLICT,
+            f"{home_short(link)} is a link to another folder "
+            f"({home_short(link.resolve())}), skipping",
+        )
+    if os.path.lexists(link):
+        return LinkResult(
+            folder,
+            link,
+            LINK_CONFLICT,
+            f"{home_short(link)} exists and is not a link, skipping",
+        )
+    if dry_run:
+        return LinkResult(folder, link, LINK_WOULD_INSTALL)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        _create_link(link, target)
+    except OSError as err:
+        message = f"cannot link {home_short(link)}: {err.strerror or err}"
+        return LinkResult(folder, link, LINK_FAILED, message)
+    problem = _log_change("install", name, folder, target)
+    if problem:
+        return LinkResult(folder, link, LINK_FAILED, problem)
+    return LinkResult(folder, link, LINK_INSTALLED if _is_link(link) else LINK_COPIED)
+
+
+def install_into_folders(
+    name: str, target: Path, folders: Sequence[Path], *, dry_run: bool = False
+) -> list[LinkResult]:
+    """Link `target` as `name` into every folder; one result per folder.
+
+    Idempotent (R8): a link to the same folder is `already_installed`; another link
+    or a real folder or file in the way is a `conflict`, left alone. A link that
+    cannot be made becomes a copy and the result says `copied` (R7). Every link made
+    is logged (R26a). With `dry_run` nothing is written.
+    """
+    return [_link_one(name, target, folder, dry_run) for folder in folders]
+
+
+def _link_text(link: Path) -> str:
+    """Where a link points, as the action log's target."""
+    try:
+        return os.readlink(link)
+    except OSError:
+        return str(link)
+
+
+def _unlink_one(name: str, folder: Path, dry_run: bool) -> LinkResult:
+    link = folder / name
+    if not os.path.lexists(link):
+        return LinkResult(folder, link, LINK_ABSENT)
+    if not _is_link(link):
+        message = f"{home_short(link)} is not a link, skipping"
+        return LinkResult(folder, link, LINK_NOT_A_LINK, message)
+    if dry_run:
+        return LinkResult(folder, link, LINK_WOULD_REMOVE)
+    target = _link_text(link)
+    try:
+        _remove_link(link)
+    except (OSError, subprocess.CalledProcessError) as err:
+        detail = getattr(err, "strerror", None) or err
+        message = f"cannot remove {home_short(link)}: {detail}"
+        return LinkResult(folder, link, LINK_FAILED, message)
+    problem = _log_change("uninstall", name, folder, target)
+    if problem:
+        return LinkResult(folder, link, LINK_FAILED, problem)
+    return LinkResult(folder, link, LINK_REMOVED)
+
+
+def uninstall_from_folders(
+    name: str, folders: Sequence[Path], *, dry_run: bool = False
+) -> list[LinkResult]:
+    """Remove the links named `name` from every folder; one result per folder (R9).
+
+    A real folder or file with that name is left alone (`not_a_link`); a folder
+    without the name is `absent`. Every link removed is logged (R26a).
+    """
+    return [_unlink_one(name, folder, dry_run) for folder in folders]
+
+
+def _failure_error(command: str, results: list[SkillResult]) -> CliError | None:
+    """The one error of the call: None when every skill went through (R10a)."""
+    failed = [(r.skill, r.failure) for r in results if r.failure]
+    if not failed:
+        return None
+    if len(failed) == 1:
+        return failed[0][1]  # type: ignore[return-value]  # filtered above
+    kinds = {err.kind for _, err in failed if err}
+    kind = kinds.pop() if len(kinds) == 1 else KIND_OPERATION_FAILED
+    return CliError(
+        kind,
+        f"{command} failed for {len(failed)} of {len(results)} skills",
+        hint="\n".join(f"{name}: {err.message}" for name, err in failed if err),
+        context={
+            "failed": [
+                {"skill": name, "kind": err.kind, "message": err.message}
+                for name, err in failed
+                if err
+            ]
+        },
+    )
+
+
+_LINK_TEXT = {
+    LINK_INSTALLED: "installed",
+    LINK_COPIED: "installed as a copy (no link support here)",
+    LINK_ALREADY: "already installed",
+    LINK_WOULD_INSTALL: "would install",
+    LINK_CONFLICT: "not installed",
+    LINK_FAILED: "failed",
+    LINK_REMOVED: "removed",
+    LINK_WOULD_REMOVE: "would remove",
+    LINK_NOT_A_LINK: "not a link, skipping",
+}
+
+
+def _link_lines(result: SkillResult) -> list[str]:
+    lines = []
+    for link in result.links:
+        text = _LINK_TEXT.get(link.status)
+        if text:  # `absent` is data for --json, no line for a person
+            lines.append(f"{result.skill}: {home_short(link.folder)} {text}")
+    return lines
+
+
+def _report(
+    command: str,
+    scope: InstallScope,
+    results: list[SkillResult],
+    done_word: str,
+    done_statuses: tuple[str, ...],
+) -> int:
+    """Print the result of an install or uninstall call and give the exit code."""
+    dry_run = run_context().dry_run
+    failure = _failure_error(command, results)
+    count = sum(1 for r in results for link in r.links if link.status in done_statuses)
+    lines = [line for r in results for line in _link_lines(r)]
+    if count:
+        lines.append(f"{done_word} {count} link(s) in the {scope.label} scope")
+    elif command == "uninstall":
+        lines.append("Nothing to uninstall")
+    data = {
+        "scope": scope.label,
+        "dry_run": dry_run,
+        "skills": [r.as_dict() for r in results],
+        "failed": sum(1 for r in results if r.failure),
+    }
+    emit_result(data, "\n".join(lines))
+    return fail(failure) if failure else EXIT_OK
+
+
+def _install_one(
+    name: str,
+    from_repo: str | None,
+    opts: TargetOptions,
+    folders: Sequence[Path],
+    dry_run: bool,
+) -> SkillResult:
+    skill = resolve_skill(name, from_repo)
+    if isinstance(skill, CliError):
+        return SkillResult(name, error=skill)
+    target = prepare_target(skill, opts)
+    if isinstance(target, CliError):
+        return SkillResult(name, error=target)
+    links = install_into_folders(skill.name, target, folders, dry_run=dry_run)
+    return SkillResult(name, target=target, links=links)
+
+
+def cmd_install(args: argparse.Namespace) -> int:
+    scope = resolve_scope(project=args.project, agent=args.agent)
+    if isinstance(scope, CliError):
+        return fail(scope)
+    opts = TargetOptions(force=args.force)
+    dry_run = run_context().dry_run
+    results = [
+        _install_one(name, args.from_repo, opts, scope.folders, dry_run)
+        for name in dict.fromkeys(args.skills)
+    ]
+    done = "Would install" if dry_run else "Installed"
+    return _report(
+        "install",
+        scope,
+        results,
+        done,
+        (LINK_INSTALLED, LINK_COPIED, LINK_WOULD_INSTALL),
+    )
 
 
 def cmd_uninstall(args: argparse.Namespace) -> int:
-    if args.is_global:
-        agents = detect_agents(get_paths().home)
-        if not agents:
-            log.error("No agents detected")
-            return 1
-        scope_label = "globally"
-    else:
-        root = find_project_root()
-        if not root:
-            log.error("No project root found")
-            return 1
-        agents = detect_agents(root)
-        scope_label = f"from {home_short(root)}"
-
-    total = 0
-    for name in args.skills:
-        for agent, sdir in sorted(agents.items()):
-            link = sdir / name
-            if _is_link(link):
-                _remove_link(link)
-                log.info(f"  {name}: {agent} removed")
-                total += 1
-            elif link.exists():
-                log.warning(f"  {name}: {agent} not a link, skipping")
-
-    if total:
-        log.info(f"Removed {total} symlink(s) {scope_label}")
-    else:
-        log.warning("Nothing to uninstall")
-    return 0
+    names = list(dict.fromkeys(args.skills))
+    unsafe = [n for n in names if not safe_folder_name(n)]
+    if unsafe:
+        return fail(
+            CliError(
+                KIND_INVALID_INPUT,
+                f"'{unsafe[0]}' is not a skill folder name",
+                hint="A name is one folder name: no path separator, no leading dot",
+            )
+        )
+    scope = resolve_scope(project=args.project, for_install=False)
+    if isinstance(scope, CliError):
+        return fail(scope)
+    dry_run = run_context().dry_run
+    results = [
+        SkillResult(n, links=uninstall_from_folders(n, scope.folders, dry_run=dry_run))
+        for n in names
+    ]
+    # TODO(s6): R9a, a library skill left with no link in the global install
+    # folders, the project root's install folders or the shelf link folder loses
+    # its vetted copy here (its lock entry keeps the scan results).
+    done = "Would remove" if dry_run else "Removed"
+    return _report("uninstall", scope, results, done, (LINK_REMOVED, LINK_WOULD_REMOVE))
 
 
 # --- Commands: Library ---
@@ -5165,10 +5556,10 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
             issues.append(f"missing description: {s.name} ({skill_repo_name(s)})")
 
     # 2. Broken symlinks in all scopes
-    scopes: list[tuple[str, Path, str]] = [("global", get_paths().home, " -g")]
+    scopes: list[tuple[str, Path, str]] = [("global", get_paths().home, "")]
     root = find_project_root()
     if root:
-        scopes.append(("project", root, ""))
+        scopes.append(("project", root, " --project"))
     for scope, base, flag in scopes:
         for agent, sdir in sorted(detect_agents(base).items()):
             if not sdir.is_dir():
@@ -5442,11 +5833,14 @@ def _add_info_parser(sub: _SubParsers) -> None:
 def _add_install_parser(sub: _SubParsers) -> None:
     p = sub.add_parser("install", help="install skills")
     p.add_argument(
-        "-g",
-        "--global",
+        "--project",
         action="store_true",
-        dest="is_global",
-        help="install globally",
+        help="write the project root's install folders instead of the global ones",
+    )
+    p.add_argument(
+        "--agent",
+        choices=extra_agent_names(),
+        help="also write this harness's skills folder",
     )
     p.add_argument(
         "--force", action="store_true", help="skip security scan for library skills"
@@ -5462,11 +5856,9 @@ def _add_install_parser(sub: _SubParsers) -> None:
 def _add_uninstall_parser(sub: _SubParsers) -> None:
     p = sub.add_parser("uninstall", help="uninstall skills")
     p.add_argument(
-        "-g",
-        "--global",
+        "--project",
         action="store_true",
-        dest="is_global",
-        help="uninstall globally",
+        help="remove from the project root's install folders instead of the global ones",
     )
     p.add_argument("skills", nargs="+", help="skill name(s)")
     p.set_defaults(func=cmd_uninstall, writes=True)
@@ -5535,10 +5927,11 @@ Discovery:
   list --installed          Show installed skills (local + global)
   info SKILL                Show skill details
 
-Install (default: local, -g for global):
-  install [-g] SKILL [...]  Install skills (scans library skills first)
+Install (default: global; --project for the project root):
+  install SKILL [...]       Install skills (scans library skills first)
   install --from REPO SKILL Disambiguate when skill exists in multiple repos
-  uninstall [-g] SKILL [..] Uninstall skills
+  install --agent NAME ...  Also write one more harness's skills folder
+  uninstall SKILL [...]     Uninstall skills (same scope rule)
 
 Library:
   add SOURCE                Add skill repo to library (git URL, owner/repo, local path)
@@ -5630,7 +6023,8 @@ def _run(argv: Sequence[str]) -> int:
     if args.command == "remove" and not require_trash("remove"):
         return 1  # R27b: before the migration moves anything
     # R48: only a command that writes (set_defaults(writes=True)) moves old folders.
-    if writes and migrate_old_layout():
+    # A preview (--dry-run) writes nothing, the migration included.
+    if writes and not run_context().dry_run and migrate_old_layout():
         return 1
     return args.func(args)
 

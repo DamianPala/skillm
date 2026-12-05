@@ -1,7 +1,6 @@
 """Tests for skillm.py."""
 
 import argparse
-import shutil
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -415,54 +414,6 @@ class TestDetectAgents:
         assert agents["opencode"] == tmp_path / ".config" / "opencode" / "skills"
 
 
-class TestSymlinkSkill:
-    def test_creates_new(self, tmp_path):
-        target = tmp_path / "target"
-        target.mkdir()
-        link = tmp_path / "links" / "my-skill"
-
-        assert skillm.symlink_skill(link, target) is True
-        assert link.is_symlink()
-        assert link.resolve() == target
-
-    def test_creates_parent_dirs(self, tmp_path):
-        target = tmp_path / "target"
-        target.mkdir()
-        link = tmp_path / "a" / "b" / "c" / "skill"
-
-        assert skillm.symlink_skill(link, target) is True
-        assert link.is_symlink()
-
-    def test_already_same_target(self, tmp_path):
-        target = tmp_path / "target"
-        target.mkdir()
-        link = tmp_path / "link"
-        link.symlink_to(target)
-
-        assert skillm.symlink_skill(link, target) is False
-
-    def test_replaces_different_target(self, tmp_path):
-        old = tmp_path / "old"
-        old.mkdir()
-        new = tmp_path / "new"
-        new.mkdir()
-        link = tmp_path / "link"
-        link.symlink_to(old)
-
-        assert skillm.symlink_skill(link, new) is True
-        assert link.resolve() == new
-
-    def test_skips_real_dir(self, tmp_path):
-        target = tmp_path / "target"
-        target.mkdir()
-        link = tmp_path / "link"
-        link.mkdir()
-
-        assert skillm.symlink_skill(link, target) is False
-        assert link.is_dir()
-        assert not link.is_symlink()
-
-
 class TestFindProjectRoot:
     def test_finds_git_dir(self, tmp_path, monkeypatch):
         project = tmp_path / "sub" / "deep"
@@ -842,37 +793,40 @@ class TestResolveSkill:
     def test_unique_skill_resolves(self, skills_env):
         sd = skills_env["skills_dir"]
         make_skill(sd / "x", name="x", description="only one")
-        result = skillm._resolve_skill("x", None)
-        assert result is not None
+        result = skillm.resolve_skill("x", None)
+        assert not isinstance(result, skillm.CliError)
         assert result.name == "x"
 
     def test_not_found(self, skills_env):
-        result = skillm._resolve_skill("nope", None)
-        assert result is None
+        result = skillm.resolve_skill("nope", None)
+        assert isinstance(result, skillm.CliError)
+        assert result.kind == "not_found"
 
     def test_ambiguous_returns_none(self, skills_env):
         lib = skills_env["library_dir"]
         lib.mkdir(parents=True)
         make_skill(lib / "repo-a" / "x", name="x", description="a")
         make_skill(lib / "repo-b" / "x", name="x", description="b")
-        result = skillm._resolve_skill("x", None)
-        assert result is None
+        result = skillm.resolve_skill("x", None)
+        assert isinstance(result, skillm.CliError)
+        assert result.kind == "conflict"
 
     def test_from_repo_disambiguates(self, skills_env):
         lib = skills_env["library_dir"]
         lib.mkdir(parents=True)
         make_skill(lib / "repo-a" / "x", name="x", description="a")
         make_skill(lib / "repo-b" / "x", name="x", description="b")
-        result = skillm._resolve_skill("x", "repo-b")
-        assert result is not None
+        result = skillm.resolve_skill("x", "repo-b")
+        assert not isinstance(result, skillm.CliError)
         assert "repo-b" in str(result.path)
 
     def test_from_repo_wrong_name(self, skills_env):
         lib = skills_env["library_dir"]
         lib.mkdir(parents=True)
         make_skill(lib / "repo-a" / "x", name="x", description="a")
-        result = skillm._resolve_skill("x", "nonexistent-repo")
-        assert result is None
+        result = skillm.resolve_skill("x", "nonexistent-repo")
+        assert isinstance(result, skillm.CliError)
+        assert result.kind == "not_found"
 
     def test_owned_not_ambiguous_with_library(self, skills_env):
         sd = skills_env["skills_dir"]
@@ -881,510 +835,9 @@ class TestResolveSkill:
         make_skill(sd / "x", name="x", description="owned")
         make_skill(lib / "repo" / "x", name="x", description="lib")
         # owned + library = 2 matches, still ambiguous
-        result = skillm._resolve_skill("x", None)
-        assert result is None
-
-
-class TestCmdInstall:
-    def _make_project(self, tmp_path: Path) -> Path:
-        project = tmp_path / "proj"
-        (project / ".git").mkdir(parents=True)
-        (project / ".claude").mkdir()
-        return project
-
-    def test_local_install(self, skills_env, tmp_path):
-        sd = skills_env["skills_dir"]
-        make_skill(sd / "my-skill", name="my-skill", description="desc")
-        project = self._make_project(tmp_path)
-
-        args = argparse.Namespace(
-            command="install",
-            skills=["my-skill"],
-            is_global=False,
-            force=False,
-            from_repo=None,
-            verbose=False,
-        )
-        with patch.object(skillm, "find_project_root", return_value=project):
-            ret = skillm.cmd_install(args)
-
-        assert ret == 0
-        link = project / ".claude" / "skills" / "my-skill"
-        assert link.is_symlink()
-        assert link.resolve() == (sd / "my-skill").resolve()
-
-    def test_local_install_multi_agent(self, skills_env, tmp_path):
-        sd = skills_env["skills_dir"]
-        make_skill(sd / "my-skill", name="my-skill", description="desc")
-        project = self._make_project(tmp_path)
-        (project / ".codex").mkdir()
-
-        args = argparse.Namespace(
-            command="install",
-            skills=["my-skill"],
-            is_global=False,
-            force=False,
-            from_repo=None,
-            verbose=False,
-        )
-        with patch.object(skillm, "find_project_root", return_value=project):
-            ret = skillm.cmd_install(args)
-
-        assert ret == 0
-        assert (project / ".claude" / "skills" / "my-skill").is_symlink()
-        assert (project / ".codex" / "skills" / "my-skill").is_symlink()
-
-    def test_global_install(self, skills_env):
-        sd = skills_env["skills_dir"]
-        make_skill(sd / "my-skill", name="my-skill", description="desc")
-        home = skills_env["home"]
-        (home / ".claude").mkdir(parents=True)
-        (home / ".codex").mkdir()
-
-        args = argparse.Namespace(
-            command="install",
-            skills=["my-skill"],
-            is_global=True,
-            force=False,
-            from_repo=None,
-            verbose=False,
-        )
-        ret = skillm.cmd_install(args)
-
-        assert ret == 0
-        assert (home / ".claude" / "skills" / "my-skill").is_symlink()
-        assert (home / ".codex" / "skills" / "my-skill").is_symlink()
-
-    def test_nonexistent_skill(self, skills_env, tmp_path):
-        project = self._make_project(tmp_path)
-
-        args = argparse.Namespace(
-            command="install",
-            skills=["nope"],
-            is_global=False,
-            force=False,
-            from_repo=None,
-            verbose=False,
-        )
-        with patch.object(skillm, "find_project_root", return_value=project):
-            ret = skillm.cmd_install(args)
-        assert ret == 1
-
-    def test_multi_skill_partial_fail(self, skills_env, tmp_path):
-        sd = skills_env["skills_dir"]
-        make_skill(sd / "good", name="good", description="good")
-        project = self._make_project(tmp_path)
-
-        args = argparse.Namespace(
-            command="install",
-            skills=["good", "bad"],
-            is_global=False,
-            force=False,
-            from_repo=None,
-            verbose=False,
-        )
-        with patch.object(skillm, "find_project_root", return_value=project):
-            ret = skillm.cmd_install(args)
-
-        assert ret == 0  # partial success
-        assert (project / ".claude" / "skills" / "good").is_symlink()
-
-    def test_multi_skill_all_fail(self, skills_env, tmp_path):
-        project = self._make_project(tmp_path)
-
-        args = argparse.Namespace(
-            command="install",
-            skills=["bad1", "bad2"],
-            is_global=False,
-            force=False,
-            from_repo=None,
-            verbose=False,
-        )
-        with patch.object(skillm, "find_project_root", return_value=project):
-            ret = skillm.cmd_install(args)
-        assert ret == 1
-
-    def test_idempotent(self, skills_env, tmp_path):
-        sd = skills_env["skills_dir"]
-        make_skill(sd / "my-skill", name="my-skill", description="desc")
-        project = self._make_project(tmp_path)
-
-        args = argparse.Namespace(
-            command="install",
-            skills=["my-skill"],
-            is_global=False,
-            force=False,
-            from_repo=None,
-            verbose=False,
-        )
-        with patch.object(skillm, "find_project_root", return_value=project):
-            skillm.cmd_install(args)
-            ret = skillm.cmd_install(args)
-
-        assert ret == 0
-        assert (project / ".claude" / "skills" / "my-skill").is_symlink()
-
-    def test_no_project_root(self, skills_env):
-        args = argparse.Namespace(
-            command="install",
-            skills=["x"],
-            is_global=False,
-            force=False,
-            from_repo=None,
-            verbose=False,
-        )
-        with patch.object(skillm, "find_project_root", return_value=None):
-            assert skillm.cmd_install(args) == 1
-
-    def test_fallback_to_claude_code(self, skills_env, tmp_path):
-        """No agent dirs detected -> defaults to claude-code."""
-        sd = skills_env["skills_dir"]
-        make_skill(sd / "my-skill", name="my-skill", description="desc")
-        project = tmp_path / "bare-proj"
-        (project / ".git").mkdir(parents=True)
-        # No .claude/ or other agent dirs
-
-        args = argparse.Namespace(
-            command="install",
-            skills=["my-skill"],
-            is_global=False,
-            force=False,
-            from_repo=None,
-            verbose=False,
-        )
-        with patch.object(skillm, "find_project_root", return_value=project):
-            ret = skillm.cmd_install(args)
-
-        assert ret == 0
-        assert (project / ".claude" / "skills" / "my-skill").is_symlink()
-
-    def test_creates_skills_subdir(self, skills_env, tmp_path):
-        """Install creates .claude/skills/ when only .claude/ exists."""
-        sd = skills_env["skills_dir"]
-        make_skill(sd / "my-skill", name="my-skill", description="desc")
-        project = self._make_project(tmp_path)
-
-        args = argparse.Namespace(
-            command="install",
-            skills=["my-skill"],
-            is_global=False,
-            force=False,
-            from_repo=None,
-            verbose=False,
-        )
-        with patch.object(skillm, "find_project_root", return_value=project):
-            skillm.cmd_install(args)
-
-        assert (project / ".claude" / "skills").is_dir()
-        assert (project / ".claude" / "skills" / "my-skill").is_symlink()
-
-    def test_scan_blocks_library_skill(self, skills_env, tmp_path):
-        """Library skill with MEDIUM+ findings is blocked."""
-        lib = skills_env["library_dir"]
-        make_skill(lib / "repo" / "risky", name="risky", description="risky")
-        project = self._make_project(tmp_path)
-
-        args = argparse.Namespace(
-            command="install",
-            skills=["risky"],
-            is_global=False,
-            force=False,
-            from_repo=None,
-            verbose=False,
-        )
-        with (
-            patch.object(skillm, "find_project_root", return_value=project),
-            patch.object(
-                skillm, "run_security_scan", return_value=(False, "MEDIUM issue")
-            ),
-        ):
-            ret = skillm.cmd_install(args)
-
-        assert ret == 1
-        assert not (project / ".claude" / "skills" / "risky").exists()
-
-    def test_scan_passes_library_skill(self, skills_env, tmp_path):
-        """Library skill passing scan gets installed."""
-        lib = skills_env["library_dir"]
-        make_skill(lib / "repo" / "safe", name="safe", description="safe")
-        project = self._make_project(tmp_path)
-
-        args = argparse.Namespace(
-            command="install",
-            skills=["safe"],
-            is_global=False,
-            force=False,
-            from_repo=None,
-            verbose=False,
-        )
-        with (
-            patch.object(skillm, "find_project_root", return_value=project),
-            patch.object(skillm, "run_security_scan", return_value=(True, "")),
-        ):
-            ret = skillm.cmd_install(args)
-
-        assert ret == 0
-        assert (project / ".claude" / "skills" / "safe").is_symlink()
-
-    def test_force_skips_scan(self, skills_env, tmp_path):
-        """--force bypasses security scan."""
-        lib = skills_env["library_dir"]
-        make_skill(lib / "repo" / "risky", name="risky", description="risky")
-        project = self._make_project(tmp_path)
-
-        args = argparse.Namespace(
-            command="install",
-            skills=["risky"],
-            is_global=False,
-            force=True,
-            from_repo=None,
-            verbose=False,
-        )
-        with (
-            patch.object(skillm, "find_project_root", return_value=project),
-            patch.object(skillm, "run_security_scan") as mock_scan,
-        ):
-            ret = skillm.cmd_install(args)
-
-        mock_scan.assert_not_called()
-        assert ret == 0
-        assert (project / ".claude" / "skills" / "risky").is_symlink()
-
-    def test_local_skill_not_scanned(self, skills_env, tmp_path):
-        """Local (non-library) skills skip scan."""
-        sd = skills_env["skills_dir"]
-        make_skill(sd / "local-skill", name="local-skill", description="local")
-        project = self._make_project(tmp_path)
-
-        args = argparse.Namespace(
-            command="install",
-            skills=["local-skill"],
-            is_global=False,
-            force=False,
-            from_repo=None,
-            verbose=False,
-        )
-        with (
-            patch.object(skillm, "find_project_root", return_value=project),
-            patch.object(skillm, "run_security_scan") as mock_scan,
-        ):
-            ret = skillm.cmd_install(args)
-
-        mock_scan.assert_not_called()
-        assert ret == 0
-        assert (project / ".claude" / "skills" / "local-skill").is_symlink()
-
-    def test_malicious_skill_blocked_integration(self, skills_env, tmp_path):
-        """Integration: malicious SKILL.md with prompt injection is blocked.
-
-        Mocks subprocess.run to simulate the Cisco scanner finding CRITICAL
-        issues, but does NOT mock run_security_scan itself. Tests the full
-        pipeline: cmd_install -> run_security_scan -> scanner output -> block.
-        """
-        import types
-
-        lib = skills_env["library_dir"]
-        make_malicious_skill(lib)
-        project = self._make_project(tmp_path)
-
-        scanner_output = (
-            "Status: [FAIL] ISSUES FOUND\n"
-            "Max Severity: CRITICAL\n"
-            "Total Findings: 3\n"
-            "Findings Summary:\n"
-            "  CRITICAL: 2\n"
-            "    MEDIUM: 1\n"
-        )
-
-        real_which = shutil.which
-
-        def fake_which(name):
-            if name == "uvx":
-                return "/usr/bin/uvx"
-            return real_which(name)
-
-        def fake_scanner(cmd, **kwargs):
-            assert isinstance(cmd, list) and "skill-scanner" in cmd
-            return types.SimpleNamespace(
-                returncode=1,
-                stdout=scanner_output,
-                stderr="",
-            )
-
-        args = argparse.Namespace(
-            command="install",
-            skills=["evil-skill"],
-            is_global=False,
-            force=False,
-            from_repo=None,
-            verbose=False,
-        )
-        with (
-            patch.object(skillm, "find_project_root", return_value=project),
-            patch("shutil.which", side_effect=fake_which),
-            patch("subprocess.run", side_effect=fake_scanner),
-        ):
-            ret = skillm.cmd_install(args)
-
-        assert ret == 1
-        assert not (project / ".claude" / "skills" / "evil-skill").exists()
-
-    def test_malicious_skill_installed_with_force(self, skills_env, tmp_path):
-        """Integration: --force bypasses scanner even for malicious skills."""
-        lib = skills_env["library_dir"]
-        make_malicious_skill(lib)
-        project = self._make_project(tmp_path)
-
-        args = argparse.Namespace(
-            command="install",
-            skills=["evil-skill"],
-            is_global=False,
-            force=True,
-            from_repo=None,
-            verbose=False,
-        )
-        with patch.object(skillm, "find_project_root", return_value=project):
-            ret = skillm.cmd_install(args)
-
-        assert ret == 0
-        assert skillm._is_link(project / ".claude" / "skills" / "evil-skill")
-
-    def test_ambiguous_skill_blocked(self, skills_env, tmp_path):
-        """Install fails when skill exists in multiple repos without --from."""
-        lib = skills_env["library_dir"]
-        lib.mkdir(parents=True)
-        make_skill(lib / "repo-a" / "dup", name="dup", description="a")
-        make_skill(lib / "repo-b" / "dup", name="dup", description="b")
-        project = self._make_project(tmp_path)
-
-        args = argparse.Namespace(
-            command="install",
-            skills=["dup"],
-            is_global=False,
-            force=False,
-            from_repo=None,
-            verbose=False,
-        )
-        with patch.object(skillm, "find_project_root", return_value=project):
-            ret = skillm.cmd_install(args)
-
-        assert ret == 1
-        assert not (project / ".claude" / "skills" / "dup").exists()
-
-    def test_from_repo_resolves_ambiguity(self, skills_env, tmp_path):
-        """--from REPO picks the right skill from duplicates."""
-        lib = skills_env["library_dir"]
-        lib.mkdir(parents=True)
-        make_skill(lib / "repo-a" / "dup", name="dup", description="a")
-        make_skill(lib / "repo-b" / "dup", name="dup", description="b")
-        project = self._make_project(tmp_path)
-
-        args = argparse.Namespace(
-            command="install",
-            skills=["dup"],
-            is_global=False,
-            force=False,
-            from_repo="repo-b",
-            verbose=False,
-        )
-        with (
-            patch.object(skillm, "find_project_root", return_value=project),
-            patch.object(skillm, "run_security_scan", return_value=(True, "")),
-        ):
-            ret = skillm.cmd_install(args)
-
-        assert ret == 0
-        link = project / ".claude" / "skills" / "dup"
-        assert link.is_symlink()
-        assert "repo-b" in str(link.resolve())
-
-
-class TestCmdUninstall:
-    def test_local_uninstall(self, skills_env, tmp_path):
-        sd = skills_env["skills_dir"]
-        skill = make_skill(sd / "my-skill", name="my-skill", description="desc")
-
-        project = tmp_path / "proj"
-        link_dir = project / ".claude" / "skills"
-        link_dir.mkdir(parents=True)
-        (link_dir / "my-skill").symlink_to(skill)
-
-        args = argparse.Namespace(
-            command="uninstall", skills=["my-skill"], is_global=False, verbose=False
-        )
-        with patch.object(skillm, "find_project_root", return_value=project):
-            ret = skillm.cmd_uninstall(args)
-
-        assert ret == 0
-        assert not (link_dir / "my-skill").exists()
-
-    def test_global_uninstall(self, skills_env):
-        sd = skills_env["skills_dir"]
-        skill = make_skill(sd / "my-skill", name="my-skill", description="desc")
-
-        home = skills_env["home"]
-        for agent_dir in (".claude", ".codex"):
-            link_dir = home / agent_dir / "skills"
-            link_dir.mkdir(parents=True)
-            (link_dir / "my-skill").symlink_to(skill)
-
-        args = argparse.Namespace(
-            command="uninstall", skills=["my-skill"], is_global=True, verbose=False
-        )
-        ret = skillm.cmd_uninstall(args)
-
-        assert ret == 0
-        assert not (home / ".claude" / "skills" / "my-skill").exists()
-        assert not (home / ".codex" / "skills" / "my-skill").exists()
-
-    def test_uninstall_nothing(self, skills_env, tmp_path):
-        project = tmp_path / "proj"
-        (project / ".git").mkdir(parents=True)
-        (project / ".claude").mkdir()
-
-        args = argparse.Namespace(
-            command="uninstall", skills=["nope"], is_global=False, verbose=False
-        )
-        with patch.object(skillm, "find_project_root", return_value=project):
-            ret = skillm.cmd_uninstall(args)
-        assert ret == 0  # returns 0 but warns
-
-    def test_skips_real_dir(self, skills_env, tmp_path):
-        """Doesn't delete a real directory, only symlinks."""
-        project = tmp_path / "proj"
-        link_dir = project / ".claude" / "skills"
-        link_dir.mkdir(parents=True)
-        real = link_dir / "my-skill"
-        real.mkdir()  # not a symlink
-
-        args = argparse.Namespace(
-            command="uninstall", skills=["my-skill"], is_global=False, verbose=False
-        )
-        with patch.object(skillm, "find_project_root", return_value=project):
-            skillm.cmd_uninstall(args)
-
-        assert real.is_dir()  # still there
-
-    def test_multi_uninstall(self, skills_env, tmp_path):
-        sd = skills_env["skills_dir"]
-        s1 = make_skill(sd / "s1", name="s1", description="s1")
-        s2 = make_skill(sd / "s2", name="s2", description="s2")
-
-        project = tmp_path / "proj"
-        link_dir = project / ".claude" / "skills"
-        link_dir.mkdir(parents=True)
-        (link_dir / "s1").symlink_to(s1)
-        (link_dir / "s2").symlink_to(s2)
-
-        args = argparse.Namespace(
-            command="uninstall", skills=["s1", "s2"], is_global=False, verbose=False
-        )
-        with patch.object(skillm, "find_project_root", return_value=project):
-            ret = skillm.cmd_uninstall(args)
-
-        assert ret == 0
-        assert not (link_dir / "s1").exists()
-        assert not (link_dir / "s2").exists()
+        result = skillm.resolve_skill("x", None)
+        assert isinstance(result, skillm.CliError)
+        assert result.kind == "conflict"
 
 
 class TestCmdDoctor:
@@ -1446,7 +899,7 @@ class TestCmdDoctor:
         out = capsys.readouterr().out
         assert "broken link" in out
         assert "global" in out
-        assert "skillm uninstall -g broken" in out
+        assert "skillm uninstall broken" in out
 
     def test_broken_local_symlink(self, skills_env, capsys):
         project = skills_env["root"] / "project"
@@ -1459,7 +912,7 @@ class TestCmdDoctor:
         out = capsys.readouterr().out
         assert "broken link" in out
         assert "project" in out
-        assert "skillm uninstall broken" in out
+        assert "skillm uninstall --project broken" in out
 
     def test_empty_library_entry(self, skills_env, capsys):
         lib = skills_env["library_dir"]

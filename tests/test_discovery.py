@@ -159,27 +159,24 @@ class TestRootsAndOrigin:
         write_skill(bare_home.sources / "a" / "b" / "c" / "d" / "deep5", "deep5", "no")
         assert [s.name for s in skillm.scan_all_marked()] == ["deep4"]
 
-    def test_shared_name_lists_candidates_with_top_folders(
-        self, spec_home: HomeEnv, caplog: pytest.LogCaptureFixture
-    ):
-        with caplog.at_level(logging.ERROR):
-            assert skillm._resolve_skill("beta", None) is None
-        assert "--from own" in caplog.text
-        assert "--from lib" in caplog.text
+    def test_shared_name_lists_candidates_with_top_folders(self, spec_home: HomeEnv):
+        err = skillm.resolve_skill("beta", None)
+        assert isinstance(err, skillm.CliError)
+        assert "--from own" in (err.hint or "")
+        assert "--from lib" in (err.hint or "")
 
     def test_from_picks_the_library_skill(self, spec_home: HomeEnv):
-        skill = skillm._resolve_skill("beta", "lib")
-        assert skill is not None
+        skill = skillm.resolve_skill("beta", "lib")
+        assert not isinstance(skill, skillm.CliError)
         assert skill.origin == "third-party"
 
-    def test_unknown_name_message_is_exact(
-        self, spec_home: HomeEnv, caplog: pytest.LogCaptureFixture
-    ):
-        with caplog.at_level(logging.ERROR):
-            assert skillm._resolve_skill("no-such-skill-xyz", None) is None
+    def test_unknown_name_message_is_exact(self, spec_home: HomeEnv):
+        err = skillm.resolve_skill("no-such-skill-xyz", None)
+        assert isinstance(err, skillm.CliError)
+        assert err.kind == "not_found"
         assert (
-            "  'no-such-skill-xyz' not found. Run 'skillm list' to see available."
-            in caplog.messages
+            err.message
+            == "'no-such-skill-xyz' not found. Run 'skillm list' to see available."
         )
 
 

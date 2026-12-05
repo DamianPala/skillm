@@ -111,9 +111,11 @@ class TestIndex:
 
     def test_commands_off_the_standard_are_outside_the_claim(self, spec_home):
         entries = {c["name"]: c for c in schema(spec_home)["commands"]}
-        for name in entries:
+        for name in entries.keys() - {"install", "uninstall"}:
             assert entries[name]["conforming"] is False
             assert "Retained" in entries[name]["description"]
+        for name in ("install", "uninstall"):
+            assert "conforming" not in entries[name]
         for entry in entries.values():
             assert entry["effects"] in skillm.EFFECTS
 
@@ -197,10 +199,9 @@ class TestGlobalFlags:
         assert "solo" in result.stdout
 
     def test_dry_run_on_a_command_without_preview_changes_nothing(self, spec_home):
-        result = spec_home.run("install", "-g", "alpha", "--dry-run")
+        result = spec_home.run("update", "--dry-run")
         assert result.returncode == 2
         assert last_stderr_object(result.stderr)["error"]["kind"] == "invalid_input"
-        assert not (spec_home.home / ".claude" / "skills" / "alpha").exists()
         assert spec_home.run("doctor", "--dry-run").returncode == 0
 
     def test_yes_and_dry_run_reach_the_run_context(self, spec_home):
