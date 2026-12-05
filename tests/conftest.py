@@ -30,7 +30,6 @@ CLEARED_ENV = (
     "XDG_DATA_HOME",
     "XDG_CACHE_HOME",
     "OPENROUTER_API_KEY",
-    "USERPROFILE",
 )
 
 # --- Stub tools ---
@@ -102,6 +101,8 @@ if not folder.is_dir():
     sys.exit(4)
 digest = folder_hash(folder)
 if args[0] == "hash":
+    if not (folder / "SKILL.md").is_file():
+        sys.exit(4)
     print(json.dumps({{"skill_sha256": digest, "prompt_hash": PROMPT_HASH, "version": "0.3.0"}}))
     sys.exit(0)
 name = skill_name(folder)
@@ -325,6 +326,9 @@ def bare_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> HomeEnv:
     for var in CLEARED_ENV:
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("HOME", str(home))
+    # Path.home() reads USERPROFILE on Windows; unset, it falls back to the real
+    # HOMEDRIVE/HOMEPATH, so point it at the fake home instead of clearing it.
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.setenv("SKILLM_TEST_TRASH", str(trash))
     monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")

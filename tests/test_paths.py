@@ -1,15 +1,22 @@
 """Lazy path computation: every location comes from get_paths() at call time."""
 
 import os
-import pwd
+import sys
 from pathlib import Path
 
 import skillm
 
-# The real home as the OS names it, taken before any fixture changes HOME.
-REAL_HOME = (
-    Path(pwd.getpwuid(os.getuid()).pw_dir) if hasattr(os, "getuid") else Path.home()
-)
+
+def _real_home() -> Path:
+    """The real home as the OS names it, taken before any fixture changes HOME."""
+    if sys.platform == "win32":
+        return Path.home()
+    import pwd  # POSIX only
+
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+REAL_HOME = _real_home()
 
 
 def _signature(path: Path) -> tuple[int, int] | None:

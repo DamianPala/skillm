@@ -89,6 +89,12 @@ class TestStubs:
     def test_skilljudge_bad_input_exits_4(self, spec_home):
         assert self._run(spec_home, "skilljudge", "scan", "/no/such").returncode == 4
 
+    def test_skilljudge_hash_without_skill_md_exits_4(self, spec_home, tmp_path):
+        assert self._run(spec_home, "skilljudge", "hash", "/no/such").returncode == 4
+        empty = tmp_path / "no-skill-md"
+        empty.mkdir()
+        assert self._run(spec_home, "skilljudge", "hash", str(empty)).returncode == 4
+
     def test_trash_put_records_and_moves(self, spec_home):
         victim = spec_home.sources / "gamma"
         result = self._run(spec_home, "trash-put", str(victim))
@@ -154,6 +160,8 @@ class TestParserRegistry:
 
 
 class TestRouterRemoved:
+    """R20: no router command, no router symbols."""
+
     def test_router_is_not_a_command(self, spec_home):
         result = spec_home.run("router")
         assert result.returncode == 2
