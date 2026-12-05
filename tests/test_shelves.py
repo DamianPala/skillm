@@ -904,6 +904,33 @@ class TestMigration:
         assert not _state_file(spec_home).exists()
         assert not _shared(spec_home, "lib").exists()
 
+    def test_a_shelf_that_differs_from_the_state_is_repaired_by_the_next_write(
+        self, spec_home: HomeEnv
+    ):
+        _shelve(spec_home, "gamma", "misc")
+        good = _shared(spec_home, "misc").read_bytes()
+        _shared(spec_home, "misc").write_text("---\nname: shelf-misc\n---\nstale\n")
+        _claude(spec_home, "misc").unlink()
+        result = spec_home.run("uninstall", "alpha")
+        assert result.returncode == 0, result.stderr
+        assert "Regenerated the shelves" in result.stderr
+        assert _shared(spec_home, "misc").read_bytes() == good
+        assert _claude(spec_home, "misc").is_file()
+
+    def test_shelves_as_the_state_gives_them_are_left_alone(self, spec_home: HomeEnv):
+        _shelve(spec_home, "gamma", "misc")
+        state = skillm.load_shelf_state()
+        assert isinstance(state, skillm.ShelfState)
+        assert not skillm.shelves_out_of_date(state)
+        result = spec_home.run("uninstall", "alpha")
+        assert "Regenerated" not in result.stderr
+
+    def test_a_corrupt_state_blocks_no_unrelated_write(self, spec_home: HomeEnv):
+        _state_file(spec_home).parent.mkdir(parents=True, exist_ok=True)
+        _state_file(spec_home).write_text("{broken")
+        assert spec_home.run("uninstall", "alpha").returncode == 0
+        assert _state_file(spec_home).read_text() == "{broken"
+
     def test_a_corrupt_state_stops_the_migration_with_exit_1(self, spec_home: HomeEnv):
         old_lib = spec_home.home / ".agents" / "_library"
         shutil.move(str(spec_home.library), str(old_lib))

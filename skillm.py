@@ -6431,15 +6431,9 @@ def take_off_shelf(name: str, target: Path, dry_run: bool) -> CliError | None:
     return None
 
 
-def regenerate_shelves_after_move(moves: list[tuple[Path, Path]]) -> bool:
-    """R48: after the old folders moved, point state entries that lay inside one of
-    them at the new place and regenerate every shelf. False (logged) on failure."""
-    state = load_shelf_state()
-    if isinstance(state, CliError):
-        log.error(f"Layout migration could not regenerate the shelves: {state.message}")
-        return False
-    if not state.entries:
-        return True
+def _moved_entries(state: ShelfState, moves: list[tuple[Path, Path]]) -> ShelfState:
+    """The state with every entry that lay inside a moved old folder pointed at the
+    new place (R48)."""
     moved = state.copy()
     for entry in state.entries.values():
         for old, new in moves:
@@ -6449,16 +6443,61 @@ def regenerate_shelves_after_move(moves: list[tuple[Path, Path]]) -> bool:
                     entry.name, str(new / rest), entry.topic, entry.hint
                 )
                 break
+    return moved
+
+
+def _shelf_text(folder: Path) -> str | None:
+    try:
+        return (folder / "SKILL.md").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+
+
+def shelves_out_of_date(state: ShelfState) -> bool:
+    """True when a shelf of a topic in `state` is not on disk as the state gives it:
+    missing, different, or still there with no live entry (R16, R17)."""
+    paths = get_paths()
+    for topic in state.topics():
+        live = live_entries(state, topic)
+        name = f"{SHELF_PREFIX}{topic}"
+        if not live:
+            folders = (paths.claude_skills, paths.shared_skills)
+            if any(_shelf_text(f / name) is not None for f in folders):
+                return True
+            continue
+        for form, folder in _shelf_install_folders():
+            _, text = render_shelf(form, topic, state.lead(topic), live)
+            if _shelf_text(folder / name) != text:
+                return True
+    return False
+
+
+def regenerate_shelves(moves: list[tuple[Path, Path]], *, moved_now: bool) -> bool:
+    """R48: point state entries inside a moved old folder at the new place and
+    regenerate the shelves, right after a move and whenever a shelf on disk is not
+    what the state gives, so a later run repairs an interrupted one. False (logged)
+    on failure; a bad state counts only right after a move, since the shelf
+    commands report it themselves."""
+    state = load_shelf_state()
+    if isinstance(state, CliError):
+        if moved_now:
+            log.error(
+                f"Layout migration could not regenerate the shelves: {state.message}"
+            )
+        return not moved_now
+    moved = _moved_entries(state, moves)
+    if not state.entries or (
+        not moved_now and moved == state and not shelves_out_of_date(state)
+    ):
+        return True
     try:
         if moved != state:
             save_shelf_state(moved)
         write_shelves(moved)
     except OSError as err:
-        log.error(
-            f"Layout migration could not regenerate the shelves: {err}. Run it again."
-        )
+        log.error(f"Could not regenerate the shelves: {err}. Run it again.")
         return False
-    log.info("Regenerated the shelves with the new paths")
+    log.info("Regenerated the shelves from the shelf state")
     return True
 
 
@@ -6658,7 +6697,8 @@ def migrate_old_layout() -> int:
     point into a moved old folder are repointed, only where the new target exists;
     this also runs when nothing moved, so an interrupted run is finished by the
     next one (F2). Moves are plain renames inside `~/.agents`. After a move, or
-    a repoint, the shelves are regenerated from the shelf state with the new paths.
+    a repoint, the shelves are regenerated from the shelf state with the new paths,
+    and so is any shelf on disk that differs from the state (`regenerate_shelves`).
     """
     paths = get_paths()
     moves = [(paths.old_library, paths.library), (paths.old_shelf, paths.shelf_links)]
@@ -6686,9 +6726,8 @@ def migrate_old_layout() -> int:
         done = [m for m in moves if not _is_present(m[0])]
         return _finish_repoints(done, folders, 1)
     code = _finish_repoints(moves, folders, 0)
-    if code == 0 and (pending or plan):
-        if not regenerate_shelves_after_move(moves):
-            return 1
+    if code == 0 and not regenerate_shelves(moves, moved_now=bool(pending or plan)):
+        return 1
     return code
 
 
