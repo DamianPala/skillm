@@ -345,6 +345,30 @@ class TestTheFixesRepairTheLink:
         )
         assert error is not None and error.kind == skillm.KIND_CONFLICT
 
+    def test_a_vetted_copy_from_another_clone_still_clashes(self, spec_home: HomeEnv):
+        """R11b: only the vetted copy from the entry's own clone counts as its folder."""
+        entry = skillm.ShelfEntry("zeta", str(_add_zeta(spec_home)), "misc")
+        other = spec_home.skillm_dir / "vetted" / "other" / "zeta"
+        assert skillm._folder_clash(entry, "zeta", other) is not None
+
+    def test_a_refused_scan_leaves_the_clone_entry_and_its_link(
+        self, spec_home: HomeEnv
+    ):
+        """R10, R35: the scan gate runs before the shelf entry or its link moves."""
+        clone_folder = (spec_home.library / "lib" / "delta").resolve()
+        skillm.save_shelf_state(
+            skillm.ShelfState(
+                {"delta": skillm.ShelfEntry("delta", str(clone_folder), "misc")}
+            )
+        )
+        link = _link(clone_folder, spec_home.skillm_dir / "shelf", "delta")
+        result = spec_home.run("shelve", "delta", "--shelf", "misc", "--yes")
+        assert result.returncode != 0  # the stub rule scanner refuses delta
+        state = skillm.load_shelf_state()
+        assert isinstance(state, skillm.ShelfState)
+        assert os.path.realpath(state.entries["delta"].folder) == str(clone_folder)
+        assert os.path.realpath(link) == str(clone_folder)
+
     def test_path_names_the_shelve_command_for_a_shelf_clone_link(
         self, spec_home: HomeEnv
     ):
