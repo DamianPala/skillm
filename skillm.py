@@ -6300,11 +6300,20 @@ def _checked_request(req: ShelveRequest) -> tuple[ShelfState, Skill] | CliError:
             f"'{skill.name}' cannot be shelved: a shelved name uses letters, "
             "digits, dot, underscore and hyphen only",
         )
-    preview = _with_entry(state, skill.name, str(skill.path.resolve()), req)
+    preview = _with_entry(state, skill.name, str(_expected_target(skill)), req)
     problem = check_topic_name(req.topic, state) or check_shelf_sizes(
         preview, [req.topic]
     )
     return problem or (state, skill)
+
+
+def _expected_target(skill: Skill) -> Path:
+    """The folder `prepare_target` will hand back, known before any scan, so every
+    refusal comes first (R11b, R11c, R14).
+
+    TODO(s6): for a library skill, its vetted copy's path (`vetted_path`).
+    """
+    return skill.path.resolve()
 
 
 def _plan_shelve(
@@ -6338,13 +6347,16 @@ def shelve_skill(
     if isinstance(checked, CliError):
         return checked
     state, skill = checked
+    plan = _plan_shelve(req, state, skill.name, _expected_target(skill))
+    if isinstance(plan, CliError):  # refused before any scan
+        return plan
     # TODO(s6): R46 and R11a. A library skill is not scanned, vetted or shelved
     # without `--yes`: the gate (`require_yes`) and `--confirm` go here, before
     # `prepare_target`.
     target = prepare_target(skill, TargetOptions(force=req.force))
     if isinstance(target, CliError):
         return target
-    plan = _plan_shelve(req, state, skill.name, target)
+    plan = _plan_shelve(req, state, skill.name, target)  # the folder it made
     if isinstance(plan, CliError):
         return plan
     change, new_state, installed = plan

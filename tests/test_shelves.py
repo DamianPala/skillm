@@ -206,6 +206,46 @@ class TestLibrarySkill:
         assert _shelve(spec_home, "delta", "misc", "--force").returncode == 0
         assert "delta" in _state(spec_home)["entries"]
 
+    def _count_prepares(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        """Count calls of the scan seam (`prepare_target`), which slice 6 keeps."""
+        calls: list[str] = []
+        real = skillm.prepare_target
+
+        def prepare(skill, opts):
+            calls.append(skill.name)
+            return real(skill, opts)
+
+        monkeypatch.setattr(skillm, "prepare_target", prepare)
+        return calls
+
+    def test_a_name_clash_is_refused_before_any_scan(
+        self, spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
+    ):
+        _shelve(spec_home, "beta", "misc", "--from", "own")
+        calls = self._count_prepares(monkeypatch)
+        req = skillm.ShelveRequest("beta", "misc", from_repo="lib")
+        assert isinstance(skillm.shelve_skill(req), skillm.CliError)  # R11b
+        assert calls == []
+
+    def test_a_real_installed_folder_is_refused_before_any_scan(
+        self, spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
+    ):
+        write_skill(spec_home.home / ".agents" / "skills" / "epsilon", "epsilon", "d")
+        calls = self._count_prepares(monkeypatch)
+        result = skillm.shelve_skill(skillm.ShelveRequest("epsilon", "lib"))
+        assert isinstance(result, skillm.CliError)  # R11c
+        assert calls == []
+
+    def test_an_oversized_shelf_is_refused_before_any_scan(
+        self, spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
+    ):
+        calls = self._count_prepares(monkeypatch)
+        req = skillm.ShelveRequest("epsilon", "lib", hint="x" * 1100)
+        assert isinstance(skillm.shelve_skill(req), skillm.CliError)  # R14
+        assert calls == []
+        assert skillm.shelve_skill(skillm.ShelveRequest("epsilon", "lib")) is not None
+        assert calls == ["epsilon"]
+
 
 # --- R11b to R11e: one tier, one name ---
 
