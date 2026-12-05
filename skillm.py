@@ -8837,7 +8837,10 @@ def fetch_git_update(clone: Path) -> tuple[bool, str]:
     https and ssh only, no hook, no submodule, no tag, no prompt, and a time limit that
     kills the whole process group. A shallow clone stays shallow.
     """
-    args = ["git", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always"]
+    git = find_tool("git")  # never one in the current directory
+    if git is None:
+        return False, "git was not found in PATH"
+    args = [git, "-c", "protocol.allow=never", "-c", "protocol.https.allow=always"]
     args += ["-c", "protocol.ssh.allow=always", "-c", "protocol.file.allow=never"]
     args += ["-c", "protocol.ext.allow=never", "-c", f"core.hooksPath={os.devnull}"]
     args += ["-c", "core.fsmonitor=false", "-c", "gc.auto=0"]

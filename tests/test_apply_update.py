@@ -1076,6 +1076,13 @@ class TestFetchGitUpdate:
         skillm.fetch_git_update(tmp_path)
         assert "--depth=1" in seen["args"]
 
+    def test_git_is_looked_up_in_absolute_path_entries_only(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("PATH", "relative-bin" + os.pathsep + "")
+        ok, error = skillm.fetch_git_update(tmp_path)
+        assert not ok and "git was not found" in error
+
     def test_a_fetch_that_hangs_is_killed(self, tmp_path, monkeypatch):
         stub = tmp_path / "bin"
         stub.mkdir()
@@ -1126,6 +1133,20 @@ class TestHelpers:
         opts = skillm.TargetOptions(command="update")
         text = skillm.repeat_command(skill, opts, "a" * 12)
         assert text == "skillm confirm --yes -- delta " + "a" * 12
+
+    def test_without_a_safe_line_the_update_hint_gives_the_argument_list(
+        self, home, gate, up, monkeypatch, capsys
+    ):
+        install_delta(home, gate)
+        up.change({"delta/SKILL.md": skill_text("delta")})
+        gate.judge("delta", verdict="warn")
+        monkeypatch.setattr(skillm, "render_command", lambda argv: None)
+        code, out, err = run_update(capsys, "lib", "--yes")
+        assert code == 1
+        argv = json.dumps(
+            ["skillm", "confirm", "--yes", "--", "delta"], ensure_ascii=True
+        )
+        assert argv[:-1] in out + err  # the list, with the result id after the name
 
     def test_prototype_update_is_gone(self):
         assert "git pull" not in Path(skillm.__file__).read_text()
