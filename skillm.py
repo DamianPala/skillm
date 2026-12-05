@@ -13799,7 +13799,7 @@ function scanBlock(panel, st, redraw) {
     add(panel,
       button('Confirm and go on', () => runChange(st, redraw, path, payload, p.onDone), { primary: true, disabled: panelBusy }),
       button('Cancel', () => closeOutcome(st, redraw)));
-  } else {
+  } else if (!p.stored) {
     panel.append(button('Close', () => closeOutcome(st, redraw)));
   }
   if (st.text) panel.append(el('pre', 'skilltext', st.text));
@@ -13937,9 +13937,22 @@ function skillNameCell(row) {
   cell.append(el('div', 'mono muted', row.folder));
   return cell;
 }
+// A row whose stored scan is `block` shows as blocked from the first load (R24e,
+// R43): its findings and the SKILL.md control, and no tier control. The prompt it
+// gets has no Close, since nothing would change on reopening.
+function skillStoredBlock(row) {
+  if (!row.scan || row.scan.verdict !== 'block') return null;
+  return { kind: 'blocked', stored: true, scan: row.scan, payload: { name: row.name, shown_folder: row.folder } };
+}
+function skillSyncStoredBlock(row, st) {
+  const stored = skillStoredBlock(row);
+  if (stored && !st.prompt && st.status !== 'working') st.prompt = stored;
+  else if (!stored && st.prompt && st.prompt.stored) st.prompt = null;
+}
 function skillTierCell(row) {
   const cell = el('td');
   const st = skillState(row);
+  skillSyncStoredBlock(row, st);
   const blocked = st.prompt && st.prompt.kind === 'blocked';
   if (!blocked) {
     const box = el('div', 'tiers');
