@@ -6901,7 +6901,7 @@ def read_untrusted_json(
         return None, f"{where} cannot be read ({err.strerror})"
     if len(raw) > RECORD_MAX_BYTES:
         return None, f"{where} is over {RECORD_MAX_BYTES} bytes, skipped"
-    text = raw.decode("utf-8", errors="replace").lstrip("﻿")
+    text = raw.decode("utf-8", errors="replace").lstrip("\ufeff")
     try:
         return json.loads(strip_jsonc(text) if jsonc else text), None
     except (ValueError, RecursionError):
@@ -6949,8 +6949,9 @@ def index_action_log() -> tuple[LogIndex, list[str]]:
 def _record_entries(data: object) -> dict[str, dict]:
     """The skills an installer record names, with each one's entry object.
 
-    Assumed shapes (no real record was read): `skills` is an object keyed by skill
-    name, or a list of names or of objects holding `name`.
+    `~/.agents/.skill-lock.json` keys `skills` by skill name (checked 2026-12-05); the
+    wrangler record has no `skills` member and so names none (R26). A list of names or
+    of objects holding `name` is also read, in case a tool writes one.
     """
     skills = data.get("skills") if isinstance(data, dict) else None
     found: dict[str, dict] = {}

@@ -414,6 +414,25 @@ def write_skill_lock(env: HomeEnv, data: object) -> None:
     )
 
 
+def skill_lock(sources: dict[str, str]) -> dict[str, object]:
+    """A `.skill-lock.json` in the shape the `skills` tool writes (checked 2026-12-05)."""
+    entry = {
+        "sourceType": "github",
+        "skillPath": "skills/x/SKILL.md",
+        "skillFolderHash": "abc123",
+        "installedAt": "2026-11-01T10:00:00.000Z",
+    }
+    return {
+        "version": 3,
+        "skills": {
+            name: {**entry, "source": src, "sourceUrl": f"https://github.com/{src}.git"}
+            for name, src in sources.items()
+        },
+        "dismissed": {},
+        "lastSelectedAgents": ["claude-code"],
+    }
+
+
 class TestInstaller:
     def setup_method(self) -> None:
         self.names = ("a1", "a2", "a3", "a4")
@@ -435,13 +454,7 @@ class TestInstaller:
 }
 """,
         )
-        write_skill_lock(
-            bare_home,
-            {
-                "version": 3,
-                "skills": {"a2": {"source": "l/two"}, "a3": {"source": "l/three"}},
-            },
-        )
+        write_skill_lock(bare_home, skill_lock({"a2": "l/two", "a3": "l/three"}))
         found = rows()
         assert found["a1"]["installer"] == {"name": "skillm", "evidence": None}
         assert found["a2"]["installer"]["name"] == "wrangler"
@@ -450,6 +463,21 @@ class TestInstaller:
         assert found["a3"]["installer"]["name"] == "skills-cli"
         assert "l/three" in found["a3"]["installer"]["evidence"]
         assert found["a4"]["installer"] == {"name": "unknown", "evidence": None}
+
+    def test_the_real_wrangler_record_names_no_skill(self, bare_home: HomeEnv) -> None:
+        self.mk(bare_home)
+        agent = {"name": "a1", "rosie": {"id": "a2", "globalPath": "/x/skills"}}
+        record = {
+            "version": 1,
+            "accepted": True,
+            "date": "2026-11-01",
+            "detectedAgents": [agent],
+            "installFailed": False,
+        }
+        write_wrangler(bare_home, json.dumps(record))
+        found = rows()
+        assert {r["installer"]["name"] for r in found.values()} == {"unknown"}
+        assert warnings_of() == []
 
     def test_a_record_may_list_names(self, bare_home: HomeEnv) -> None:
         self.mk(bare_home)
@@ -469,7 +497,7 @@ class TestInstaller:
             '{"skills": {"a1": "text", "a2": [1], "a3": null}}',
             "[" * 200_000,
             "",
-            "﻿",
+            "\ufeff",
         ],
     )
     def test_a_malformed_record_never_breaks_the_rows(
