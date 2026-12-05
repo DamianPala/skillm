@@ -111,7 +111,7 @@ class TestIndex:
 
     def test_commands_off_the_standard_are_outside_the_claim(self, spec_home):
         entries = {c["name"]: c for c in schema(spec_home)["commands"]}
-        conforming = ("install", "uninstall", "shelve", "unshelve")
+        conforming = ("install", "uninstall", "shelve", "unshelve", "dashboard")
         for name in entries.keys() - set(conforming):
             assert entries[name]["conforming"] is False
             assert "Retained" in entries[name]["description"]
