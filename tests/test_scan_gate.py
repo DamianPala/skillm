@@ -38,6 +38,7 @@ with open(cfg["calls"], "a", encoding="utf-8") as record:
         json.dumps(
             {
                 "tool": "skilljudge",
+                "exe": sys.argv[0],
                 "args": args,
                 "key_set": bool(os.environ.get("OPENROUTER_API_KEY")),
             }
@@ -121,7 +122,7 @@ from pathlib import Path
 cfg = json.loads(Path(os.environ["SKILLM_TEST_GATE"]).read_text())
 args = sys.argv[1:]
 with open(cfg["calls"], "a", encoding="utf-8") as record:
-    record.write(json.dumps({"tool": "uvx", "args": args}) + "\n")
+    record.write(json.dumps({"tool": "uvx", "exe": sys.argv[0], "args": args}) + "\n")
 if "scan" not in args:
     sys.exit(0)
 target = Path(args[args.index("scan") + 1])
@@ -129,6 +130,9 @@ name = target.name
 if (target / "SKILL.md").is_file():
     match = re.search(r"^name:\s*(\S+)", (target / "SKILL.md").read_text(), re.M)
     name = match.group(1) if match else name
+if "uvx_raw" in cfg:  # a scripted report and exit code
+    print(cfg["uvx_raw"])
+    sys.exit(cfg.get("uvx_exit", 0))
 if cfg.get("uvx_silent"):  # exits 0 and prints no report
     sys.exit(0)
 if cfg.get("uvx_broken"):  # uvx itself fails: the scanner never reports
@@ -443,12 +447,12 @@ class TestRuleScan:
     def test_a_missing_uvx_fails_the_skill_and_names_the_cause(
         self, home, gate, monkeypatch, capsys
     ):
-        real = shutil.which
+        real = skillm.find_tool
 
-        def which(cmd: str, *args: Any, **kwargs: Any) -> str | None:
-            return None if cmd == "uvx" else real(cmd, *args, **kwargs)
+        def find(name: str) -> str | None:
+            return None if name == "uvx" else real(name)
 
-        monkeypatch.setattr(shutil, "which", which)
+        monkeypatch.setattr(skillm, "find_tool", find)
         code, _, err = inproc(capsys, "install", "epsilon", "--yes", "--json")
         assert code == 1
         error = json.loads(err.strip().splitlines()[-1])["error"]

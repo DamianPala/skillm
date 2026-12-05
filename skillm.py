@@ -568,6 +568,12 @@ def _add_global_flags(parser: argparse.ArgumentParser, *, root: bool) -> None:
 class _Parser(argparse.ArgumentParser):
     """A usage error is a CliError (`invalid_input`, exit 2), not argparse's exit."""
 
+    def parse_known_args(  # type: ignore[override]
+        self, args: Sequence[str] | None = None, namespace: Any = None
+    ) -> Any:
+        given = sys.argv[1:] if args is None else args
+        return super().parse_known_args(_confirm_ids_apart(given), namespace)
+
     def error(self, message: str) -> NoReturn:
         raise CliError(
             KIND_INVALID_INPUT,
@@ -2255,8 +2261,8 @@ def cmd_install(args: argparse.Namespace) -> int:
         return fail(scope)
     opts = TargetOptions(
         force=args.force,
-        confirm=args.confirm is not False,
-        confirm_id=args.confirm if isinstance(args.confirm, str) else None,
+        confirm=args.confirm or args.confirm_id is not None,
+        confirm_id=args.confirm_id,
         eu=args.eu,
         repeat_flags=_repeat_flags(args),
     )
@@ -5625,7 +5631,27 @@ def model_scan_cleared(record: ModelScanRecord | None) -> bool:
     return record.verdict in ("warn", "incomplete") and record.confirmed_at is not None
 
 
-# Scanner processes: bounded output (R10i)
+# Scanner processes: where they come from, and bounded output (R10i)
+
+
+def find_tool(name: str) -> str | None:
+    """The absolute path of `name` found in the absolute directories of PATH only.
+
+    An empty or relative entry never counts, and the current directory is never
+    searched, on any system: a skill clone the command runs in must not supply the
+    scanner. On Windows the PATHEXT suffixes are tried."""
+    suffixes = [""]
+    if sys.platform == "win32" and not os.path.splitext(name)[1]:
+        suffixes = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").lower().split(";")
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry or not os.path.isabs(entry):
+            continue
+        for suffix in suffixes:
+            candidate = os.path.join(entry, name + suffix)
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+    return None
+
 
 TOOL_STDOUT_MAX_BYTES = 1024 * 1024
 TOOL_STDERR_MAX_BYTES = 256 * 1024
@@ -5678,6 +5704,8 @@ def _wait_for_tool(
     while True:
         try:
             proc.wait(timeout=0.05)
+            for reader in readers:  # a last burst may still be in the pipe
+                reader.join(1)
             return
         except subprocess.TimeoutExpired:
             pass
@@ -5689,6 +5717,26 @@ def _wait_for_tool(
             _kill(proc)
             proc.wait()
             raise ToolRunError(f"{name} did not finish within {timeout:.0f} s")
+
+
+def _end_tool(proc: "subprocess.Popen[bytes]", readers: Sequence[_Capture]) -> None:
+    """Leave no process of the tool behind and wait a bounded time for the pipes.
+
+    The group dies after a byte cap even when the main process already exited (a
+    child may still hold a pipe), and after a pipe that stays open for a second. A
+    pipe whose reader is still blocked is not closed here: closing it would wait for
+    that reader."""
+    if any(r.over.is_set() for r in readers):
+        _kill(proc)
+    for reader in readers:
+        reader.join(1)
+    if any(r.is_alive() for r in readers):
+        _kill(proc)
+        for reader in readers:
+            reader.join(2)
+    for stream, reader in ((proc.stdout, readers[0]), (proc.stderr, readers[1])):
+        if stream is not None and not reader.is_alive():
+            stream.close()
 
 
 def run_tool(command: Sequence[str], timeout: float, name: str) -> ToolRun:
@@ -5716,14 +5764,7 @@ def run_tool(command: Sequence[str], timeout: float, name: str) -> ToolRun:
     try:
         _wait_for_tool(proc, readers, timeout, name)
     finally:
-        for reader in readers:
-            reader.join(1)
-        if any(r.is_alive() for r in readers):
-            _kill(proc)  # a child that outlived the tool holds a pipe open
-            for reader in readers:
-                reader.join(5)
-        proc.stdout.close()
-        proc.stderr.close()
+        _end_tool(proc, readers)
     if any(r.over.is_set() for r in readers):
         raise ToolRunError(f"{name} printed more than its output limit")
     out, err = (bytes(r.data).decode("utf-8", "replace") for r in readers)
@@ -5750,7 +5791,7 @@ def skill_hash(folder: Path, timeout: float = 120.0) -> SkillHash:
     Both hashes must be 64 lowercase hex digits and the version a short printable
     string, else the output is refused.
     """
-    exe = shutil.which("skilljudge")
+    exe = find_tool("skilljudge")
     if exe is None:
         raise SkillHashError(
             "skilljudge is not on PATH (version 0.3.0 or later has `hash`)"
@@ -5796,9 +5837,17 @@ RULE_SCANNER_VERSION = "2.3.2"
 RULE_SCANNER_COMMAND = "skill-scanner"
 EU_BASE_URL = "https://eu.openrouter.ai"
 RULE_SCAN_TIMEOUT = 900.0  # seconds; the first run may fetch the pinned package
-# A line of the scanner's `--format summary` report on stdout (R32e); a non-zero exit
-# without it came from `uvx` or a crash, not from the scanner's verdict.
-RULE_SCAN_SUMMARY = re.compile(r"^\s*(?:Max Severity|Total Findings)\s*:", re.MULTILINE)
+# The two lines of the scanner's `--format summary` report on stdout (R32e), each at
+# the start of a line once colour codes are gone. Only these lines count, the last of
+# each: a finding's text that quotes them cannot decide the result.
+RULE_SCAN_TOTAL = re.compile(r"^Total Findings:[ \t]*(\d{1,9})[ \t]*\r?$", re.MULTILINE)
+RULE_SCAN_MAX = re.compile(
+    r"^Max Severity:[ \t]*([A-Za-z]{2,10})[ \t]*\r?$", re.MULTILINE
+)
+_ANSI_CODES = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+# Severity levels from the lowest; `--fail-on-severity medium` fails on MEDIUM and up.
+RULE_SCAN_LEVELS = ("NONE", "SAFE", "INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL")
+RULE_SCAN_FAIL_FROM = RULE_SCAN_LEVELS.index("MEDIUM")
 MODEL_SCAN_TIMEOUT = 900.0
 MODEL_OUTPUT_MAX_BYTES = 1024 * 1024
 MODEL_ARMS_MAX = 16
@@ -5843,7 +5892,7 @@ def run_rule_scanner(folder: Path) -> tuple[bool, str]:
     without its summary is a failed call (nothing stored, R32e); with the summary, the
     exit code is its verdict.
     """
-    exe = shutil.which("uvx")
+    exe = find_tool("uvx")
     if exe is None:
         raise ScanToolError(
             "uvx is not on PATH, so the rule-based scanner cannot run (install uv)"
@@ -5869,14 +5918,37 @@ def run_rule_scanner(folder: Path) -> tuple[bool, str]:
             f"the rule-based scanner was killed (signal {-done.returncode})"
         )
     output = (done.stdout + done.stderr).strip()
-    if not RULE_SCAN_SUMMARY.search(done.stdout):
-        # R32e: no report, so no result: an exit 0 with none is no pass, and a
-        # non-zero exit with none came from `uvx` or a crash, not from a verdict.
+    problem = rule_report_problem(done.stdout, done.returncode)
+    if problem:
         raise ScanToolError(
-            f"the rule-based scanner exited {done.returncode} without its summary "
+            f"the rule-based scanner {problem} "
             f"({scanner_text(_clip(output, 300)) or 'no output'})"
         )
     return done.returncode == 0, cap_scan_output(output)
+
+
+def rule_report_problem(stdout: str, code: int) -> str | None:
+    """Why the scanner's report cannot be trusted with exit code `code`, or None.
+
+    R32e: a result is stored only when the report is whole and says what the exit code
+    says for `--fail-on-severity medium`: exit 0 with no finding or none of MEDIUM or
+    above, a non-zero exit with a finding of MEDIUM or above. No report, or one that
+    disagrees, came from `uvx`, a crash or a hostile skill, not from a verdict."""
+    text = _ANSI_CODES.sub("", stdout)
+    totals, levels = RULE_SCAN_TOTAL.findall(text), RULE_SCAN_MAX.findall(text)
+    if not totals or not levels:
+        return f"exited {code} without its summary"
+    total, level = int(totals[-1]), levels[-1].upper()
+    if level not in RULE_SCAN_LEVELS:
+        return f"reported the unknown severity {scanner_text(level)!r}"
+    refuses = RULE_SCAN_LEVELS.index(level) >= RULE_SCAN_FAIL_FROM
+    if refuses and total == 0:
+        return "reported a severity but no finding"
+    if code == 0 and refuses:
+        return f"exited 0 but reported {level}"
+    if code != 0 and not refuses:
+        return f"exited {code} but reported {level} with {total} finding(s)"
+    return None
 
 
 _VERDICT_RANK = {"pass": 0, "warn": 1, "incomplete": 2, "block": 3}
@@ -5908,7 +5980,8 @@ def _checked_arm(name: str, arm: Any) -> str:
     where = f"skilljudge scan arm {scanner_text(name)!r}"
     if not isinstance(arm, dict):
         raise ScanToolError(f"{where} is not an object")
-    if arm.get("verdict") not in _VERDICT_RANK:
+    verdict = arm.get("verdict")
+    if not isinstance(verdict, str) or verdict not in _VERDICT_RANK:
         raise ScanToolError(f"{where} has no valid verdict")
     for key in ("findings", "notes"):
         if not isinstance(arm.get(key), list):
@@ -5916,7 +5989,16 @@ def _checked_arm(name: str, arm: Any) -> str:
     reason = arm.get("incomplete_reason")
     if reason is not None and not isinstance(reason, str):
         raise ScanToolError(f"{where}: bad incomplete_reason")
-    return arm["verdict"]
+    # An incomplete arm needs a gap or a refusal as its reason, and only an incomplete
+    # arm has one: so a failed call in one arm can never ride on another arm's reason
+    # into a result the owner may confirm (R10i).
+    if verdict == "incomplete":
+        if reason not in STORABLE_INCOMPLETE_REASONS:
+            shown = scanner_text(_clip(reason, 64)) if reason else "no reason given"
+            raise ScanToolError(f"the model call failed ({shown})")
+    elif reason is not None:
+        raise ScanToolError(f"{where}: a reason on a {verdict} arm")
+    return verdict
 
 
 def _checked_arms(value: Any) -> tuple[dict[str, dict[str, Any]], str]:
@@ -5957,14 +6039,15 @@ def parse_model_output(
     Anything unusable raises ScanToolError, so nothing is stored: an exit code other
     than 0 to 3, output that is not one JSON object, a verdict that disagrees with the
     exit code or from the worst of its arms' verdicts, hashes other than the ones
-    `skilljudge hash` gave for this copy, and an `incomplete` whose reasons are not all
-    a gap or a refusal.
+    `skilljudge hash` gave for this copy, and an arm that is `incomplete` for any
+    reason but a gap or a refusal.
     """
     data = _model_json(stdout, code)
     verdict = data.get("verdict")
     if verdict != MODEL_EXIT_VERDICTS[code]:
+        shown = scanner_text(_clip(str(verdict), 40))
         raise ScanToolError(
-            f"the verdict {verdict!r} disagrees with skilljudge's exit code {code}"
+            f"the verdict {shown!r} disagrees with skilljudge's exit code {code}"
         )
     if data.get("skill_sha256") != expected.skill_sha256:
         raise ScanToolError("skilljudge scanned other files than the copy skillm made")
@@ -5975,11 +6058,6 @@ def parse_model_output(
         raise ScanToolError(
             f"the verdict {verdict!r} is not the worst arm verdict ({worst_arm!r})"
         )
-    if verdict == "incomplete" and not incomplete_is_storable(arms):
-        reasons = sorted({r for a in arms.values() if (r := a["incomplete_reason"])})
-        raise ScanToolError(
-            "the model call failed (" + (", ".join(reasons) or "no reason given") + ")"
-        )
     return str(verdict), arms
 
 
@@ -5988,7 +6066,7 @@ def run_model_scan(
 ) -> tuple[str, dict[str, dict[str, Any]]]:
     """Run `skilljudge scan <folder> --json` from PATH with the caller's environment
     (R10b, R10e), so `OPENROUTER_API_KEY` reaches it and skillm never reads it."""
-    exe = shutil.which("skilljudge")
+    exe = find_tool("skilljudge")
     if exe is None:
         raise ScanToolError("skilljudge is not on PATH")
     command = [exe, "scan", str(folder), "--json"]
@@ -6032,9 +6110,17 @@ def apply_link_rule(
 
 
 def result_id(record: ModelScanRecord) -> str:
-    """The short name of a stored result: the first 12 hex digits of its hash. A printed
-    confirm command carries it, so it can only confirm the result that was shown."""
-    return record.skill_sha256[:12]
+    """The short name of one stored result (R10k): the first 12 hex digits of the hash
+    of its file hash, its prompt hash and the time it was stored, so a new scan of the
+    same files is another result and needs its own confirmation. A printed confirm
+    command carries it, so it can only confirm the result that was shown."""
+    text = f"{record.skill_sha256}\n{record.prompt_hash}\n{record.time}"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+_LABEL_CHARS = 64  # of an arm's name
+_ENTRIES_SHOWN = 50  # of one arm's findings, and of its notes
+_RENDER_MAX_CHARS = 64 * 1024  # of all the scanner text one refusal shows
 
 
 def _data_line(label: str, value: object) -> str:
@@ -6043,45 +6129,81 @@ def _data_line(label: str, value: object) -> str:
     return f"{label}: {scanner_text(_clip(_as_text(value), _FINDING_CHARS))}"
 
 
-def _finding_lines(arms: dict[str, dict[str, Any]]) -> list[str]:
-    lines = [
-        _data_line(f"finding ({scanner_text(arm)})", f)
-        for arm, data in arms.items()
-        for f in data["findings"]
-    ]
+def _arm_label(kind: str, arm: str) -> str:
+    return f"{kind} ({scanner_text(_clip(arm, _LABEL_CHARS))})"
+
+
+def _bounded(lines: list[str]) -> list[str]:
+    """`lines` cut at the render limit, with a line that says so."""
+    total, kept = 0, []
+    for line in lines:
+        total += len(line) + 1
+        if total > _RENDER_MAX_CHARS:
+            return [*kept, "... output cut: too much scanner text"]
+        kept.append(line)
+    return kept
+
+
+def _arm_lines(kind: str, arms: dict[str, dict[str, Any]], key: str) -> list[str]:
+    """The entries of `key` of every arm as lines, no more than `_ENTRIES_SHOWN` of
+    one arm's list, and nothing is rendered beyond that."""
+    lines: list[str] = []
     for arm, data in arms.items():
-        if data["incomplete_reason"]:
-            lines.append(
-                _data_line(
-                    f"incomplete reason ({scanner_text(arm)})",
-                    data["incomplete_reason"],
-                )
-            )
-    if len(lines) > _FINDINGS_SHOWN:
-        extra = len(lines) - _FINDINGS_SHOWN
-        lines = lines[:_FINDINGS_SHOWN] + [f"... and {extra} more"]
+        entries = data[key]
+        label = _arm_label(kind, arm)
+        lines += [_data_line(label, e) for e in entries[:_ENTRIES_SHOWN]]
+        if len(entries) > _ENTRIES_SHOWN:
+            lines.append(f"{label}: ... and {len(entries) - _ENTRIES_SHOWN} more")
     return lines
 
 
+def _finding_lines(arms: dict[str, dict[str, Any]]) -> list[str]:
+    lines = _arm_lines("finding", arms, "findings")
+    for arm, data in arms.items():
+        if data["incomplete_reason"]:
+            label = _arm_label("incomplete reason", arm)
+            lines.append(_data_line(label, data["incomplete_reason"]))
+    if len(lines) > _FINDINGS_SHOWN:
+        extra = len(lines) - _FINDINGS_SHOWN
+        lines = lines[:_FINDINGS_SHOWN] + [f"... and {extra} more"]
+    return _bounded(lines)
+
+
 def _note_lines(arms: dict[str, dict[str, Any]]) -> list[str]:
-    return [
-        _data_line(f"note ({scanner_text(arm)})", n)
-        for arm, data in arms.items()
-        for n in data["notes"]
-    ]
+    return _bounded(_arm_lines("note", arms, "notes"))
 
 
-def repeat_command(skill: Skill, opts: TargetOptions, record_id: str) -> str:
-    """The command that repeats the run with the shown result confirmed (R10j, R10k):
-    options first, then `--from=<top folder>` when the name is shared (R3a), then `--`
-    and the name, so a name such as `--help` still selects the skill. The program writes
-    it on a line of its own; no scanner text goes into it."""
+def repeat_argv(skill: Skill, opts: TargetOptions, record_id: str) -> list[str]:
+    """The argument list that repeats the run with the shown result confirmed (R10j,
+    R10k): options first, then `--from=<top folder>` when the name is shared (R3a),
+    then `--` and the name, so a name such as `--help` still selects the skill."""
     argv = ["skillm", opts.command, *opts.repeat_flags]
     argv += [f"--confirm={record_id}", "--yes"]
     if len(find_all_by_name(skill.name)) > 1:
         argv.append(f"--from={skill_repo_name(skill)}")
-    argv += ["--", skill.name]
-    return " ".join(shlex.quote(a) for a in argv)
+    return [*argv, "--", skill.name]
+
+
+_WINDOWS_UNSAFE = re.compile(r'["%!^\x00-\x1f\x7f]|\\$')
+
+
+def render_command(argv: Sequence[str]) -> str | None:
+    """`argv` as one line to paste into the owner's shell, or None when no safe line
+    exists. POSIX shells get `shlex.quote`. On Windows every argument goes in double
+    quotes, which keeps `&`, `|` and a space from reaching `cmd`; an argument with
+    `"`, `%`, `!`, `^`, a control character or a final backslash has no safe form
+    there, so none is made."""
+    if sys.platform != "win32":
+        return " ".join(shlex.quote(a) for a in argv)
+    if any(_WINDOWS_UNSAFE.search(a) for a in argv):
+        return None
+    return " ".join(f'"{a}"' for a in argv)
+
+
+def repeat_command(skill: Skill, opts: TargetOptions, record_id: str) -> str | None:
+    """The paste-ready command of `repeat_argv`, or None (see `render_command`). The
+    program writes it on a line of its own; no scanner text goes into it."""
+    return render_command(repeat_argv(skill, opts, record_id))
 
 
 # The reuse preview of R46 (no scanner runs, nothing is written)
@@ -6292,12 +6414,12 @@ class _ScanGate:
         )
         if verdict == "block":
             return GateOutcome(error=self._blocked(record))
+        named = self.opts.confirm_id  # before anything is published, a pass too
+        if named is not None and named != result_id(record):
+            return GateOutcome(error=self._other_result(record, named))
         if verdict == "pass":
             self.notes += _finding_lines(record.arms) + _note_lines(record.arms)
             return self._publish()
-        named = self.opts.confirm_id
-        if reused and named is not None and named != result_id(record):
-            return GateOutcome(error=self._other_result(record, named))
         if record.confirmed_at is None and self.opts.confirm and reused:
             self._confirm_reused(record)
             self.notes.append("confirmed the stored result (--confirm)")
@@ -6325,11 +6447,24 @@ class _ScanGate:
                 f"verdict: {record.verdict}",
                 f"result id: {result_id(record)}",
                 *_finding_lines(record.arms),
-                "To let it in after reading the findings, the owner runs this command:",
-                "  " + repeat_command(self.skill, self.opts, result_id(record)),
+                *self._how_to_confirm(record),
                 ASK_OWNER_LINE,
             ]
         )
+
+    def _how_to_confirm(self, record: ModelScanRecord) -> list[str]:
+        argv = repeat_argv(self.skill, self.opts, result_id(record))
+        command = render_command(argv)
+        if command is not None:
+            return [
+                "To let it in after reading the findings, the owner runs this command:",
+                "  " + command,
+            ]
+        return [  # Windows, and an argument its shell cannot take safely
+            "To let it in after reading the findings, the owner runs skillm with "
+            "these arguments (no line that is safe to paste exists here):",
+            "  " + json.dumps(argv, ensure_ascii=True),
+        ]
 
     def _other_result(self, record: ModelScanRecord, named: str) -> CliError:
         """R10k: the stored result is not the one the owner confirmed; show it."""
@@ -6444,14 +6579,32 @@ def add_confirm_option(p: argparse.ArgumentParser) -> None:
     """`--confirm[=ID]` for a command that installs library skills (R10k, D106)."""
     p.add_argument(
         "--confirm",
-        nargs="?",
-        const=True,
-        default=False,
-        metavar="ID",
-        type=_result_id_arg,
+        action="store_true",
         help="confirm a stored warn or incomplete result this run reuses, then go on; "
-        "with =ID only the result with that id (write the ID after an equals sign)",
+        "write --confirm=ID to confirm only the result with that id",
     )
+    # `--confirm=ID` is read as this option (see `_confirm_ids_apart`): a switch that
+    # took an optional value would swallow the skill name that follows it.
+    p.add_argument(
+        "--confirm-result",
+        dest="confirm_id",
+        type=_result_id_arg,
+        help=argparse.SUPPRESS,
+    )
+
+
+def _confirm_ids_apart(argv: Sequence[str]) -> list[str]:
+    """`--confirm=ID` as the option that takes the id; nothing after `--` is touched."""
+    out: list[str] = []
+    for i, arg in enumerate(argv):
+        if arg == "--":
+            return [*out, *argv[i:]]
+        out.append(
+            "--confirm-result=" + arg.removeprefix("--confirm=")
+            if arg.startswith("--confirm=")
+            else arg
+        )
+    return out
 
 
 def _result_id_arg(text: str) -> str:
@@ -6459,7 +6612,7 @@ def _result_id_arg(text: str) -> str:
     if not re.fullmatch(r"[0-9a-f]{12}", text):
         raise argparse.ArgumentTypeError(
             f"{text!r} is not a result id (12 lowercase hex digits); "
-            "write --confirm=ID, or put --confirm after the skill names"
+            "write it as --confirm=ID"
         )
     return text
 
@@ -6613,12 +6766,17 @@ def _links_into(folder: Path, vetted: Path) -> bool:
     wanted = os.path.realpath(vetted)
     try:
         with os.scandir(folder) as entries:
-            return any(
-                _is_link(Path(e.path)) and os.path.realpath(e.path) == wanted
-                for e in entries
-            )
+            for entry in entries:
+                try:
+                    info = os.lstat(entry.path)  # an error here is not "no link"
+                except FileNotFoundError:
+                    continue  # gone since the listing
+                is_link = stat.S_ISLNK(info.st_mode) or os.path.isjunction(entry.path)
+                if is_link and os.path.realpath(entry.path) == wanted:
+                    return True
     except (FileNotFoundError, NotADirectoryError):
-        return False
+        pass
+    return False
 
 
 def _unchecked_or_linked(vetted: Path) -> tuple[bool, str | None]:
@@ -7340,6 +7498,19 @@ def _global_install_folders(name: str) -> list[Path] | CliError:
     return found
 
 
+def _shelf_link_collision(name: str) -> CliError | None:
+    """A real file or folder called `name` in the shelf link folder: found before any
+    scan, since the link could not be made after it."""
+    link = get_paths().shelf_links / name
+    if os.path.lexists(link) and not _is_link(link):
+        return CliError(
+            KIND_CONFLICT,
+            f"{home_short(link)} is not a link, so '{name}' cannot be shelved",
+            hint="Move it away, then shelve",
+        )
+    return None
+
+
 def _shelve_failure(change: ShelfChange) -> CliError | None:
     links = ([change.shelf_link] if change.shelf_link else []) + change.uninstalled
     for link in links:
@@ -7447,6 +7618,9 @@ def _plan_shelve(
     req: ShelveRequest, state: ShelfState, name: str, target: Path
 ) -> tuple[ShelfChange, ShelfState, list[Path]] | CliError:
     """What shelving `name` from `target` changes, or why it cannot (R11b, R11c)."""
+    problem = _shelf_link_collision(name)
+    if problem:
+        return problem
     existing = state.entries.get(name)
     problem = _folder_clash(existing, name, target)
     if problem:
@@ -7667,8 +7841,8 @@ def cmd_shelve(args: argparse.Namespace) -> int:
         args.hint,
         args.about,
         args.force,
-        confirm=args.confirm is not False,
-        confirm_id=args.confirm if isinstance(args.confirm, str) else None,
+        confirm=args.confirm or args.confirm_id is not None,
+        confirm_id=args.confirm_id,
         eu=args.eu,
         repeat_flags=_shelve_repeat_flags(args),
     )
