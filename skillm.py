@@ -2155,7 +2155,7 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
                 hint="A name is one folder name: no path separator, no leading dot",
             )
         )
-    scope = resolve_scope(project=args.project, for_install=False)
+    scope = resolve_scope(project=args.project, agent=args.agent, for_install=False)
     if isinstance(scope, CliError):
         return fail(scope)
     dry_run = run_context().dry_run
@@ -5890,6 +5890,11 @@ def _add_uninstall_parser(sub: _SubParsers) -> None:
         "--project",
         action="store_true",
         help="remove from the project root's install folders instead of the global ones",
+    )
+    p.add_argument(
+        "--agent",
+        choices=extra_agent_names(),
+        help="also remove from this harness's skills folder",
     )
     p.add_argument("skills", nargs="+", help="skill name(s)")
     p.set_defaults(func=cmd_uninstall, writes=True)

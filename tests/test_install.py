@@ -625,6 +625,22 @@ class TestUninstall:
         )
         assert (spec_home.home / ".agents" / "skills" / "alpha").is_symlink()
 
+    def test_agent_removes_the_link_made_with_agent(self, spec_home: HomeEnv):
+        spec_home.run("install", "--agent", "cursor", "alpha")
+        cursor = spec_home.home / ".cursor" / "skills" / "alpha"
+        assert cursor.is_symlink()
+        assert spec_home.run("uninstall", "alpha").returncode == 0
+        assert cursor.is_symlink()  # without --agent the extra folder stays
+        result = spec_home.run("uninstall", "--agent", "cursor", "alpha")
+        assert result.returncode == 0
+        assert not os.path.lexists(cursor)
+
+    @pytest.mark.parametrize("agent", ["codex", "claude-code"])
+    def test_uninstall_agent_takes_the_install_choices(
+        self, spec_home: HomeEnv, agent: str
+    ):
+        assert spec_home.run("uninstall", "--agent", agent, "alpha").returncode == 2
+
     def test_the_codex_folder_is_not_touched(self, spec_home: HomeEnv):
         codex = spec_home.home / ".codex" / "skills"
         codex.mkdir(parents=True)
