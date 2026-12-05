@@ -586,7 +586,7 @@ class TestNotes:
 
 
 class TestTierClicks:
-    def test_the_library_click_removes_alpha_from_both_folders_with_one_log_line(
+    def test_the_library_click_removes_alpha_with_one_log_line_per_folder(
         self, served: Client, spec_home: HomeEnv
     ) -> None:
         cli(spec_home, "install", "alpha")
@@ -594,7 +594,10 @@ class TestTierClicks:
         result = served.change("alpha", "library")
         assert result["status"] == "done", result
         assert nowhere(spec_home, "alpha")
-        assert len(log_of(spec_home, "alpha", "uninstall")) == 1
+        logged = log_of(spec_home, "alpha", "uninstall")
+        assert sorted(e["folder"] for e in logged) == sorted(
+            str(p.parent) for p in links(spec_home, "alpha")
+        )
         assert (
             result["row"]["tier"] == "library"
             and result["row"]["install_folders"] == []
@@ -819,6 +822,8 @@ class TestRealFolder:
             kept / "extra.txt"
         ).read_text() == "kept"
         assert [Path(c[-1]).name for c in spec_home.trash_calls()] == ["solo"]
+        logged = log_of(spec_home, "solo", "uninstall")
+        assert [e["folder"] for e in logged] == [str(folder.parent)]
         assert result["undo"] is None and "trash" in result["no_undo"]
         assert result["row"]["tier"] == "library"
         assert skillm.find_all_by_name("solo")[0].source == "local"  # counts as own

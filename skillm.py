@@ -1813,11 +1813,7 @@ def _link_text(link: Path) -> str:
 
 
 def _unlink_one(
-    name: str,
-    folder: Path,
-    dry_run: bool,
-    action: str = "uninstall",
-    log_it: bool = True,
+    name: str, folder: Path, dry_run: bool, action: str = "uninstall"
 ) -> LinkResult:
     link = folder / name
     if not os.path.lexists(link):
@@ -1834,7 +1830,7 @@ def _unlink_one(
         detail = getattr(err, "strerror", None) or err
         message = f"cannot remove {home_short(link)}: {detail}"
         return LinkResult(folder, link, LINK_FAILED, message)
-    problem = _log_change(action, name, folder, target) if log_it else None
+    problem = _log_change(action, name, folder, target)
     if problem:
         return LinkResult(folder, link, LINK_FAILED, problem)
     return LinkResult(folder, link, LINK_REMOVED)
@@ -1846,16 +1842,14 @@ def uninstall_from_folders(
     *,
     dry_run: bool = False,
     action: str = "uninstall",
-    log_it: bool = True,
 ) -> list[LinkResult]:
     """Remove the links named `name` from every folder; one result per folder (R9).
 
     A real folder or file with that name is left alone (`not_a_link`); a folder
     without the name is `absent`. Every link removed is logged (R26a) under `action`
-    (`unshelve` for the shelf link folder), unless `log_it` is False: a caller that
-    writes one line for the whole change (the dashboard) logs it itself.
+    (`unshelve` for the shelf link folder).
     """
-    return [_unlink_one(name, folder, dry_run, action, log_it) for folder in folders]
+    return [_unlink_one(name, folder, dry_run, action) for folder in folders]
 
 
 def _failure_error(command: str, results: list[SkillResult]) -> CliError | None:
@@ -11322,20 +11316,6 @@ def _hint_lines(err: CliError) -> list[str]:
     return [scanner_text(x) for x in (err.hint or "").splitlines() if x.strip()]
 
 
-def _log_click(
-    action: str, name: str, folders: Sequence[Path], target: str
-) -> str | None:
-    """One action-log line for the whole click (R26a); the problem text when it
-    cannot be written. `folder` holds every folder the click changed, joined by the
-    path separator."""
-    folder = os.pathsep.join(os.path.abspath(f) for f in folders)
-    try:
-        append_action_log(action, name, folder, target)
-    except OSError as err:
-        return f"the action log cannot be written: {err.strerror or err}"
-    return None
-
-
 # Real folders (R24a, R27b)
 
 
@@ -11376,7 +11356,8 @@ def _trash_gate(req: ChangeRequest, real: Sequence[_Place]) -> ChangeResult | No
 def rescue_real_folders(name: str, real: Sequence[_Place]) -> CliError | None:
     """R27b: copy a real folder to `rescued/<name>` (slice 10's `_rescue_copy`), where
     it counts as the owner's own skill, then send every real folder of that name in
-    the install folders to the trash. The copy is in place before the first goes."""
+    the install folders to the trash, one `uninstall` line each (R26a). The copy is in
+    place before the first goes."""
     dest, err = _rescue_copy(name, real[0].resolved)
     if err or dest is None:
         return err
@@ -11387,6 +11368,9 @@ def rescue_real_folders(name: str, real: Sequence[_Place]) -> CliError | None:
                 f"{home_short(place.entry)} could not go to the trash; the copy is "
                 f"in {home_short(dest)}",
             )
+        problem = _log_change("uninstall", name, place.root, place.entry)
+        if problem:
+            log.warning(problem)
     return None
 
 
@@ -11412,7 +11396,7 @@ def _leave_places(
         if isinstance(change, CliError):
             return _error_result(change, None)
         notes.append(f"taken off the shelf '{change.topic}'")
-    failed = _unlink_places(req.name, links, notes) if links else None
+    failed = _unlink_places(req.name, links) if links else None
     if failed or not real:
         return failed
     problem = rescue_real_folders(req.name, real)
@@ -11426,7 +11410,8 @@ def _to_library(
     req: ChangeRequest, places: Sequence[_Place], previous: dict[str, object]
 ) -> ChangeResult:
     """R24a: off installed or off the shelf. Links go; a real folder goes to the
-    trash with a copy kept; one `uninstall` line covers the click (R26a)."""
+    trash with a copy kept; one `uninstall` line per install folder it left, as the
+    command line writes (R26a)."""
     real = [p for p in places if p.kind == TIER_INSTALLED and not p.is_link]
     early = _trash_gate(req, real) if real else None
     if early:
@@ -11444,22 +11429,13 @@ def _to_library(
     return result
 
 
-def _unlink_places(
-    name: str, links: Sequence[_Place], notes: list[str]
-) -> ChangeResult | None:
-    """Remove the links of `name` from their install folders and log one line."""
-    target = _link_text(links[0].entry)
-    results = uninstall_from_folders(
-        name, [p.root for p in links], action="uninstall", log_it=False
-    )
+def _unlink_places(name: str, links: Sequence[_Place]) -> ChangeResult | None:
+    """Remove the links of `name` from their install folders, each removal logged as
+    the command line logs it: one `uninstall` line per folder (R9, R26a)."""
+    results = uninstall_from_folders(name, [p.root for p in links])
     failed = [r for r in results if r.status == LINK_FAILED]
     if failed:
         return ChangeResult(ST_FAILED, failed[0].message)
-    removed = [r.folder for r in results if r.status == LINK_REMOVED]
-    if removed:
-        problem = _log_click("uninstall", name, removed, target)
-        if problem:
-            notes.append(problem)
     return None
 
 
@@ -11750,7 +11726,7 @@ def remove_leftover(name: str, folder: str) -> ChangeResult:
             return ChangeResult(
                 ST_FAILED, f"{home_short(left.entry)} could not go to the trash"
             )
-        problem = _log_click("remove_leftover", name, [left.folder], target)
+        problem = _log_change(ACT_LEFTOVER, name, left.folder, target)
         result = ChangeResult(
             ST_DONE,
             f"{home_short(left.entry)} went to the trash",
