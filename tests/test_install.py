@@ -135,28 +135,50 @@ class TestIdempotence:
         spec_home.run("install", "alpha")
         assert "already installed" in spec_home.run("install", "alpha").stdout
 
-    def test_a_link_to_another_folder_is_not_replaced(self, spec_home: HomeEnv):
+    def test_a_link_to_another_folder_is_replaced(self, spec_home: HomeEnv):
         other = write_skill(spec_home.home / "other" / "alpha", "alpha", "other")
         shared = spec_home.home / ".agents" / "skills"
         shared.mkdir(parents=True)
         (shared / "alpha").symlink_to(other)
         result = spec_home.run("install", "alpha", "--json")
-        assert result.returncode == 1
-        assert os.readlink(shared / "alpha") == str(other)
-        error = last_stderr_object(result.stderr)["error"]
-        assert error["kind"] == "conflict"
-        # the other folder still got its link: the skill failed, the write was done
-        assert (spec_home.home / ".claude" / "skills" / "alpha").is_symlink()
+        assert result.returncode == 0, result.stderr
+        assert os.readlink(shared / "alpha") == _real(_alpha(spec_home))
+        assert sorted(_statuses(result)) == ["installed", "replaced"]
+        assert other.is_dir()  # the old folder itself is untouched
+        assert [p.name for p in shared.iterdir()] == ["alpha"]  # no temp link left
+        replaced = [r for r in _log(spec_home) if r["folder"] == str(shared)]
+        assert [(r["action"], r["target"]) for r in replaced] == [
+            ("install", _real(_alpha(spec_home)))
+        ]
 
-    def test_a_real_folder_is_left_alone(self, spec_home: HomeEnv):
+    def test_a_replaced_link_is_swapped_atomically(
+        self, spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
+    ):
+        other = write_skill(spec_home.home / "other" / "alpha", "alpha", "other")
+        folder = spec_home.home / "skills"
+        folder.mkdir()
+        (folder / "alpha").symlink_to(other)
+        calls = []
+        real_replace = os.replace
+
+        def spy(src, dst):
+            calls.append((Path(src).name, Path(dst).name))
+            real_replace(src, dst)
+
+        monkeypatch.setattr(skillm.os, "replace", spy)
+        [result] = skillm.install_into_folders("alpha", _alpha(spec_home), [folder])
+        assert result.status == skillm.LINK_REPLACED
+        assert calls and calls[0][1] == "alpha" and calls[0][0] != "alpha"
+
+    def test_a_real_folder_is_left_alone_with_a_warning(self, spec_home: HomeEnv):
         real = write_skill(
             spec_home.home / ".agents" / "skills" / "alpha", "alpha", "x"
         )
         result = spec_home.run("install", "alpha")
-        assert result.returncode == 1
+        assert result.returncode == 0, result.stderr
         assert not real.is_symlink()
         assert (real / "SKILL.md").read_text().count("alpha") >= 1
-        assert "not a link, skipping" in result.stderr
+        assert "not a link, skipping" in result.stdout
         assert [r["folder"] for r in _log(spec_home)] == [
             str(spec_home.home / ".claude" / "skills")
         ]
@@ -165,15 +187,17 @@ class TestIdempotence:
         shared = spec_home.home / ".agents" / "skills"
         shared.mkdir(parents=True)
         (shared / "alpha").write_text("keep me")
-        assert spec_home.run("install", "alpha").returncode == 1
+        result = spec_home.run("install", "alpha", "--json")
+        assert result.returncode == 0
         assert (shared / "alpha").read_text() == "keep me"
+        assert "not_a_link" in _statuses(result)
 
-    def test_a_broken_link_is_not_replaced(self, spec_home: HomeEnv):
+    def test_a_broken_link_is_replaced(self, spec_home: HomeEnv):
         shared = spec_home.home / ".agents" / "skills"
         shared.mkdir(parents=True)
         (shared / "alpha").symlink_to(spec_home.home / "gone")
-        assert spec_home.run("install", "alpha").returncode == 1
-        assert os.readlink(shared / "alpha") == str(spec_home.home / "gone")
+        assert spec_home.run("install", "alpha").returncode == 0
+        assert os.readlink(shared / "alpha") == _real(_alpha(spec_home))
 
 
 # --- R6, R6a: the project scope and --agent ---
@@ -355,12 +379,23 @@ class TestDryRun:
         assert "would install" in result.stdout
         assert "Would install 2 link(s)" in result.stdout
 
-    def test_dry_run_still_reports_a_conflict(self, spec_home: HomeEnv):
+    def test_dry_run_reports_a_real_folder_and_writes_nothing(self, spec_home: HomeEnv):
         shared = spec_home.home / ".agents" / "skills"
         write_skill(shared / "alpha", "alpha", "x")
-        result = spec_home.run("install", "alpha", "--dry-run")
-        assert result.returncode == 1
+        result = spec_home.run("install", "alpha", "--dry-run", "--json")
+        assert result.returncode == 0
+        assert _statuses(result) == ["would_install", "not_a_link"]
         assert not (shared / "alpha").is_symlink()
+
+    def test_dry_run_does_not_replace_a_link(self, spec_home: HomeEnv):
+        shared = spec_home.home / ".agents" / "skills"
+        shared.mkdir(parents=True)
+        (shared / "alpha").symlink_to(spec_home.home / "gone")
+        result = spec_home.run("install", "alpha", "--dry-run", "--json")
+        assert result.returncode == 0
+        assert "would_replace" in _statuses(result)
+        assert os.readlink(shared / "alpha") == str(spec_home.home / "gone")
+        assert _log(spec_home) == []
 
     def test_dry_run_does_not_run_the_layout_migration(self, bare_home: HomeEnv):
         write_skill(bare_home.sources / "alpha", "alpha", "d")

@@ -813,7 +813,8 @@ register_command_meta(
         output_description=(
             "One entry per named skill, each with one link result per install "
             "folder (`status`: installed, copied, already_installed, would_install, "
-            "conflict, failed); also written when a skill failed."
+            "replaced, would_replace, not_a_link, failed; `not_a_link` is a "
+            "warning, not a failure); also written when a skill failed."
         ),
         exit_codes={"1": "failure: at least one named skill failed (R10a)"},
     ),
@@ -1823,12 +1824,13 @@ def resolve_scope(
     return InstallScope("project" if project else "global", folders)
 
 
-# Per-folder outcomes. The last two of the install group are failures.
+# Per-folder outcomes. Only `failed` is a failure; `not_a_link` is a warning (R8, R9).
 LINK_INSTALLED = "installed"
 LINK_COPIED = "copied"
 LINK_ALREADY = "already_installed"
 LINK_WOULD_INSTALL = "would_install"
-LINK_CONFLICT = "conflict"
+LINK_REPLACED = "replaced"
+LINK_WOULD_REPLACE = "would_replace"
 LINK_FAILED = "failed"
 LINK_REMOVED = "removed"
 LINK_WOULD_REMOVE = "would_remove"
@@ -1839,14 +1841,15 @@ LINK_STATUSES = (
     LINK_COPIED,
     LINK_ALREADY,
     LINK_WOULD_INSTALL,
-    LINK_CONFLICT,
+    LINK_REPLACED,
+    LINK_WOULD_REPLACE,
     LINK_FAILED,
     LINK_REMOVED,
     LINK_WOULD_REMOVE,
     LINK_ABSENT,
     LINK_NOT_A_LINK,
 )
-_LINK_FAILURE_KINDS = {LINK_CONFLICT: KIND_CONFLICT, LINK_FAILED: KIND_OPERATION_FAILED}
+_LINK_FAILURE_KINDS = {LINK_FAILED: KIND_OPERATION_FAILED}
 
 
 @dataclass(frozen=True)
@@ -1917,38 +1920,58 @@ def _log_change(
     return None
 
 
+def _replace_link(link: Path, target: Path) -> None:
+    """Swap the link `link` for one to `target`: the new link is made beside it and
+    renamed over it, so the name never goes missing (R8). A copy or a junction cannot
+    be renamed over a link; then the old link goes first."""
+    temp = link.with_name(f".{link.name}.skillm-{os.getpid()}")
+    if _is_link(temp):
+        _remove_link(temp)
+    _create_link(temp, target)
+    try:
+        os.replace(temp, link)
+        return
+    except OSError:
+        pass
+    try:
+        _remove_link(link)
+        os.replace(temp, link)
+    except (OSError, subprocess.CalledProcessError):
+        if os.path.lexists(temp):
+            _remove_link(temp)
+        raise
+
+
 def _link_one(name: str, target: Path, folder: Path, dry_run: bool) -> LinkResult:
-    """Link `target` as `name` in `folder`; never overwrite anything (R7, R8)."""
+    """Link `target` as `name` in `folder` (R7, R8): a link to another folder, or a
+    broken one, is replaced; a real folder or file is left alone with a warning."""
     link = folder / name
-    if _is_link(link):
-        if link.resolve() == target.resolve():
-            return LinkResult(folder, link, LINK_ALREADY)
-        return LinkResult(
-            folder,
-            link,
-            LINK_CONFLICT,
-            f"{home_short(link)} is a link to another folder "
-            f"({home_short(link.resolve())}), skipping",
-        )
-    if os.path.lexists(link):
-        return LinkResult(
-            folder,
-            link,
-            LINK_CONFLICT,
-            f"{home_short(link)} exists and is not a link, skipping",
-        )
+    old = link.resolve() if _is_link(link) else None
+    if old is not None and old == target.resolve():
+        return LinkResult(folder, link, LINK_ALREADY)
+    if old is None and os.path.lexists(link):
+        message = f"{home_short(link)} is not a link, skipping"
+        return LinkResult(folder, link, LINK_NOT_A_LINK, message)
+    was = f"was a link to {home_short(old)}" if old is not None else ""
     if dry_run:
-        return LinkResult(folder, link, LINK_WOULD_INSTALL)
+        return LinkResult(
+            folder, link, LINK_WOULD_INSTALL if old is None else LINK_WOULD_REPLACE, was
+        )
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        _create_link(link, target)
-    except OSError as err:
-        message = f"cannot link {home_short(link)}: {err.strerror or err}"
+        (_create_link if old is None else _replace_link)(link, target)
+    except (OSError, subprocess.CalledProcessError) as err:
+        detail = getattr(err, "strerror", None) or err
+        message = f"cannot link {home_short(link)}: {detail}"
         return LinkResult(folder, link, LINK_FAILED, message)
     problem = _log_change("install", name, folder, target)
     if problem:
         return LinkResult(folder, link, LINK_FAILED, problem)
-    return LinkResult(folder, link, LINK_INSTALLED if _is_link(link) else LINK_COPIED)
+    if not _is_link(link):
+        return LinkResult(folder, link, LINK_COPIED, was)
+    return LinkResult(
+        folder, link, LINK_INSTALLED if old is None else LINK_REPLACED, was
+    )
 
 
 def install_into_folders(
@@ -1956,10 +1979,11 @@ def install_into_folders(
 ) -> list[LinkResult]:
     """Link `target` as `name` into every folder; one result per folder.
 
-    Idempotent (R8): a link to the same folder is `already_installed`; another link
-    or a real folder or file in the way is a `conflict`, left alone. A link that
-    cannot be made becomes a copy and the result says `copied` (R7). Every link made
-    is logged (R26a). With `dry_run` nothing is written.
+    Idempotent (R8): a link to the same folder is `already_installed`; a link to
+    another folder, or a broken one, is `replaced` atomically; a real folder or file
+    is `not_a_link`, left alone, a warning and no failure. A link that cannot be
+    made becomes a copy and the result says `copied` (R7). Every link made is logged
+    (R26a). With `dry_run` nothing is written.
     """
     return [_link_one(name, target, folder, dry_run) for folder in folders]
 
@@ -2033,7 +2057,8 @@ _LINK_TEXT = {
     LINK_COPIED: "installed as a copy (no link support here)",
     LINK_ALREADY: "already installed",
     LINK_WOULD_INSTALL: "would install",
-    LINK_CONFLICT: "not installed",
+    LINK_REPLACED: "replaced a link to another folder",
+    LINK_WOULD_REPLACE: "would replace a link to another folder",
     LINK_FAILED: "failed",
     LINK_REMOVED: "removed",
     LINK_WOULD_REMOVE: "would remove",
@@ -2109,7 +2134,13 @@ def cmd_install(args: argparse.Namespace) -> int:
         scope,
         results,
         done,
-        (LINK_INSTALLED, LINK_COPIED, LINK_WOULD_INSTALL),
+        (
+            LINK_INSTALLED,
+            LINK_COPIED,
+            LINK_WOULD_INSTALL,
+            LINK_REPLACED,
+            LINK_WOULD_REPLACE,
+        ),
     )
 
 
