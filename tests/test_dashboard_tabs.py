@@ -491,6 +491,23 @@ class TestShadowedAsksFirst:
             assert result["message"] == "two folders in lib declare zeta; rename one"
         assert nowhere(spec_home, "zeta") and not gate.scans("zeta")
 
+    def test_two_shadowed_folders_of_one_clone_are_both_refused(
+        self, served: Client, spec_home: HomeEnv, gate: Gate
+    ) -> None:
+        lib = spec_home.library / "lib"
+        write_skill(lib / "nested" / "zeta", "zeta", "Library skill zeta")
+        write_skill(lib / "zeta", "zeta", "Library skill zeta, the other folder")
+        commit_lib(spec_home, "two zetas")
+        write_skill(spec_home.sources / "own" / "zeta", "zeta", "Own zeta wins")
+        rows = [r for r in skills_of(served) if r["name"] == "zeta" and r["clone"]]
+        assert len(rows) == 2 and all(r["shadowed"] for r in rows)
+        for row in rows:  # `shelve --from=lib` would take the larger one for either
+            body = skill_body(row, "shelved", topic="web")
+            _, result = served.post("/api/change", body)
+            assert result["status"] == "refused", result
+            assert result["message"] == "two folders in lib declare zeta; rename one"
+        assert not gate.scans("zeta")
+
     def test_a_skill_the_rule_picks_never_asks(
         self, served: Client, spec_home: HomeEnv
     ) -> None:

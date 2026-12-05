@@ -11991,20 +11991,39 @@ def _skill_of_row(req: ChangeRequest) -> Skill | str:
 
 
 def _twin_in_clone(skill: Skill) -> str | None:
-    """Why a shadowed library skill cannot change tier: its clone holds the skill the
-    shared-name rule picks under the same name, and the two share one vetted copy and
-    one scan record, so a change could act on the other one."""
+    """Why a shadowed library skill cannot change tier: its clone holds another folder
+    under the same name, and the two share one vetted copy and one scan record, so a
+    change could act on the other one (`shelve --from` picks the larger)."""
     clone = library_repo_name(skill)
     if clone is None or not skill.shadowed:
         return None
     rivals = [
         s
         for s in scan_all_marked()
-        if s.name == skill.name and not s.shadowed and library_repo_name(s) == clone
+        if s.name == skill.name
+        and s.path != skill.path
+        and library_repo_name(s) == clone
     ]
     if not rivals:
         return None
     return scanner_text(f"two folders in {clone} declare {skill.name}; rename one")
+
+
+def _shadowed_gate(
+    req: ChangeRequest, skill: Skill, places: Sequence[_Place]
+) -> ChangeResult | None:
+    """What a click on a shadowed skill gets before any change (R43c): a refusal when
+    its clone holds the name twice, the replace question unless the yes names the
+    links as they are now, else None."""
+    twin = _twin_in_clone(skill)
+    if twin:
+        return _refused(twin)
+    if req.tier == TIER_LIBRARY or not skill.shadowed:
+        return None
+    state = _link_state(places)
+    if req.replace_ok and req.replaces == state:
+        return None
+    return _replace_question(req, skill, places, state)
 
 
 def _skill_row_now(skill: Skill) -> dict[str, object]:
@@ -12545,14 +12564,10 @@ class DashboardApp:
             )
         if req.tier == tier and _skill_is_current(req, shelf, ctx.state):
             return ChangeResult(ST_UNCHANGED, f"'{req.name}' is already {req.tier}")
-        twin = _twin_in_clone(picked)
-        if twin:
-            return _refused(twin)
         places = _places_for(req.name)
-        state = _link_state(places)
-        if req.tier != TIER_LIBRARY and picked.shadowed:
-            if not (req.replace_ok and req.replaces == state):
-                return _replace_question(req, picked, places, state)
+        asked = _shadowed_gate(req, picked, places)
+        if asked:
+            return asked
         previous = _skill_choice(tier, shelf, ctx.state, req.name)
         if req.tier == TIER_LIBRARY:
             result = _to_library(req, places, previous)
