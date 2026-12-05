@@ -7187,8 +7187,14 @@ def _with_entry(
 def _folder_clash(
     existing: ShelfEntry | None, name: str, target: Path
 ) -> CliError | None:
-    """R11b: one name never has two folders."""
+    """R11b: one name never has two folders; an entry in a library clone and the
+    vetted copy of the same skill from that clone count as one."""
     if existing is None or _same_folder(existing.folder, target):
+        return None
+    clone = _clone_of(_real(existing.folder))
+    if clone is not None and _same_folder(
+        str(get_paths().vetted / clone / name), target
+    ):
         return None
     return CliError(
         KIND_CONFLICT,
@@ -9948,6 +9954,20 @@ def _unrecorded_error(skill: Skill) -> CliError:
     )
 
 
+def _clone_link_repair(skill: Skill) -> list[str]:
+    """The command that makes a clone-linked skill's vetted copy: the shelve command
+    when its shelf entry points at the clone (doctor's fix), else None for `install`."""
+    state = load_shelf_state()
+    clone = library_repo_name(skill)
+    if clone is None or not isinstance(state, ShelfState):
+        return []
+    entry = state.entries.get(skill.name)
+    if entry is None or not _same_folder(entry.folder, skill.path):
+        return []
+    shared = len(find_all_by_name(skill.name)) > 1
+    return list(_clone_link_fix("shelf", skill.name, clone, state, shared))
+
+
 def _not_vetted_error(skill: Skill, record: ModelScanRecord | None) -> CliError:
     """R19b: a library skill with no vetted copy, with the stored verdict when there is
     one and, unless it is a `block`, the command that installs it. One kind per cause."""
@@ -9977,6 +9997,8 @@ def _not_vetted_error(skill: Skill, record: ModelScanRecord | None) -> CliError:
             context=context,
         )
     if _linked_folder(skill.path):
+        argv = _clone_link_repair(skill) or argv
+        command = shlex.join(argv)
         return CliError(
             KIND_NOT_INSTALLED,
             f"'{skill.name}' is linked to its library clone and has no vetted copy, "
@@ -10318,7 +10340,7 @@ def _installed_row(
         "shelf": None,
         "install_folders": [str(entry.parent)],
         "real_folder": not link,
-        "link": CLONE_LINK if link and _in_clone(real) else None,
+        "link": None,
         "broken": False,
         "origin": "own",
         "folder": None,
@@ -10336,6 +10358,7 @@ def _installed_row(
     topic = topics.get(entry.name)
     return {
         **row,
+        "link": CLONE_LINK if link and _in_clone(real) else None,
         "kind": "shelf" if topic else "skill",
         "tier": None if topic else TIER_INSTALLED,
         "shelf": topic,
@@ -10384,7 +10407,7 @@ def _shelved_rows(ctx: _ReportContext) -> list[dict[str, object]]:
                 "shelf": shelved.topic,
                 "install_folders": [],
                 "real_folder": False,
-                "link": CLONE_LINK if _in_clone(folder) else None,
+                "link": CLONE_LINK if skill and _in_clone(folder) else None,
                 "broken": skill is None,
                 "origin": _origin_of(folder),
                 "folder": str(folder),
@@ -10723,13 +10746,13 @@ def _clone_of(real: str) -> str | None:
 
 
 def _clone_link_fix(
-    scope: str, name: str, clone: str, state: ShelfState
+    scope: str, name: str, clone: str, state: ShelfState, shared: bool
 ) -> tuple[str, ...]:
     """The command that replaces a link into a clone with the vetted copy: `shelve`
     for a shelf link, `install` for an install folder; `--from` only for a shared name."""
     if not _plain_name(name):
         return ()
-    source = (f"--from={clone}",) if len(find_all_by_name(name)) > 1 else ()
+    source = (f"--from={clone}",) if shared else ()
     if scope == "shelf":
         entry = state.entries.get(name)
         if entry is None:
@@ -10739,7 +10762,9 @@ def _clone_link_fix(
     return ("skillm", "install", *flag, *source, name)
 
 
-def _link_item(scope: str, entry: Path, ctx: _ReportContext) -> DoctorItem | None:
+def _link_item(
+    scope: str, entry: Path, ctx: _ReportContext, shared: set[str]
+) -> DoctorItem | None:
     """A working link that is no skill (R22), or a skill linked into a clone instead
     of its vetted copy (R35)."""
     real = _real(entry)
@@ -10758,7 +10783,7 @@ def _link_item(scope: str, entry: Path, ctx: _ReportContext) -> DoctorItem | Non
     clone = _clone_of(real)
     if clone is None:
         return None
-    fix = _clone_link_fix(scope, entry.name, clone, ctx.state)
+    fix = _clone_link_fix(scope, entry.name, clone, ctx.state, entry.name in shared)
     how = (
         f"; `{fix_text(fix)}` makes a vetted copy, scans the skill first and needs "
         "the owner's yes"
@@ -10776,16 +10801,17 @@ def _link_item(scope: str, entry: Path, ctx: _ReportContext) -> DoctorItem | Non
     )
 
 
-def _check_link_targets(ctx: _ReportContext) -> list[DoctorItem]:
+def _check_link_targets(ctx: _ReportContext, raw: list[Skill]) -> list[DoctorItem]:
     """Working links in the install folders and the shelf link folder that point into
     a clone or at a folder that is no skill (R22, R35). A real folder is left alone:
     Claude Code keeps its own, such as `synced`, in its skills folder."""
     items: list[DoctorItem] = []
+    shared = {name for name, found in _group_by_name(raw).items() if len(found) > 1}
     folders = [*_scope_folders(), ("shelf", get_paths().shelf_links)]
     for scope, folder in folders:
         for entry in _folder_entries(folder):
             if _is_link(entry) and entry.exists():
-                item = _link_item(scope, entry, ctx)
+                item = _link_item(scope, entry, ctx, shared)
                 if item is not None:
                     items.append(item)
     return items
@@ -11073,7 +11099,7 @@ def doctor_items() -> list[DoctorItem]:
     raw = _scan_all_raw()
     ctx = _report_context()
     items = [_problem("state", "unreadable_state", w) for w in ctx.warnings]
-    items += _check_frontmatter(raw) + _check_links() + _check_link_targets(ctx)
+    items += _check_frontmatter(raw) + _check_links() + _check_link_targets(ctx, raw)
     items += _check_library()
     items += _check_shelves(ctx) + _check_vetted(ctx)
     items += _check_shared_names(raw) + _check_leftovers()
