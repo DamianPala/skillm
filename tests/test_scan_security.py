@@ -21,6 +21,7 @@ import skillm
 from conftest import write_skill
 import test_scan_gate
 from test_scan_gate import (
+    action_log,
     add_lib_skill,
     commit_lib,
     error_of,
@@ -558,3 +559,125 @@ class TestGateNotesAreShown:
         assert "left out of the vetted copy" in result.stdout + result.stderr
         assert "outside.md" in result.stdout + result.stderr
         assert install_links(home, "eta")
+
+
+# --- Shelving a library skill (R11a, R46, R9a) ---
+
+
+def shelve(env, name: str, *extra: str) -> subprocess.CompletedProcess[str]:
+    return env.run("shelve", name, "--shelf", "misc", *extra)
+
+
+def shelf_link(env, name: str) -> Path:
+    return env.skillm_dir / "shelf" / name
+
+
+class TestShelveLibrarySkill:
+    def test_without_yes_nothing_is_scanned_or_changed(self, home, gate):
+        result = shelve(home, "delta", "--from", "lib")
+        assert result.returncode == 1
+        assert error_of(result)["kind"] == "confirmation_required"
+        assert gate.calls() == []
+        assert not (home.skillm_dir / "lock.json").exists()
+        assert not (home.skillm_dir / "vetted").exists()
+        assert not os.path.lexists(shelf_link(home, "delta"))
+
+    def test_the_refusals_of_the_shelf_come_before_the_scan(self, home, gate):
+        write_skill(home.home / ".agents" / "skills" / "epsilon", "epsilon", "real")
+        result = shelve(home, "epsilon", "--yes")  # R11c: a real installed folder
+        assert result.returncode == 1
+        assert gate.calls() == []
+        assert shelve(home, "beta", "--from", "own", "--yes").returncode == 0
+        clash = shelve(home, "beta", "--from", "lib", "--yes")  # R11b
+        assert error_of(clash)["kind"] == "conflict"
+        assert gate.calls() == []
+        big = shelve(home, "epsilon", "--hint", "x" * 1100, "--yes")  # R14
+        assert big.returncode == 1 and gate.calls() == []
+
+    def test_a_passed_skill_is_shelved_through_its_vetted_copy(self, home, gate):
+        gate.judge("epsilon", verdict="pass")
+        result = shelve(home, "epsilon", "--yes")
+        assert result.returncode == 0, result.stderr
+        vetted = vetted_of(home, "epsilon")
+        assert shelf_link(home, "epsilon").is_symlink()
+        assert os.path.realpath(shelf_link(home, "epsilon")) == os.path.realpath(vetted)
+        assert (vetted / "SKILL.md").is_file()
+        assert len(gate.scans()) == 1 and len(gate.rule_scans()) == 1
+        assert "model scan: pass" in result.stdout
+        assert record_of("epsilon").verdict == "pass"
+
+    def test_a_flagged_skill_waits_and_the_printed_command_shelves_it(self, home, gate):
+        first = shelve(home, "epsilon", "--hint", "a hint", "--yes")
+        assert first.returncode == 1
+        error = error_of(first)
+        assert error["kind"] == "scan_flagged"
+        assert not os.path.lexists(shelf_link(home, "epsilon"))
+        command = next(
+            ln.strip() for ln in error["hint"].splitlines() if ln.startswith("  skillm")
+        )
+        rid = record_of("epsilon").skill_sha256[:12]
+        assert shlex.split(command) == [
+            "skillm", "shelve", "--shelf=misc", "--hint=a hint", f"--confirm={rid}",
+            "--yes", "--", "epsilon",
+        ]  # fmt: skip
+        again = home.run(*shlex.split(command)[1:])
+        assert again.returncode == 0, again.stderr
+        assert shelf_link(home, "epsilon").is_symlink()
+        assert len(gate.scans()) == 1  # the stored result was reused
+
+    def test_a_blocked_skill_is_never_shelved(self, home, gate):
+        result = shelve(home, "beta", "--from", "lib", "--yes")
+        assert error_of(result)["kind"] == "scan_blocked"
+        assert not os.path.lexists(shelf_link(home, "beta"))
+        assert not vetted_of(home, "beta").exists()
+
+    def test_dry_run_runs_no_scanner_and_writes_nothing(self, home, gate):
+        result = shelve(home, "epsilon", "--dry-run")
+        assert result.returncode == 0, result.stderr
+        assert "would scan" in result.stdout
+        assert gate.calls() == []
+        assert not (home.skillm_dir / "vetted").exists()
+        assert not os.path.lexists(shelf_link(home, "epsilon"))
+
+    def test_unshelving_drops_the_copy_and_keeps_the_scan_results(self, home, gate):
+        gate.judge("epsilon", verdict="pass")
+        shelve(home, "epsilon", "--yes")
+        result = home.run("unshelve", "epsilon")
+        assert result.returncode == 0, result.stderr
+        assert "dropped the vetted copy of epsilon" in result.stdout
+        assert not vetted_of(home, "epsilon").exists()
+        entry = lock_entry("epsilon")
+        assert entry is not None and entry.vetted is None
+        assert entry.model_scan is not None and entry.rule_scan is not None
+        assert ("vetted_drop", "epsilon") in [
+            (e["action"], e["skill"]) for e in action_log(home)
+        ]
+
+    def test_unshelving_keeps_a_copy_that_a_project_still_links(self, home, gate):
+        gate.judge("epsilon", verdict="pass")
+        project = _proj(home)
+        assert (
+            home.run("install", "epsilon", "--project", "--yes", cwd=project).returncode
+            == 0
+        )
+        assert shelve(home, "epsilon", "--yes").returncode == 0
+        home.run("unshelve", "epsilon", cwd=home.scratch)
+        assert vetted_of(home, "epsilon").is_dir()
+        assert lock_entry("epsilon").vetted is not None  # type: ignore[union-attr]
+
+    def test_a_global_install_takes_it_off_the_shelf_and_keeps_the_copy(
+        self, home, gate
+    ):
+        gate.judge("epsilon", verdict="pass")
+        shelve(home, "epsilon", "--yes")
+        result = install(home, "epsilon")
+        assert result.returncode == 0, result.stderr
+        assert not os.path.lexists(shelf_link(home, "epsilon"))
+        assert is_installed(home, "epsilon")
+        assert (vetted_of(home, "epsilon") / "SKILL.md").is_file()
+        for link in install_links(home, "epsilon"):
+            assert (link / "SKILL.md").is_file()
+
+    def test_an_own_skill_shelves_without_yes(self, home, gate):
+        assert shelve(home, "alpha").returncode == 0
+        assert gate.calls() == []

@@ -183,10 +183,14 @@ class TestShelve:
 
 class TestLibrarySkill:
     def test_a_library_skill_goes_through_the_scan_seam(self, spec_home: HomeEnv):
-        result = _shelve(spec_home, "epsilon", "lib")
+        result = _shelve(spec_home, "epsilon", "lib", "--yes", "--confirm")
+        assert result.returncode == 1  # the stub judge flags epsilon: it waits
+        result = _shelve(spec_home, "epsilon", "lib", "--yes", "--confirm")
         assert result.returncode == 0, result.stderr
         entry = _state(spec_home)["entries"]["epsilon"]
-        assert entry["folder"].startswith(os.path.realpath(spec_home.library))
+        assert entry["folder"] == os.path.realpath(
+            spec_home.skillm_dir / "vetted" / "lib" / "epsilon"
+        )
 
     def test_a_failed_scan_leaves_every_shelf_unchanged(self, spec_home: HomeEnv):
         _shelve(spec_home, "gamma", "misc")
@@ -194,8 +198,9 @@ class TestLibrarySkill:
             _state_file(spec_home).read_bytes(),
             _shared(spec_home, "misc").read_bytes(),
         )
-        result = _shelve(spec_home, "delta", "misc")  # the stub scanner refuses delta
+        result = _shelve(spec_home, "delta", "misc", "--yes")  # the scanner refuses it
         assert result.returncode == 1
+        assert "scan_blocked" in result.stderr
         assert (
             _state_file(spec_home).read_bytes(),
             _shared(spec_home, "misc").read_bytes(),
@@ -203,19 +208,19 @@ class TestLibrarySkill:
         assert not (spec_home.skillm_dir / "shelf" / "delta").exists()
 
     def test_force_skips_the_scan(self, spec_home: HomeEnv):
-        assert _shelve(spec_home, "delta", "misc", "--force").returncode == 0
+        assert _shelve(spec_home, "delta", "misc", "--force", "--yes").returncode == 0
         assert "delta" in _state(spec_home)["entries"]
 
     def _count_prepares(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-        """Count calls of the scan seam (`prepare_target`), which slice 6 keeps."""
+        """Count calls of the scan gate."""
         calls: list[str] = []
-        real = skillm.prepare_target
+        real = skillm.scan_gate
 
-        def prepare(skill, opts):
+        def gate(skill, opts):
             calls.append(skill.name)
             return real(skill, opts)
 
-        monkeypatch.setattr(skillm, "prepare_target", prepare)
+        monkeypatch.setattr(skillm, "scan_gate", gate)
         return calls
 
     def test_a_name_clash_is_refused_before_any_scan(
@@ -243,7 +248,11 @@ class TestLibrarySkill:
         req = skillm.ShelveRequest("epsilon", "lib", hint="x" * 1100)
         assert isinstance(skillm.shelve_skill(req), skillm.CliError)  # R14
         assert calls == []
-        assert skillm.shelve_skill(skillm.ShelveRequest("epsilon", "lib")) is not None
+        skillm.set_run_context(skillm.RunContext(yes=True))
+        try:
+            assert skillm.shelve_skill(skillm.ShelveRequest("epsilon", "lib"))
+        finally:
+            skillm.set_run_context(skillm.RunContext())
         assert calls == ["epsilon"]
 
 
@@ -257,7 +266,7 @@ class TestOneTier:
         result = _shelve(spec_home, "beta", "other", "--from", "lib")
         assert result.returncode == 1
         assert str(spec_home.sources / "own" / "beta") in result.stderr
-        assert str(spec_home.library / "lib" / "beta") in result.stderr
+        assert str(spec_home.skillm_dir / "vetted" / "lib" / "beta") in result.stderr
         assert _state_file(spec_home).read_bytes() == before
         assert not _shared(spec_home, "other").exists()
 
@@ -484,7 +493,8 @@ class TestForms:
     def test_a_vetted_or_worktree_style_folder_is_reached_by_the_link(
         self, spec_home: HomeEnv
     ):
-        _shelve(spec_home, "epsilon", "lib")
+        _shelve(spec_home, "epsilon", "lib", "--yes")
+        _shelve(spec_home, "epsilon", "lib", "--yes", "--confirm")
         assert (spec_home.skillm_dir / "shelf" / "epsilon" / "SKILL.md").is_file()
 
     def test_regenerating_unchanged_entries_gives_the_same_bytes(

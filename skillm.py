@@ -7130,6 +7130,20 @@ class ShelveRequest:
     hint: str | None = None
     about: str | None = None
     force: bool = False
+    confirm: bool = False  # --confirm[=ID], for a library skill (R10k)
+    confirm_id: str | None = None
+    eu: bool = False  # --eu: the model scan goes to the EU endpoint (R10e)
+    repeat_flags: tuple[str, ...] = ()  # the flags a printed confirm command carries
+
+    def target_options(self) -> TargetOptions:
+        return TargetOptions(
+            force=self.force,
+            confirm=self.confirm,
+            confirm_id=self.confirm_id,
+            eu=self.eu,
+            command="shelve",
+            repeat_flags=self.repeat_flags,
+        )
 
 
 @dataclass
@@ -7144,6 +7158,7 @@ class ShelfChange:
     shelf_link: LinkResult | None = None
     uninstalled: list[LinkResult] = field(default_factory=list)
     shelves: list[ShelfFile] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)  # scan results, a dropped copy
 
     def as_dict(self, dry_run: bool) -> dict[str, object]:
         data: dict[str, object] = {
@@ -7157,6 +7172,8 @@ class ShelfChange:
         }
         if self.previous_topic:
             data["previous_topic"] = self.previous_topic
+        if self.notes:
+            data["notes"] = list(self.notes)
         if self.shelf_link:
             data["shelf_link"] = self.shelf_link.as_dict()
         return data
@@ -7182,6 +7199,7 @@ class ShelfChange:
             f"{home_short(f.path)}: {f.status}, {f.length} of {SHELF_DESCRIPTION_LIMIT} characters"
             for f in self.shelves
         ]
+        lines += [f"{self.skill}: {note}" for note in self.notes]
         return "\n".join(lines)
 
 
@@ -7403,7 +7421,9 @@ def _checked_request(req: ShelveRequest) -> tuple[ShelfState, Skill] | CliError:
             f"'{skill.name}' cannot be shelved: a shelved name uses letters, "
             "digits, dot, underscore and hyphen only",
         )
-    preview = _with_entry(state, skill.name, str(_expected_target(skill)), req)
+    # The size depends on the names and hints, not on the folder; a vetted copy does
+    # not exist before its scan, so the entry is counted from the folder it comes from.
+    preview = _with_entry(state, skill.name, str(skill.path.resolve()), req)
     problem = check_topic_name(req.topic, state) or check_shelf_sizes(
         preview, [req.topic]
     )
@@ -7412,10 +7432,14 @@ def _checked_request(req: ShelveRequest) -> tuple[ShelfState, Skill] | CliError:
 
 def _expected_target(skill: Skill) -> Path:
     """The folder `prepare_target` will hand back, known before any scan, so every
-    refusal comes first (R11b, R11c, R14).
-
-    TODO(s6): for a library skill, its vetted copy's path (`vetted_path`).
-    """
+    refusal comes first (R11b, R11c, R14): the vetted copy of a library skill."""
+    if skill.source == "library":
+        clone = library_repo_name(skill)
+        if clone is not None:
+            try:
+                return vetted_path(clone, skill.name)
+            except CopyError:
+                pass  # the gate refuses the name when the owner has said yes
     return skill.path.resolve()
 
 
@@ -7453,16 +7477,28 @@ def shelve_skill(
     plan = _plan_shelve(req, state, skill.name, _expected_target(skill))
     if isinstance(plan, CliError):  # refused before any scan
         return plan
-    # TODO(s6): R46 and R11a. A library skill is not scanned, vetted or shelved
-    # without `--yes`: the gate (`require_yes`) and `--confirm` go here, before
-    # `prepare_target`.
-    target = prepare_target(skill, TargetOptions(force=req.force))
-    if isinstance(target, CliError):
-        return target
+    # R46, R11a: a library skill is not scanned, vetted or shelved without `--yes`;
+    # only the refusals above come first. `--dry-run` runs no scanner.
+    opts = req.target_options()
+    notes: list[str] = []
+    target = _expected_target(skill)
+    if skill.source == "library":
+        if dry_run:
+            notes.append(scan_preview(skill, opts).dry_run_note())
+        else:
+            require_library_yes("shelve", [skill], opts)
+    if not dry_run:
+        outcome = prepare_outcome(skill, opts)
+        if outcome.error or outcome.target is None:
+            return outcome.error or CliError(
+                KIND_OPERATION_FAILED, f"'{skill.name}' could not be prepared"
+            )
+        target, notes = outcome.target, list(outcome.notes)
     plan = _plan_shelve(req, state, skill.name, target)  # the folder it made
     if isinstance(plan, CliError):
         return plan
     change, new_state, installed = plan
+    change.notes = notes
     if dry_run:
         [change.shelf_link] = install_into_folders(
             skill.name, target, [get_paths().shelf_links], dry_run=True, action="shelve"
@@ -7473,8 +7509,12 @@ def shelve_skill(
     return problem or change
 
 
-def unshelve_skill(name: str, *, dry_run: bool = False) -> ShelfChange | CliError:
-    """Take a skill off its shelf (R12); a shelf left empty goes."""
+def unshelve_skill(
+    name: str, *, dry_run: bool = False, release: bool = True
+) -> ShelfChange | CliError:
+    """Take a skill off its shelf (R12); a shelf left empty goes. A library skill left
+    with no link anywhere loses its vetted copy (R9a), unless `release` is False: a
+    caller that links the same copy right after must not lose it."""
     state = load_shelf_state()
     if isinstance(state, CliError):
         return state
@@ -7506,11 +7546,11 @@ def unshelve_skill(name: str, *, dry_run: bool = False) -> ShelfChange | CliErro
         problem = _shelve_failure(change)
         if problem:
             return problem
-        # TODO(s6): R9a. A library skill left with no link anywhere loses its
-        # vetted copy here (its lock entry keeps the scan results).
         save_shelf_state(new_state)
     except OSError as err:
         return _interrupted("unshelve", name, err)
+    if release:  # R9a: the lock entry keeps the scan results
+        change.notes += release_vetted_copies(name)
     return change
 
 
@@ -7529,7 +7569,7 @@ def take_off_shelf(
     problem = _folder_clash(entry, name, target)
     if problem:
         return problem
-    result = unshelve_skill(name, dry_run=dry_run)
+    result = unshelve_skill(name, dry_run=dry_run, release=False)
     if isinstance(result, CliError):
         return result
     verb = "would be taken" if dry_run else "taken"
@@ -7607,9 +7647,30 @@ def regenerate_shelves(moves: list[tuple[Path, Path]], *, moved_now: bool) -> bo
     return True
 
 
+def _shelve_repeat_flags(args: argparse.Namespace) -> tuple[str, ...]:
+    """The flags of this run that the printed confirm command repeats."""
+    flags = [f"--shelf={args.shelf}"]
+    if args.hint is not None:
+        flags.append(f"--hint={args.hint}")
+    if args.about is not None:
+        flags.append(f"--about={args.about}")
+    if args.eu:
+        flags.append("--eu")
+    return tuple(flags)
+
+
 def cmd_shelve(args: argparse.Namespace) -> int:
     req = ShelveRequest(
-        args.skill, args.shelf, args.from_repo, args.hint, args.about, args.force
+        args.skill,
+        args.shelf,
+        args.from_repo,
+        args.hint,
+        args.about,
+        args.force,
+        confirm=args.confirm is not False,
+        confirm_id=args.confirm if isinstance(args.confirm, str) else None,
+        eu=args.eu,
+        repeat_flags=_shelve_repeat_flags(args),
     )
     dry_run = run_context().dry_run
     result = shelve_skill(req, dry_run=dry_run)
@@ -7649,6 +7710,7 @@ _SHELF_CHANGE_SCHEMA: dict[str, object] = {
         "topic": {"type": "string"},
         "previous_topic": {"type": "string"},
         "folder": {"type": "string"},
+        "notes": {"type": "array", "items": {"type": "string"}},
         "shelf_link": _LINK_RESULT_SCHEMA,
         "uninstalled": {"type": "array", "items": _LINK_RESULT_SCHEMA},
         "shelves": {
@@ -8617,6 +8679,12 @@ def _add_shelve_parser(sub: _SubParsers) -> None:
     )
     p.add_argument(
         "--force", action="store_true", help="skip security scan for library skills"
+    )
+    add_confirm_option(p)
+    p.add_argument(
+        "--eu",
+        action="store_true",
+        help="send the model scan to OpenRouter's EU endpoint",
     )
     p.set_defaults(func=cmd_shelve, writes=True)
 
