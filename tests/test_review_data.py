@@ -784,9 +784,17 @@ class TestDashboardCommand:
     def test_json_changes_nothing_in_the_home(self, usage_home: HomeEnv) -> None:
         link(usage_home, "alpha", own(usage_home, "alpha"))
         before = snapshot(usage_home.home)
-        # Without --no-cache it adds the usage cache (R45), see test_usage_cache.py.
         assert usage_home.run("dashboard", "--json", "--no-cache").returncode == 0
         assert snapshot(usage_home.home) == before
+        # Without --no-cache it adds the usage cache (R45) and nothing else.
+        assert usage_home.run("dashboard", "--json").returncode == 0
+        after = snapshot(usage_home.home)
+        cache = usage_home.skillm_dir / "usage-cache.json"
+        assert set(after) - set(before) <= {str(cache), str(cache.parent)}
+        assert str(cache) in after
+        for folder in (cache.parent, cache.parent.parent):  # their times change
+            before.pop(str(folder), None)
+        assert {k: after[k] for k in before} == before
 
     def test_without_json_it_serves_the_page_and_dry_run_is_a_usage_error(
         self, bare_home: HomeEnv

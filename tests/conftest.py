@@ -16,6 +16,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -358,6 +359,24 @@ def spec_home(bare_home: HomeEnv) -> HomeEnv:
 def _isolated_home(bare_home: HomeEnv) -> HomeEnv:
     """Every test runs with the fake home, so none can reach the real one."""
     return bare_home
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _home_guard(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Fail any in-process path lookup outside pytest's temp root: a `monkeypatch.undo()`
+    or a thread that outlives its test would otherwise read the real home."""
+    root = tmp_path_factory.getbasetemp().resolve()
+    real = skillm.get_paths
+
+    def guarded() -> skillm.Paths:
+        home = Path.home().resolve()
+        if not home.is_relative_to(root):
+            raise AssertionError(f"a test reached a home outside {root}: {home}")
+        return real()
+
+    skillm.get_paths = guarded
+    yield
+    skillm.get_paths = real
 
 
 @pytest.fixture

@@ -53,6 +53,20 @@ def add_tricky_lines(home: Path) -> None:
             fx.claude_user_text("2026-12-02T10:04:00.000Z", "not /alpha at the start"),
             '{"type": "user", "truncated": ',
             '["a", "list"]',
+            fx.claude_user_blocks(
+                "2026-12-02T10:05:00.000Z", [{"type": "text", "text": "\t/zeta go"}]
+            ),
+        ],
+    )
+    shell = {"command": ["cat", "/s/theta/SKILL.md"]}
+    fx.write_lines(  # the other call kinds, and a user line of the older format
+        home / ".codex" / "sessions" / "2026" / "12" / "06" / "rollout-tricky.jsonl",
+        [
+            json.dumps(
+                {"payload": {"type": "custom_tool_call", "input": "skillm path eta"}}
+            ),
+            json.dumps({"payload": {"type": "local_shell_call", "action": shell}}),
+            json.dumps({"type": "message", "role": "user", "content": "use $iota"}),
         ],
     )
 
@@ -67,7 +81,7 @@ class TestLineFilter:
         monkeypatch.setattr(skillm, "USAGE_LINE_FILTER", True)
         assert collected() == full
         names = {use[0] for use in full[0]}
-        assert {"alpha", "beta"} <= names
+        assert {"alpha", "beta", "zeta", "eta", "theta", "iota"} <= names
 
     def test_the_session_id_of_a_late_line_is_still_found_r25(
         self, usage_home: HomeEnv
@@ -189,6 +203,20 @@ class TestUsageCache:
             entry["size"] += 1  # the file is not the one the entry was made for
         cache_file(usage_home).write_text(json.dumps(document))
         assert "planted" not in {use[0] for use in collected(use_cache=True)[0]}
+
+    @pytest.mark.parametrize(
+        "uses", [[["planted", "2026-01-01T00:00:00"]], [[7, "2026-01-01T00:00:00Z"]]]
+    )
+    def test_an_entry_a_cold_read_cannot_give_is_not_trusted_r45(
+        self, usage_home: HomeEnv, uses: list[Any]
+    ) -> None:
+        cold = collected(use_cache=False)
+        collected(use_cache=True)
+        document = json.loads(cache_file(usage_home).read_text())
+        for entry in document["files"].values():
+            entry["uses"] = uses  # a time without a zone, a name that is no text
+        cache_file(usage_home).write_text(json.dumps(document))
+        assert collected(use_cache=True) == cold
 
     def test_no_cache_reads_every_file_and_writes_nothing_r45(
         self, usage_home: HomeEnv

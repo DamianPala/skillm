@@ -3072,13 +3072,28 @@ def _cached_read(
     pairs = entry.get("uses")
     if not isinstance(session, str) or not isinstance(pairs, list):
         return None
-    if not isinstance(bad, int) or not isinstance(sweep, bool):
+    if not isinstance(bad, int) or bad < 0 or not isinstance(sweep, bool):
         return None
-    try:
-        uses = [(str(name), datetime.fromisoformat(when)) for name, when in pairs]
-    except (TypeError, ValueError):
-        return None
-    return _FileRead(session, uses, bad, sweep)
+    uses = _cached_uses(pairs)
+    return None if uses is None else _FileRead(session, uses, bad, sweep)
+
+
+def _cached_uses(pairs: list[Any]) -> list[tuple[str, datetime]] | None:
+    """Stored [name, time] pairs as a cold read gives them (a text name, a time with a
+    zone), or None when one is not."""
+    uses: list[tuple[str, datetime]] = []
+    for pair in pairs:
+        name, when = pair if isinstance(pair, list) and len(pair) == 2 else (None, None)
+        if not isinstance(name, str) or not isinstance(when, str):
+            return None
+        try:
+            moment = datetime.fromisoformat(when)
+        except ValueError:
+            return None
+        if moment.tzinfo is None:
+            return None
+        uses.append((name, moment))
+    return uses
 
 
 def _spaced(number: int) -> str:
