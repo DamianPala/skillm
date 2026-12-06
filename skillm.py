@@ -13735,10 +13735,10 @@ code { background: var(--line); padding: 0 4px; border-radius: 3px; }
 .t-real { border-color: var(--warn); color: var(--warn); font-weight: 400; }
 .chip { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--project); color: var(--project); font-weight: 600; }
 .st-active { color: var(--installed); } .st-dormant { color: var(--warn); } .st-unused { color: var(--remove); } .st-new { color: var(--accent); }
-.msg { margin-top: 4px; font-size: 12px; }
+.msg { margin-top: 4px; font-size: 12px; max-width: 190px; white-space: normal; overflow-wrap: anywhere; }
 .msg.done { color: var(--pass); } .msg.refused, .msg.failed, .msg.busy, .msg.blocked { color: var(--block); }
 .msg.flagged, .msg.confirm_trash, .msg.confirm_replace, .msg.working { color: var(--warn); }
-.panel { margin-top: 5px; padding: 6px 8px; border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: 6px; background: var(--card); width: 260px; max-width: 100%; font-size: 12px; white-space: normal; }
+.panel { margin-top: 5px; padding: 6px 8px; border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: 6px; background: var(--card); width: 190px; max-width: 100%; font-size: 12px; white-space: normal; }
 .panel p { margin: 3px 0; }
 .panel label { display: block; margin: 4px 0; }
 .panel input, .panel select { font-size: 12px; padding: 2px 6px; max-width: 100%; }
@@ -14321,13 +14321,16 @@ function renderSide(listing) {
     saved.textContent = showable(res.json && (res.json.message || res.json.error) || 'not saved');
     if (res.ok && res.json.status === 'done') refreshSummary();
   }, { cls: 'sm' }), el('span', '', ' '), saved);
-  const count = (tier) => rows.filter((r) => r.tier === tier).length;
-  const counts = el('span', 'small', count('installed') + ' installed \u00b7 ' + count('shelved') + ' shelved \u00b7 ');
+  const counts = el('span', 'small', tierCounts.installed + ' installed \u00b7 ' + tierCounts.shelved + ' shelved \u00b7 ');
   counts.append(shelvesLink());
   add(side, form, counts, el('span', 'small', 'Model scans started from this page go to ' + data.scan_endpoint + '.'));
   syncHeaderHeight();
 }
 let shelvesOpen = false;
+let tierCounts = { installed: 0, shelved: 0 };
+function countTiers(list) {
+  return { installed: list.filter((r) => r.tier === 'installed').length, shelved: list.filter((r) => r.tier === 'shelved').length };
+}
 function shelvesLink() {
   const n = data.topics.length;
   if (!n) return el('span', '', 'no shelves');
@@ -14370,9 +14373,22 @@ async function refreshSummary() {
   if (!res.ok || !res.json) return;
   data.topics = res.json.topics;
   data.listing = res.json.listing;
+  tierCounts = countTiers(rows);
   renderListing(data.listing);
   renderShelves(data.topics);
   setCount('review', String(rows.length));
+}
+// After a change on the Skills or Health tab the header, which every tab shows, is
+// redrawn from fresh data, not from the rows of the last Review load (R24c). Only the
+// header figures are taken; the Review rows are read again when that tab opens.
+async function refreshHeader() {
+  const res = await api('/api/data');
+  if (!res.ok || !res.json || !data) return;
+  data.topics = res.json.topics;
+  data.listing = res.json.listing;
+  tierCounts = countTiers(res.json.rows);
+  renderListing(data.listing);
+  renderShelves(data.topics);
 }
 
 let reviewCount = null;
@@ -14467,6 +14483,7 @@ function build() {
   empty.id = 'empty';
   empty.hidden = true;
   add(app, filterControls(), holder, empty);
+  tierCounts = countTiers(rows);
   renderListing(data.listing);
   renderShelves(data.topics);
   setCount('review', String(rows.length));
@@ -14633,6 +14650,7 @@ async function runChange(st, redraw, path, body, onDone, scanning) {
     }
   }
   redraw();
+  if (result.status === 'done') refreshHeader();
 }
 let scanEndpoint = '';
 
@@ -14824,7 +14842,7 @@ function skillVettedCell(row) {
   else cell.append(el('span', 'small', 'none'));
   cell.append(el('div', 'small', 'clone ' + row.clone));
   if (v.state === 'changed' || v.state === 'missing') {
-    cell.append(button('Reinstall', () => skillReinstall(row), { disabled: panelBusy, cls: 'rein' }));
+    cell.append(button('Reinstall', () => skillReinstall(row), { disabled: panelBusy, cls: 'sm rein' }));
   }
   return cell;
 }
@@ -15079,7 +15097,7 @@ function renderHealth() {
   box.replaceChildren();
   const d = healthData;
   setHealthCount(d);
-  const summary = el('p', 'small', d.problems + ' problems, ' + d.notes + ' notes. Problems make ');
+  const summary = el('p', 'small', plural(d.problems, 'problem', 'problems') + ', ' + plural(d.notes, 'note', 'notes') + '. Problems make ');
   summary.id = 'health-counts';
   add(summary, el('code', '', 'skillm doctor'), document.createTextNode(' exit 1; notes do not.'));
   box.append(summary);

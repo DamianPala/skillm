@@ -335,7 +335,7 @@ class TestSkillsTab:
             """
             tab('skills').click(); await tick();
             const names = () => byTag(document.getElementById('skill-rows'), 'tr')
-              .map((r) => textOf(byTag(r, 'td')[0]).split('own')[0].split('third-party')[0]);
+              .map((r) => textOf(byClass(r, 'name')[0].children[0]));
             const tiers = () => byTag(document.getElementById('skill-rows'), 'tr')
               .map((r) => byClass(r, 'tiers')[0] ? byTag(byClass(r, 'tiers')[0], 'button')
                 .filter((b) => b.attrs['aria-pressed'] === 'true').map(textOf)[0] : 'blocked');
@@ -360,7 +360,14 @@ class TestSkillsTab:
         assert first["count"] == str(len(first["names"]))
         assert "Tokens idle / active" in first["heads"]
         assert "Idle" not in first["heads"] and "Active" not in first["heads"]
-        assert sorted(seen["byTokens"]) == sorted(first["names"])
+        by_active = sorted(
+            fixture["/api/skills"]["skills"],
+            key=lambda r: (-r["active_tokens"], r["name"].lower()),
+        )
+        assert seen["byTokens"] == [r["name"] for r in by_active]
+        assert (
+            len({r["active_tokens"] for r in by_active}) > 1
+        )  # the order is not a tie
 
 
 class TestTabCounts:
@@ -384,3 +391,87 @@ class TestTabCounts:
         assert seen[2] == (
             f"{problems} problem" + ("" if problems == 1 else "s") if problems else "ok"
         )
+
+
+def installed_count(fixture: dict[str, Any]) -> int:
+    return sum(1 for r in fixture["/api/data"]["rows"] if r["tier"] == "installed")
+
+
+class TestHeaderAfterAChangeElsewhere:
+    """The header shows on every tab; a change on Skills or Health redraws it from
+    fresh data, not from the rows of the last Review load (R24c, R45a)."""
+
+    def snapshots(
+        self, served: Client, spec_home: HomeEnv
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        cli(spec_home, "install", "alpha")
+        before = fixture_of(served)
+        cli(spec_home, "install", "gamma")
+        after = fixture_of(served)
+        assert installed_count(after) == installed_count(before) + 1
+        before["after"] = after["/api/data"]
+        before["/api/change"] = {"status": "done", "message": "moved"}
+        before["/api/uninstall"] = {"status": "done", "message": "removed"}
+        return before, after
+
+    @needs_node
+    def test_a_change_on_the_skills_tab_redraws_the_header_r45a(
+        self, served: Client, spec_home: HomeEnv
+    ) -> None:
+        before, after = self.snapshots(served, spec_home)
+        seen = run_page(
+            served,
+            before,
+            """
+            const side = () => textOf(document.getElementById('side'));
+            const first = side();
+            tab('skills').click(); await tick();
+            FIXTURE['/api/data'] = FIXTURE.after;
+            const row = byTag(document.getElementById('skill-rows'), 'tr')
+              .find((r) => textOf(byClass(r, 'name')[0].children[0]) === 'alpha');
+            byTag(row, 'button').find((b) => textOf(b) === 'library').click();
+            await tick();
+            process.stdout.write(JSON.stringify({ first, then: side() }));
+            """,
+        )
+        assert f"{installed_count(before)} installed" in seen["first"]
+        assert f"{installed_count(after)} installed" in seen["then"]
+
+    @needs_node
+    def test_a_change_on_the_health_tab_redraws_the_header_r45a(
+        self, served: Client, spec_home: HomeEnv
+    ) -> None:
+        before, after = self.snapshots(served, spec_home)
+        before["/api/health"] = health_fixture(links=1, vetted=0)
+        before["/api/health"]["controls"] = [
+            {"kind": "uninstall", "name": "s0", "folder": "/h/0"}
+        ]
+        seen = run_page(
+            served,
+            before,
+            """
+            tab('health').click(); await tick();
+            FIXTURE['/api/data'] = FIXTURE.after;
+            byTag(app(), 'button').find((b) => textOf(b) === 'Uninstall').click();
+            await tick();
+            process.stdout.write(JSON.stringify(textOf(document.getElementById('side'))));
+            """,
+        )
+        assert f"{installed_count(after)} installed" in seen
+
+
+class TestHealthSummaryPlural:
+    @needs_node
+    def test_one_note_is_not_notes(self, served: Client) -> None:
+        fixture = fixture_of(served)
+        fixture["/api/health"] = health_fixture(links=1, vetted=0)
+        fixture["/api/health"]["notes"] = 1
+        seen = run_page(
+            served,
+            fixture,
+            """
+            tab('health').click(); await tick();
+            process.stdout.write(JSON.stringify(textOf(document.getElementById('health-counts'))));
+            """,
+        )
+        assert seen.startswith("1 problem, 1 note.")
