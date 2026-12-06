@@ -14389,6 +14389,7 @@ async function refreshHeader() {
   tierCounts = countTiers(res.json.rows);
   renderListing(data.listing);
   renderShelves(data.topics);
+  setCount('review', String(res.json.rows.length));
 }
 
 let reviewCount = null;

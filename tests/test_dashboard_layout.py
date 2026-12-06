@@ -431,11 +431,14 @@ class TestHeaderAfterAChangeElsewhere:
               .find((r) => textOf(byClass(r, 'name')[0].children[0]) === 'alpha');
             byTag(row, 'button').find((b) => textOf(b) === 'library').click();
             await tick();
-            process.stdout.write(JSON.stringify({ first, then: side() }));
+            const review = textOf(document.getElementById('c-review'));
+            process.stdout.write(JSON.stringify({ first, then: side(), review }));
             """,
         )
         assert f"{installed_count(before)} installed" in seen["first"]
         assert f"{installed_count(after)} installed" in seen["then"]
+        assert len(after["/api/data"]["rows"]) != len(before["/api/data"]["rows"])
+        assert seen["review"] == str(len(after["/api/data"]["rows"]))
 
     @needs_node
     def test_a_change_on_the_health_tab_redraws_the_header_r45a(
