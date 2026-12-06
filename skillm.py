@@ -13686,7 +13686,7 @@ h1 { font-size: 16px; margin: 0; white-space: nowrap; }
 nav { display: flex; gap: 2px; }
 button.tab { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; padding: 5px 14px; font-weight: 600; color: var(--muted); }
 button.tab[aria-current="page"] { color: var(--fg); border-bottom-color: var(--accent); }
-.count { font-weight: 400; font-size: 11px; color: var(--muted); margin-left: 4px; }
+.count { font-weight: 400; font-size: 11px; color: var(--muted); }
 .count.bad { color: var(--block); font-weight: 600; }
 .controls, .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
 .spacer { flex: 1; }
@@ -13859,6 +13859,7 @@ function syncHeaderHeight() {
   const hdr = document.getElementById('hdr');
   if (hdr) document.documentElement.style.setProperty('--hh', hdr.offsetHeight + 'px');
 }
+if (typeof window !== 'undefined') window.addEventListener('resize', syncHeaderHeight);
 // The line of a description with its expand control; opened, it shows the full text
 // and the skill's folder, which are shown nowhere else (R45a).
 function descBlock(row, st, redraw, prefix) {
@@ -14104,7 +14105,8 @@ function noteCell(row) {
   input.placeholder = 'note';
   input.setAttribute('aria-label', 'note for ' + row.name);
   const status = el('div', 'small muted');
-  const close = () => { st.noteOpen = false; refreshRow(row.name); };
+  // Replacing the row blurs the field, whose blur handler closes again: close once.
+  const close = () => { if (!st.noteOpen) return; st.noteOpen = false; refreshRow(row.name); };
   input.addEventListener('change', async () => {
     const res = await api('/api/note', { name: row.name, text: input.value });
     if (res.ok && res.json.status === 'done') {
@@ -15164,11 +15166,11 @@ DASHBOARD_PAGE = (
     '<div class="strip" id="strip"></div>\n'
     '<nav aria-label="Tabs">'
     '<button type="button" class="tab" data-tab="review" aria-current="page">'
-    'Review<span class="count" id="c-review"></span></button>'
+    'Review <span class="count" id="c-review"></span></button>'
     '<button type="button" class="tab" data-tab="skills">'
-    'Skills<span class="count" id="c-skills"></span></button>'
+    'Skills <span class="count" id="c-skills"></span></button>'
     '<button type="button" class="tab" data-tab="health">'
-    'Health<span class="count" id="c-health"></span></button></nav>'
+    'Health <span class="count" id="c-health"></span></button></nav>'
     '<div class="shelves" id="shelves-panel" hidden></div></header>\n'
     '<main id="app"><p id="loading">Loading.</p></main>\n'
     '<script nonce="__NONCE__">' + _PAGE_JS + "</script>\n</body>\n</html>\n"
