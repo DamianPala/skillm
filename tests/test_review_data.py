@@ -755,7 +755,9 @@ class TestUsageThroughTheDocument:
         link(usage_home, "alpha", own(usage_home, "alpha"))
         shelve(usage_home, {"gamma": (own(usage_home, "gamma"), "misc")})
         before = snapshot(usage_home.home)
-        skillm.dashboard_document(now=NOW)
+        # The usage cache (R45) is the one file a read may add; tests/test_usage_cache.py
+        # covers it, so the read here runs without it.
+        skillm.dashboard_document(now=NOW, use_cache=False)
         assert snapshot(usage_home.home) == before
 
 
@@ -782,7 +784,8 @@ class TestDashboardCommand:
     def test_json_changes_nothing_in_the_home(self, usage_home: HomeEnv) -> None:
         link(usage_home, "alpha", own(usage_home, "alpha"))
         before = snapshot(usage_home.home)
-        assert usage_home.run("dashboard", "--json").returncode == 0
+        # Without --no-cache it adds the usage cache (R45), see test_usage_cache.py.
+        assert usage_home.run("dashboard", "--json", "--no-cache").returncode == 0
         assert snapshot(usage_home.home) == before
 
     def test_without_json_it_serves_the_page_and_dry_run_is_a_usage_error(

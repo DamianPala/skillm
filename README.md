@@ -28,7 +28,7 @@ Applying decisions and removing sources need `trash-put`, because a real folder 
 | `~/.agents/_skillm/vetted` | the read-only vetted copy of each installed or shelved third-party skill |
 | `~/.agents/_skillm/rescued` | copy-only skills that `apply` or the dashboard took out of an install folder; they count as yours |
 | `~/.agents/_skillm/shelf` | one link per shelved skill |
-| `~/.agents/_skillm/` | also the lock file, the shelf state, the action log and the dashboard's notes |
+| `~/.agents/_skillm/` | also the lock file, the shelf state, the action log, the dashboard's notes and the usage cache |
 | `~/.claude/skills` (or `$CLAUDE_CONFIG_DIR/skills`) | install folder of Claude Code |
 | `~/.agents/skills` | the shared install folder that Codex and Antigravity both read |
 
@@ -111,12 +111,16 @@ The rule-based scanner and everything else is free.
 ```bash
 skillm dashboard          # serves the page on 127.0.0.1 and prints its address with a secret token
 skillm dashboard --json   # the Review tab's rows as JSON; serves nothing
+skillm dashboard --no-cache   # read every session file again instead of using the usage cache
 ```
 
 The page listens on your machine only, and a request without the token gets 403.
 Its **Review** tab has one row per skill in an install folder or on a shelf, with its usage in Claude Code and Codex sessions, how recently it was used, its cost and who installed it; one click moves a skill to another tier and makes the change at once.
 Its **Skills** tab lists every skill `skillm` knows, the library included, and brings a library skill in with the same click, after the scans and, for a flagged one, your confirm on the page.
 Its **Health** tab shows what `skillm doctor` reports.
+Reading thousands of session logs takes a while the first time.
+`skillm` keeps what it took from each file in `~/.agents/_skillm/usage-cache.json` (owner-only, safe to delete) and reads again only the files that changed, so later loads take seconds.
+While a tab builds its data the page, and a terminal for `dashboard` and `dashboard --json`, say how far it is, such as "Reading sessions: 4 200 of 13 377".
 Every tab's data is also available as JSON (`dashboard --json`, `list --json`, `doctor --json`), so an agent sees what you see.
 
 ## Applying decisions from a file

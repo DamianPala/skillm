@@ -44,7 +44,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 if sys.platform != "win32":
     import fcntl
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NoReturn, Self
 from urllib.parse import parse_qs, urlparse, urlsplit
 
 try:
@@ -135,6 +135,12 @@ class Paths:
     def listing(self) -> Path:
         """The last Skills total typed into the dashboard, with its date (R24c)."""
         return self.skillm / "listing.json"
+
+    @property
+    def usage_cache(self) -> Path:
+        """What the usage readers took from each session file, by path, size and
+        modification time (R45); safe to delete, it is rebuilt."""
+        return self.skillm / "usage-cache.json"
 
 
 def get_paths() -> Paths:
@@ -2863,12 +2869,34 @@ def _note(found: dict[str, datetime], name: str, when: datetime) -> None:
         found[name] = when
 
 
-def _json_objects(lines: Iterable[str], stats: UsageStats) -> Iterator[dict]:
-    """Parse lines one at a time; a malformed line is counted and skipped."""
+def _object_shaped(raw: str) -> bool:
+    """Whether a line at least looks like one JSON object (a fast look, then a strip)."""
+    if raw[0] == "{" and raw.endswith(("}\n", "}")):
+        return True
+    raw = raw.strip()
+    return raw.startswith("{") and raw.endswith("}")
+
+
+def _json_objects(
+    lines: Iterable[str],
+    stats: UsageStats,
+    wanted: Callable[[str], object] | None = None,
+    always: Callable[[], bool] | None = None,
+) -> Iterator[dict]:
+    """Parse lines one at a time; a malformed line is counted and skipped.
+
+    With `wanted`, a line it rejects is not parsed (unless `always()` says the reader
+    still needs every line): it cannot hold a skill use. It counts as malformed only
+    when it is not shaped like an object, so a truncated line is still counted.
+    """
     for raw in lines:
-        raw = raw.strip()
-        if not raw:
+        if not raw or raw.isspace():
             continue
+        if wanted is not None and not wanted(raw) and not (always and always()):
+            if not _object_shaped(raw):
+                stats.bad_lines += 1
+            continue
+        raw = raw.strip()
         try:
             obj = json.loads(raw)
         except (ValueError, RecursionError):
@@ -2884,8 +2912,233 @@ def _line_time(obj: dict, fallback: datetime) -> datetime:
     return _parse_time(obj.get(EVENT_TIME_KEY)) or fallback
 
 
-def _file_mtime(path: Path) -> datetime:
-    return datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+# Files, the per-file cache and progress
+
+
+HARNESS_CLAUDE = "claude"
+HARNESS_CODEX = "codex"
+# False reads every line of a log (the tests compare it with the cheap line filter).
+USAGE_LINE_FILTER = True
+# A plain `/skill` command: a user text that starts with a slash and a name. The
+# regex finds it in the raw line, whitespace before it being literal or escaped.
+CC_PLAIN_COMMAND_LINE_RE = re.compile(
+    r'"(?:content|text)"\s*:\s*"(?:\s|\\[nrtfb]|\\u[0-9a-fA-F]{4})*/[A-Za-z0-9]'
+)
+CX_DOLLAR_LINE_RE = re.compile(r"\$[A-Za-z0-9]")  # a `$skill` mention, in a user line
+USAGE_CACHE_VERSION = 1  # bump when what the readers extract changes (R45)
+USAGE_CACHE_MAX_BYTES = 256 * 1024 * 1024  # a larger cache file is ignored
+PROGRESS_SINK_SECONDS = 0.1  # the terminal line is redrawn at most this often
+
+
+@dataclass(frozen=True)
+class _SessionFile:
+    """One transcript or session file as the listing saw it."""
+
+    path: Path
+    size: int
+    mtime_ns: int
+
+    @property
+    def modified(self) -> datetime:
+        """The time a line without a timestamp gets: the file's modification time."""
+        return datetime.fromtimestamp(self.mtime_ns / 1e9, tz=timezone.utc)
+
+    @property
+    def key(self) -> str:
+        return os.path.abspath(self.path)
+
+
+@dataclass
+class _FileRead:
+    """What the reader took from one file: all the cache keeps of it (R45)."""
+
+    session: str  # the session id of a transcript; a session's file name
+    uses: list[tuple[str, datetime]]  # skill name as logged, newest evidence
+    bad_lines: int = 0
+    sweep: bool = False  # a Codex session dropped by the catalog sweep rule (R25a)
+
+
+def _session_files(root: Path, patterns: Sequence[str]) -> list[_SessionFile]:
+    """The regular files under `root` that match `patterns`, sorted by path."""
+    found = sorted({p for pattern in patterns for p in root.glob(pattern)})
+    files: list[_SessionFile] = []
+    for path in found:
+        try:
+            info = os.stat(path)
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            files.append(_SessionFile(path, info.st_size, info.st_mtime_ns))
+    return files
+
+
+class UsageCache:
+    """Per session file, what the readers took from it, in `usage-cache.json` (R45).
+
+    An entry holds for a file whose path, size and modification time are as stored; a
+    changed file is read again. The file is optional: one that is missing, corrupt, too
+    large or of another version is ignored and written anew, never an error, and only
+    files seen in the last run keep an entry.
+    """
+
+    def __init__(self, path: Path | None, old: dict[str, dict[str, Any]]) -> None:
+        self.path = path
+        self._old = old
+        self._kept: dict[str, dict[str, Any]] = {}
+        self._stored = False
+
+    @classmethod
+    def load(cls, path: Path | None) -> Self:
+        """The cache stored at `path`; empty for None (a cold read) or an unusable file."""
+        if path is None:
+            return cls(None, {})
+        try:
+            info = os.stat(path)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > USAGE_CACHE_MAX_BYTES:
+                return cls(path, {})
+            with open(path, "rb") as handle:
+                data = json.loads(handle.read())
+        except (OSError, ValueError, RecursionError):
+            return cls(path, {})
+        files = data.get("files") if isinstance(data, dict) else None
+        if not isinstance(files, dict) or data.get("version") != USAGE_CACHE_VERSION:
+            return cls(path, {})
+        return cls(path, {k: v for k, v in files.items() if isinstance(v, dict)})
+
+    def read(
+        self,
+        harness: str,
+        file: _SessionFile,
+        reader: Callable[[Path, datetime], _FileRead | None],
+    ) -> _FileRead | None:
+        """The file's data from the cache, else from `reader`, which is then stored."""
+        key = file.key
+        cached = _cached_read(self._old.get(key), harness, file)
+        if cached is not None:
+            self._kept[key] = self._old[key]
+            return cached
+        fresh = reader(file.path, file.modified)
+        if fresh is not None and self.path is not None:
+            self._kept[key] = _cache_entry(harness, file, fresh)
+            self._stored = True
+        return fresh
+
+    def save(self) -> None:
+        """Write the cache when it changed, owner-only and atomically; a skillm
+        folder that is a link, or a write that fails, leaves the cache unwritten."""
+        if self.path is None or not (
+            self._stored or self._kept.keys() != self._old.keys()
+        ):
+            return
+        document = {"version": USAGE_CACHE_VERSION, "files": self._kept}
+        try:
+            if library_chain_problem():
+                return
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write(self.path, json.dumps(document, separators=(",", ":")), 0o600)
+        except OSError as err:
+            log.debug(f"The usage cache was not written: {err}")
+
+
+def _cache_entry(harness: str, file: _SessionFile, read: _FileRead) -> dict[str, Any]:
+    return {
+        "harness": harness,
+        "size": file.size,
+        "mtime_ns": file.mtime_ns,
+        "session": read.session,
+        "uses": [[name, when.isoformat()] for name, when in read.uses],
+        "bad_lines": read.bad_lines,
+        "sweep": read.sweep,
+    }
+
+
+def _cached_read(
+    entry: dict[str, Any] | None, harness: str, file: _SessionFile
+) -> _FileRead | None:
+    """The stored read of `file`, or None when there is none, it is for another file
+    state, or it is not shaped as this version writes it."""
+    if entry is None or (entry.get("harness"), entry.get("size")) != (
+        harness,
+        file.size,
+    ):
+        return None
+    if entry.get("mtime_ns") != file.mtime_ns:
+        return None
+    session, bad, sweep = (
+        entry.get("session"),
+        entry.get("bad_lines"),
+        entry.get("sweep"),
+    )
+    pairs = entry.get("uses")
+    if not isinstance(session, str) or not isinstance(pairs, list):
+        return None
+    if not isinstance(bad, int) or not isinstance(sweep, bool):
+        return None
+    try:
+        uses = [(str(name), datetime.fromisoformat(when)) for name, when in pairs]
+    except (TypeError, ValueError):
+        return None
+    return _FileRead(session, uses, bad, sweep)
+
+
+def _spaced(number: int) -> str:
+    return f"{number:,}".replace(",", " ")
+
+
+class Progress:
+    """What a long read is doing and how far (R45): a label, and `done` of `total`.
+
+    The dashboard page polls `document()`; a terminal gets the same text on one
+    redrawn line through `sink`, which is given None when the work ends.
+    """
+
+    def __init__(self, sink: Callable[[str | None], None] | None = None) -> None:
+        self.label = ""
+        self.done = 0
+        self.total = 0
+        self.running = False
+        self._sink = sink
+        self._drawn = 0.0
+
+    def update(self, label: str, done: int = 0, total: int = 0) -> None:
+        self.label, self.done, self.total, self.running = label, done, total, True
+        if self._sink is not None:
+            now = time.monotonic()
+            if now - self._drawn >= PROGRESS_SINK_SECONDS or done == total:
+                self._drawn = now
+                self._sink(self.text())
+
+    def finish(self) -> None:
+        self.running = False
+        if self._sink is not None:
+            self._sink(None)
+
+    def text(self) -> str:
+        if not self.total:
+            return self.label
+        return f"{self.label}: {_spaced(self.done)} of {_spaced(self.total)}"
+
+    def document(self) -> dict[str, object]:
+        label, done, total = self.label, self.done, self.total
+        return {
+            "running": self.running,
+            "label": label,
+            "done": done,
+            "total": total,
+            "text": self.text() if self.running else "",
+        }
+
+
+def stderr_progress_sink() -> Callable[[str | None], None] | None:
+    """A redrawn progress line on stderr, or None when stderr is not a terminal."""
+    if not sys.stderr.isatty():
+        return None
+
+    def sink(text: str | None) -> None:
+        sys.stderr.write("\r" + (text or "") + "\x1b[K")
+        sys.stderr.flush()
+
+    return sink
 
 
 # Claude Code transcripts
@@ -2952,40 +3205,53 @@ def _claude_session_id(obj: dict) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _read_claude_transcript(path: Path, stats: UsageStats) -> list[SkillUse] | None:
+def _claude_wanted(raw: str) -> bool:
+    """Whether a transcript line can hold a skill use (the markers of the parsers):
+    a Skill tool call, a path ending in SKILL.md, or, in a user line, a command."""
+    if '"Skill"' in raw or "SKILL.md" in raw:
+        return True
+    return '"user"' in raw and (
+        "command-name" in raw or bool(CC_PLAIN_COMMAND_LINE_RE.search(raw))
+    )
+
+
+def _read_claude_transcript(path: Path, modified: datetime) -> _FileRead | None:
     """The uses in one transcript, one per skill, or None when it is unreadable.
 
     The session is the lines' `sessionId`, so a subagent's transcript folds into its
-    parent session; the file name stands in when no line carries one.
+    parent session; the file name stands in when no line carries one. Every line is
+    parsed until a session id is found, the rest only when `_claude_wanted` says so.
     """
     found: dict[str, datetime] = {}
     session = ""
+    stats = UsageStats()
+    wanted = _claude_wanted if USAGE_LINE_FILTER else None
     try:
-        fallback = _file_mtime(path)
         with open(path, encoding="utf-8", errors="replace") as handle:
-            for obj in _json_objects(handle, stats):
+            for obj in _json_objects(handle, stats, wanted, lambda: not session):
                 session = session or _claude_session_id(obj)
-                when = _line_time(obj, fallback)
+                when = _line_time(obj, modified)
                 for name in _claude_line_names(obj):
                     _note(found, name, when)
     except OSError:
         return None
-    session = session or path.stem
-    stats.claude_session_ids.add(session)
-    return [SkillUse(n, "claude", session, w) for n, w in found.items()]
+    return _FileRead(session or path.stem, list(found.items()), stats.bad_lines)
 
 
-def iter_claude_uses(claude_config: Path, stats: UsageStats) -> Iterator[SkillUse]:
+def iter_claude_uses(
+    files: Iterable[_SessionFile], stats: UsageStats, cache: UsageCache, tick: Callable
+) -> Iterator[SkillUse]:
     """Skill uses from the transcripts under `projects/` (R25), streamed per file."""
-    for path in sorted(claude_config.glob(CLAUDE_TRANSCRIPT_GLOB)):
-        if not path.is_file():
-            continue
-        uses = _read_claude_transcript(path, stats)
-        if uses is None:
+    for file in files:
+        read = cache.read(HARNESS_CLAUDE, file, _read_claude_transcript)
+        tick()
+        if read is None:
             stats.skipped += 1
             continue
         stats.claude_read += 1
-        yield from uses
+        stats.bad_lines += read.bad_lines
+        stats.claude_session_ids.add(read.session)
+        yield from (SkillUse(n, HARNESS_CLAUDE, read.session, w) for n, w in read.uses)
 
 
 # Codex sessions
@@ -3084,14 +3350,24 @@ def _codex_line_evidence(obj: dict) -> tuple[list[str], list[str]]:
     return [], mentions
 
 
-def _read_codex_session(path: Path, stats: UsageStats) -> list[SkillUse] | None:
+def _codex_wanted(raw: str) -> bool:
+    """Whether a session line can hold a skill use (the markers of the parsers)."""
+    return (
+        "SKILL.md" in raw
+        or "skillm" in raw
+        or ("user" in raw and bool(CX_DOLLAR_LINE_RE.search(raw)))
+    )
+
+
+def _read_codex_session(path: Path, modified: datetime) -> _FileRead | None:
     """The uses in one session, one per skill, or None when it is unreadable."""
     reads: dict[str, datetime] = {}
     mentions: dict[str, datetime] = {}
+    stats = UsageStats()
+    wanted = _codex_wanted if USAGE_LINE_FILTER else None
     try:
-        fallback = _file_mtime(path)
-        for obj in _json_objects(_codex_lines(path), stats):
-            when = _line_time(obj, fallback)
+        for obj in _json_objects(_codex_lines(path), stats, wanted):
+            when = _line_time(obj, modified)
             line_reads, line_mentions = _codex_line_evidence(obj)
             for name in line_reads:
                 _note(reads, name, when)
@@ -3099,39 +3375,63 @@ def _read_codex_session(path: Path, stats: UsageStats) -> list[SkillUse] | None:
                 _note(mentions, name, when)
     except (OSError, EOFError):
         return None
-    if len(reads) > CATALOG_SWEEP_LIMIT:
-        stats.catalog_sweeps += 1
+    sweep = len(reads) > CATALOG_SWEEP_LIMIT
+    if sweep:
         reads = {}
     for name, when in mentions.items():
         _note(reads, name, when)
     session = path.name.removesuffix(".zst").removesuffix(".jsonl")
-    return [SkillUse(n, "codex", session, w) for n, w in reads.items()]
+    return _FileRead(session, list(reads.items()), stats.bad_lines, sweep)
 
 
-def iter_codex_uses(codex_home: Path, stats: UsageStats) -> Iterator[SkillUse]:
+def iter_codex_uses(
+    files: Iterable[_SessionFile], stats: UsageStats, cache: UsageCache, tick: Callable
+) -> Iterator[SkillUse]:
     """Skill uses from the sessions under `sessions/` (R25, R25a), per file."""
-    paths = {p for pattern in CODEX_SESSION_GLOBS for p in codex_home.glob(pattern)}
-    for path in sorted(paths):
-        if not path.is_file():
-            continue
-        uses = _read_codex_session(path, stats)
-        if uses is None:
+    for file in files:
+        read = cache.read(HARNESS_CODEX, file, _read_codex_session)
+        tick()
+        if read is None:
             stats.skipped += 1
             continue
         stats.codex_read += 1
-        stats.codex_compressed += path.suffix == ".zst"
-        yield from uses
+        stats.codex_compressed += file.path.suffix == ".zst"
+        stats.bad_lines += read.bad_lines
+        stats.catalog_sweeps += read.sweep
+        yield from (SkillUse(n, HARNESS_CODEX, read.session, w) for n, w in read.uses)
 
 
 # Counts, state and tokens
 
 
-def usage_collect(paths: Paths | None = None) -> UsageData:
-    """Read every transcript and session once; the uses stay as the logs name them."""
+def usage_collect(
+    paths: Paths | None = None,
+    use_cache: bool = True,
+    progress: Progress | None = None,
+) -> UsageData:
+    """Read every transcript and session once; the uses stay as the logs name them.
+
+    A file unchanged since the last read (path, size, modification time) comes from
+    the cache in the skillm folder, not from the file (R45); `use_cache=False` reads
+    every file and leaves the cache alone. `progress` is told how many files are done.
+    """
     paths = paths or get_paths()
+    progress = progress or Progress()
+    progress.update("Listing session files")
+    claude = _session_files(paths.claude_config, (CLAUDE_TRANSCRIPT_GLOB,))
+    codex = _session_files(paths.codex_home, CODEX_SESSION_GLOBS)
+    cache = UsageCache.load(paths.usage_cache if use_cache else None)
+    total, done = len(claude) + len(codex), [0]
+
+    def tick() -> None:
+        done[0] += 1
+        progress.update("Reading sessions", done[0], total)
+
+    progress.update("Reading sessions", 0, total)
     data = UsageData()
-    data.uses += iter_claude_uses(paths.claude_config, data.stats)
-    data.uses += iter_codex_uses(paths.codex_home, data.stats)
+    data.uses += iter_claude_uses(claude, data.stats, cache, tick)
+    data.uses += iter_codex_uses(codex, data.stats, cache, tick)
+    cache.save()
     return data
 
 
@@ -8448,14 +8748,17 @@ def usage_header(stats: UsageStats) -> dict[str, object]:
 
 
 def dashboard_document(
-    now: datetime | None = None, usage: UsageData | None = None
+    now: datetime | None = None,
+    usage: UsageData | None = None,
+    use_cache: bool = True,
+    progress: Progress | None = None,
 ) -> dict[str, object]:
     """What `dashboard --json` prints (R23a): the header, the rows and the problems."""
     now = now or datetime.now(timezone.utc)
     problems: list[str] = []
     if usage is None:
         try:
-            usage = usage_collect()
+            usage = usage_collect(use_cache=use_cache, progress=progress)
         except OSError as err:
             usage = UsageData()
             problems.append(f"the session logs cannot be listed ({err.strerror})")
@@ -10273,12 +10576,23 @@ def _matches_query(row: Mapping[str, object], query: str | None) -> bool:
     )
 
 
-def skills_document(query: str | None = None) -> dict[str, object]:
+def skills_document(
+    query: str | None = None, progress: Progress | None = None
+) -> dict[str, object]:
     """`list --json` (R43a): every skill of the three roots, the shadowed ones marked
-    (R3, R43c), with the Skills tab's fields."""
+    (R3, R43c), with the Skills tab's fields. `progress` is told how many rows are
+    built."""
+    progress = progress or Progress()
     ctx = _report_context()
+    progress.update("Listing skill folders")
     skills = sorted(scan_all_marked(), key=lambda s: (s.name, s.shadowed))
-    rows = [r for r in (_skill_row(s, ctx) for s in skills) if _matches_query(r, query)]
+    rows: list[dict[str, object]] = []
+    for built, skill in enumerate(skills, 1):
+        row = _skill_row(skill, ctx)
+        if _matches_query(row, query):
+            rows.append(row)
+        progress.update("Building skill rows", built, len(skills))
+    progress.finish()
     return {"skills": rows, "warnings": ctx.warnings}
 
 
@@ -12116,10 +12430,12 @@ def _skill_filters(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, int
     }
 
 
-def skills_page_data(eu: bool = False) -> dict[str, object]:
+def skills_page_data(
+    eu: bool = False, progress: Progress | None = None
+) -> dict[str, object]:
     """What the Skills tab shows, read now (R43, R45): the rows of `list --json`, the
     values the filters offer, and what the tier control needs."""
-    document = skills_document()
+    document = skills_document(progress=progress)
     rows = document["skills"]
     assert isinstance(rows, list)
     for row in rows:
@@ -12569,6 +12885,21 @@ def _library_row(prev: Mapping[str, object], folder: str) -> dict[str, object]:
     return row
 
 
+PROGRESS_REVIEW = "review"  # the tabs whose build reports progress (R45)
+PROGRESS_SKILLS = "skills"
+PROGRESS_HEALTH = "health"
+PROGRESS_TASKS = (PROGRESS_REVIEW, PROGRESS_SKILLS, PROGRESS_HEALTH)
+
+
+class _UsageFlight:
+    """One read of the session logs that requests share while it runs."""
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.usage: UsageData | None = None
+        self.error: Exception | None = None
+
+
 class DashboardApp:
     """The page's state and every action it can make; no HTTP in here (R23, R45).
 
@@ -12577,8 +12908,18 @@ class DashboardApp:
     at a time: a second one is refused while one runs (R23).
     """
 
-    def __init__(self, eu: bool = False) -> None:
+    def __init__(
+        self,
+        eu: bool = False,
+        use_cache: bool = True,
+        progress_sink: Callable[[str | None], None] | None = None,
+    ) -> None:
         self.eu = eu  # the page's model scans go to OpenRouter's EU endpoint (R10e)
+        self.use_cache = use_cache  # False: every session file is read again (R45)
+        # What each tab's build is doing, polled by the page (R45).
+        self.progress = {task: Progress(progress_sink) for task in PROGRESS_TASKS}
+        self._flight_lock = threading.Lock()
+        self._flight: _UsageFlight | None = None
         self.change_lock = threading.Lock()
         self.stopping = False
         self._stop_lock = threading.Lock()
@@ -12592,7 +12933,7 @@ class DashboardApp:
         now = datetime.now(timezone.utc)
         problems: list[str] = []
         try:
-            usage = usage_collect()
+            usage = self._shared_usage()
         except OSError as err:
             usage = UsageData()
             problems.append(f"the session logs cannot be listed ({err.strerror})")
@@ -12611,6 +12952,39 @@ class DashboardApp:
         document["trash_available"] = trash_available()
         document["scan_endpoint"] = EU_BASE_URL if self.eu else GLOBAL_BASE_URL
         return document
+
+    def _shared_usage(self) -> UsageData:
+        """The session logs read now. Requests that come while a read is running wait
+        for it instead of starting their own: a reload or a second tab during a long
+        read would otherwise multiply the work (R45)."""
+        with self._flight_lock:
+            flight = self._flight
+            leader = flight is None
+            if flight is None:
+                flight = self._flight = _UsageFlight()
+        if not leader:
+            flight.done.wait()
+        else:
+            progress = self.progress[PROGRESS_REVIEW]
+            try:
+                flight.usage = usage_collect(
+                    use_cache=self.use_cache, progress=progress
+                )
+            except Exception as err:  # noqa: BLE001 - every waiter gets the same error
+                flight.error = err
+            finally:
+                progress.finish()
+                with self._flight_lock:
+                    self._flight = None
+                flight.done.set()
+        if flight.usage is None:
+            raise flight.error or OSError("the session logs could not be read")
+        return flight.usage
+
+    def progress_of(self, task: str) -> dict[str, object] | None:
+        """What the build of one tab is doing now, or None for an unknown tab."""
+        progress = self.progress.get(task)
+        return progress.document() if progress else None
 
     def summary(self) -> dict[str, object]:
         """The listing bar and the shelves, recomputed after a change (R24c, R24h)."""
@@ -12667,11 +13041,16 @@ class DashboardApp:
 
     def skills(self) -> dict[str, object]:
         """What the Skills tab shows, read from the disk now (R43, R45)."""
-        return skills_page_data(self.eu)
+        return skills_page_data(self.eu, self.progress[PROGRESS_SKILLS])
 
     def health(self) -> dict[str, object]:
         """What the Health tab shows, read from the disk now (R44, R45)."""
-        document = health_document()
+        progress = self.progress[PROGRESS_HEALTH]
+        progress.update("Checking skills, links and copies")
+        try:
+            document = health_document()
+        finally:
+            progress.finish()
         document["scan_endpoint"] = EU_BASE_URL if self.eu else GLOBAL_BASE_URL
         return document
 
@@ -12946,6 +13325,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             ("GET", "/api/skill-text"): self._skill_text,
             ("GET", "/api/skills"): self._skills,
             ("GET", "/api/health"): self._health,
+            ("GET", "/api/progress"): self._progress,
             ("POST", "/api/change"): self._post_change,
             ("POST", "/api/confirm"): self._post_confirm,
             ("POST", "/api/leftover"): self._post_leftover,
@@ -13089,6 +13469,14 @@ class _DashboardHandler(BaseHTTPRequestHandler):
     def _health(self, parts: Any) -> None:
         self._json(200, self.server.app.health())
 
+    def _progress(self, parts: Any) -> None:
+        task = (parse_qs(parts.query).get("task") or [PROGRESS_REVIEW])[0]
+        document = self.server.app.progress_of(task)
+        if document is None:
+            self._json(404, {"error": "no such tab"})
+            return
+        self._json(200, document)
+
     def _skill_text(self, parts: Any) -> None:
         query = parse_qs(parts.query)
         named = (query.get("result") or [None])[0]
@@ -13219,12 +13607,13 @@ def _wait_for_the_change(app: DashboardApp) -> int:
             )
 
 
-def serve_dashboard(eu: bool = False) -> int:
+def serve_dashboard(eu: bool = False, use_cache: bool = True) -> int:
     """`skillm dashboard`: serve the page until Done or Ctrl+C, then exit 0 (R23). With
-    `eu` the page's model scans go to OpenRouter's EU endpoint (R10e)."""
+    `eu` the page's model scans go to OpenRouter's EU endpoint (R10e); without
+    `use_cache` every session file is read again (R45)."""
     if _refuse_unsafe_managed_folders() or migrate_old_layout():
         return EXIT_FAILURE
-    app = DashboardApp(eu=eu)
+    app = DashboardApp(eu=eu, use_cache=use_cache, progress_sink=stderr_progress_sink())
     server = DashboardServer(app, secrets.token_urlsafe(32))
     print(f"skillm dashboard: {server.address()}", flush=True)
     print("Press Done in the page, or Ctrl+C, to stop.", file=sys.stderr, flush=True)
@@ -13903,8 +14292,28 @@ async function done() {
   app.replaceChildren(el('p', '', res.ok ? 'The dashboard has stopped. You can close this tab.' : 'Done failed: ' + ((res.json && res.json.error) || res.status)));
 }
 
+// While a tab builds its data the page asks the server what it is doing and says so
+// (R45), with the seconds it has waited, so it never sits on a bare "Loading.".
+function watchProgress(task) {
+  const started = Date.now();
+  let stopped = false;
+  const tick = async () => {
+    const res = await api('/api/progress?task=' + encodeURIComponent(task));
+    const box = document.getElementById('loading');
+    if (stopped || !box) return;
+    const said = res.ok && res.json && res.json.text ? res.json.text : 'Loading';
+    const seconds = Math.round((Date.now() - started) / 1000);
+    box.textContent = said + (seconds >= 1 ? ' (' + seconds + ' s)' : '');
+  };
+  const timer = setInterval(tick, 500);
+  tick();
+  return () => { stopped = true; clearInterval(timer); };
+}
+
 async function load() {
+  const stop = watchProgress('review');
   const res = await api('/api/data');
+  stop();
   if (!res.ok || !res.json) {
     document.getElementById('app').replaceChildren(el('p', 'over', (res.json && res.json.error) || 'The data cannot be read.'));
     return;
@@ -14335,7 +14744,9 @@ function buildSkills() {
   buildSkillTable();
 }
 async function loadSkills() {
+  const stop = watchProgress('skills');
   const res = await api('/api/skills');
+  stop();
   if (!res.ok || !res.json) {
     document.getElementById('app').replaceChildren(el('p', 'over', (res.json && res.json.error) || 'The skills cannot be read.'));
     return;
@@ -14418,7 +14829,9 @@ async function refreshHealth() {
 }
 async function loadHealth() {
   const app = document.getElementById('app');
+  const stop = watchProgress('health');
   const res = await api('/api/health');
+  stop();
   if (!res.ok || !res.json) {
     app.replaceChildren(el('p', 'over', (res.json && res.json.error) || 'The health checks cannot be read.'));
     return;
@@ -14441,7 +14854,9 @@ async function showTab(name) {
     if (tab.dataset.tab === name) tab.setAttribute('aria-current', 'page');
     else tab.removeAttribute('aria-current');
   }
-  document.getElementById('app').replaceChildren(el('p', '', 'Loading.'));
+  const loading = el('p', '', 'Loading.');
+  loading.id = 'loading';
+  document.getElementById('app').replaceChildren(loading);
   await tabLoaders[name]();
 }
 for (const tab of document.querySelectorAll('nav .tab')) {
@@ -14477,7 +14892,7 @@ DASHBOARD_PAGE = (
     '<button type="button" class="tab" data-tab="skills">Skills</button>'
     '<button type="button" class="tab" data-tab="health">Health</button></nav>'
     '<button type="button" id="done">Done</button></header>\n'
-    '<main id="app"><p>Loading.</p></main>\n'
+    '<main id="app"><p id="loading">Loading.</p></main>\n'
     '<script nonce="__NONCE__">' + _PAGE_JS + "</script>\n</body>\n</html>\n"
 )
 
@@ -14818,6 +15233,11 @@ def _add_dashboard_parser(sub: _SubParsers) -> None:
         action="store_true",
         help="send the model scans the page starts to OpenRouter's EU endpoint",
     )
+    p.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="read every session file again instead of using the usage cache",
+    )
     p.set_defaults(func=cmd_dashboard)
 
 
@@ -14825,7 +15245,10 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
     """`dashboard --json` prints the rows and the header (R23a); without it the page
     is served until Done or Ctrl+C (R23)."""
     if run_context().json_output:
-        emit_result(dashboard_document())
+        progress = Progress(stderr_progress_sink())
+        document = dashboard_document(use_cache=not args.no_cache, progress=progress)
+        progress.finish()
+        emit_result(document)
         return EXIT_OK
     if run_context().dry_run:
         return fail(
@@ -14836,7 +15259,7 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
                 next_argv=["skillm", "dashboard", "--json"],
             )
         )
-    return serve_dashboard(eu=args.eu)
+    return serve_dashboard(eu=args.eu, use_cache=not args.no_cache)
 
 
 _EPILOG = """\
@@ -14880,6 +15303,7 @@ Dashboard:
                             secret token; Done in the page or Ctrl+C stops it)
   dashboard --eu            Send the model scans the page starts to the EU endpoint
   dashboard --json          Print the Review tab's rows and usage header as JSON
+  dashboard --no-cache      Read every session file again, not the usage cache
 
 Infrastructure:
   doctor                    Diagnose issues (--json prints its result as JSON)
