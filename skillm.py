@@ -13650,75 +13650,133 @@ def serve_dashboard(eu: bool = False, use_cache: bool = True) -> int:
 _PAGE_CSS = """
 :root {
   color-scheme: light dark;
-  --bg: #f7f7f5; --panel: #ffffff; --text: #1d1f21; --muted: #5c6166;
-  --line: #d6d8da; --accent: #1b5fb3; --accent-text: #ffffff;
-  --ok: #1e7a3c; --warn: #9a5b00; --bad: #b3261e; --bar: #2f7dd1; --bar2: #7a56c9;
-  --bar3: #8d9399;
+  --bg: #fbfbfa; --fg: #1d1d1f; --muted: #6b6b70; --line: #e4e4e2; --card: #fff; --on-color: #fff;
+  --installed: #2f7d4f; --shelved: #2f63b5; --project: #8a5a12; --library: #6b6b70; --remove: #b3261e;
+  --pass: #2f7d4f; --warn: #a86a00; --block: #b3261e; --incomplete: #7a4fb5; --accent: #2f63b5;
+  --hover: rgba(0,0,0,.035); --hh: 120px;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #17181a; --panel: #202225; --text: #e6e7e8; --muted: #a2a7ad;
-    --line: #3a3d41; --accent: #6aa7f0; --accent-text: #101114;
-    --ok: #62c283; --warn: #e3a64a; --bad: #f0827a; --bar: #4a93e0; --bar2: #9a7be0;
-    --bar3: #6f757b;
-  }
+  :root { --bg: #161618; --fg: #ececec; --muted: #9a9aa0; --line: #2c2c30; --card: #1e1e21; --on-color: #121214;
+    --installed: #5cc28a; --shelved: #7aa7f0; --project: #e0a84a; --library: #a0a0a8; --remove: #f07a72;
+    --pass: #5cc28a; --warn: #e0a84a; --block: #f07a72; --incomplete: #b99af0; --accent: #7aa7f0;
+    --hover: rgba(255,255,255,.05); }
 }
 * { box-sizing: border-box; }
-body { margin: 0; font: 15px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--text); }
-header.top { display: flex; gap: 1rem; align-items: center; padding: 0.6rem 1rem;
-  border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
-header.top h1 { font-size: 1.1rem; margin: 0; }
-header.top nav { flex: 1; }
-button.tab { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none;
-  padding: 0.2rem 0.7rem; margin-right: 0.3rem; }
-button.tab[aria-current="page"] { border-bottom-color: var(--accent); font-weight: 600; }
-main { padding: 1rem; max-width: 100rem; margin: 0 auto; }
-section { background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
-  padding: 0.7rem 1rem; margin-bottom: 1rem; }
-h2 { font-size: 1rem; margin: 0 0 0.5rem; }
-p { margin: 0.3rem 0; }
-.muted { color: var(--muted); }
-.small { font-size: 0.85rem; }
-code, .mono { font-family: ui-monospace, monospace; font-size: 0.85rem; word-break: break-all; }
-button, select, input { font: inherit; color: inherit; background: var(--panel);
-  border: 1px solid var(--line); border-radius: 4px; padding: 0.15rem 0.5rem; }
-button { cursor: pointer; }
-button:hover:enabled { border-color: var(--accent); }
-button:disabled { opacity: 0.5; cursor: not-allowed; }
-button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
-button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
-button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.bar { position: relative; display: flex; height: 1.1rem; background: var(--bg);
-  border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+body { margin: 0; font: 14px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--fg); }
+header#hdr { position: sticky; top: 0; z-index: 10; background: var(--bg); border-bottom: 1px solid var(--line); padding: 6px 20px 0; }
+.top { display: flex; align-items: center; gap: 12px; }
+h1 { font-size: 16px; margin: 0; white-space: nowrap; }
+.meta { color: var(--muted); font-size: 12px; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.strip { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 24px; padding: 6px 0 4px; }
+.budget { width: 540px; max-width: 100%; }
+.side { display: flex; flex-direction: column; gap: 4px; }
+.bline { white-space: nowrap; display: flex; justify-content: space-between; gap: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.bline .k { color: var(--muted); }
+.bar { position: relative; display: flex; height: 8px; background: var(--line); border-radius: 4px; margin: 3px 0; overflow: hidden; }
 .bar span { display: block; height: 100%; }
-.bar .s1 { background: var(--bar); } .bar .s2 { background: var(--bar2); } .bar .s3 { background: var(--bar3); }
-.marker { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--bad); }
-.legend span { margin-right: 1rem; }
-.over { color: var(--bad); font-weight: 600; }
-.filters { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-bottom: 0.6rem; }
-table { border-collapse: collapse; width: 100%; }
-th, td { text-align: left; vertical-align: top; padding: 0.4rem 0.5rem; border-top: 1px solid var(--line); }
-th { font-size: 0.85rem; white-space: nowrap; }
-th button { border: 0; background: none; font-weight: 600; padding: 0; }
-.badge { display: inline-block; font-size: 0.75rem; border: 1px solid var(--line);
-  border-radius: 10px; padding: 0 0.4rem; margin-left: 0.3rem; color: var(--muted); }
-.tiers button { margin: 0 0.2rem 0.2rem 0; }
-.msg { margin-top: 0.3rem; }
-.msg.done { color: var(--ok); } .msg.refused, .msg.failed, .msg.busy, .msg.blocked { color: var(--bad); }
-.msg.flagged, .msg.confirm_trash, .msg.confirm_replace, .msg.working { color: var(--warn); }
-.panel { margin-top: 0.4rem; padding: 0.4rem 0.6rem; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); }
-.panel label { display: block; margin: 0.2rem 0; }
-pre.skilltext { max-height: 22rem; overflow: auto; white-space: pre-wrap; word-break: break-word;
-  border: 1px solid var(--line); padding: 0.4rem; background: var(--panel); font-size: 0.85rem; }
-ul.plain { margin: 0.2rem 0; padding-left: 1.2rem; }
-input.note { width: 14rem; }
-details summary { cursor: pointer; }
+.bar .s1 { background: var(--installed); } .bar .s2 { background: var(--shelved); } .bar .s3 { background: var(--library); }
+.marker { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--fg); opacity: .7; }
+.sw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 3px; }
+.sw.s1 { background: var(--installed); } .sw.s2 { background: var(--shelved); } .sw.s3 { background: var(--library); }
+.over { color: var(--block); }
 .warnings { color: var(--warn); }
+.muted { color: var(--muted); }
+.small { font-size: 12px; color: var(--muted); }
+.nowrap { white-space: nowrap; }
+nav { display: flex; gap: 2px; }
+button.tab { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; padding: 5px 14px; font-weight: 600; color: var(--muted); }
+button.tab[aria-current="page"] { color: var(--fg); border-bottom-color: var(--accent); }
+.count { font-weight: 400; font-size: 11px; color: var(--muted); margin-left: 4px; }
+.count.bad { color: var(--block); font-weight: 600; }
+.controls, .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
+.spacer { flex: 1; }
+input, select { font: inherit; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--fg); }
+input[type=number] { width: 84px; font-size: 12px; padding: 2px 6px; }
+input[type=checkbox] { padding: 0; }
+button { font: inherit; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--fg); cursor: pointer; }
+button:hover:enabled { border-color: var(--muted); }
+button:disabled { opacity: .5; cursor: default; }
+button.primary { background: var(--accent); color: var(--on-color); border-color: var(--accent); }
+button.sm { font-size: 12px; padding: 2px 8px; }
+button.lk { white-space: nowrap; border: 0; background: transparent; padding: 0; color: var(--accent); font-size: 12px; text-decoration: underline; }
+button.ex { border: 0; background: transparent; padding: 0 4px 0 0; color: var(--muted); font-size: 12px; text-decoration: none; }
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+main { padding: 0 20px 80px; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { position: sticky; top: var(--hh); z-index: 3; background: var(--bg); font-size: 12px; color: var(--muted); font-weight: 600; white-space: nowrap; border-bottom: 0; box-shadow: inset 0 -1px var(--line); }
+th button { border: 0; background: transparent; padding: 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+th.r, td.num { text-align: right; }
+td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+tbody tr:hover td { background: var(--hover); }
+tr.changed td:first-child { box-shadow: inset 3px 0 var(--project); }
+.name { font-weight: 600; white-space: nowrap; }
+.nw { white-space: nowrap; }
+.ell { display: inline-block; vertical-align: bottom; max-width: 330px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desc { max-width: 460px; }
+.dline { display: flex; align-items: baseline; }
+.namecol { width: 36%; }
+.dfull { max-width: 460px; white-space: normal; overflow-wrap: anywhere; }
+.mono, code { font-family: ui-monospace, monospace; font-size: 12px; overflow-wrap: anywhere; }
+code { background: var(--line); padding: 0 4px; border-radius: 3px; }
+.tiers { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.tiers button { border: 0; border-radius: 0; padding: 3px 7px; font-size: 12px; background: transparent; }
+.tiers button + button { border-left: 1px solid var(--line); }
+.tiers button[aria-pressed="true"] { color: var(--on-color); opacity: 1; }
+.tiers button[aria-pressed="true"][data-t="installed"] { background: var(--installed); }
+.tiers button[aria-pressed="true"][data-t="shelved"] { background: var(--shelved); }
+.tiers button[aria-pressed="true"][data-t="library"] { background: var(--library); }
+.tag, .badge { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.badge { margin-left: 6px; }
+.v-pass { border-color: var(--pass); color: var(--pass); }
+.v-warn { border-color: var(--warn); color: var(--warn); }
+.v-block { border-color: var(--block); color: var(--block); }
+.v-incomplete { border-color: var(--incomplete); color: var(--incomplete); }
+.t-real { border-color: var(--warn); color: var(--warn); font-weight: 400; }
+.chip { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--project); color: var(--project); font-weight: 600; }
+.st-active { color: var(--installed); } .st-dormant { color: var(--warn); } .st-unused { color: var(--remove); } .st-new { color: var(--accent); }
+.msg { margin-top: 4px; font-size: 12px; }
+.msg.done { color: var(--pass); } .msg.refused, .msg.failed, .msg.busy, .msg.blocked { color: var(--block); }
+.msg.flagged, .msg.confirm_trash, .msg.confirm_replace, .msg.working { color: var(--warn); }
+.panel { margin-top: 5px; padding: 6px 8px; border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: 6px; background: var(--card); width: 260px; max-width: 100%; font-size: 12px; white-space: normal; }
+.panel p { margin: 3px 0; }
+.panel label { display: block; margin: 4px 0; }
+.panel input, .panel select { font-size: 12px; padding: 2px 6px; max-width: 100%; }
+.panel button { margin: 4px 4px 0 0; font-size: 12px; padding: 2px 8px; }
+pre.skilltext { max-height: 22rem; overflow: auto; white-space: pre-wrap; word-break: break-word; border: 1px solid var(--line); padding: 6px; background: var(--bg); font-size: 12px; }
+ul.plain { margin: 3px 0; padding-left: 18px; }
+input.note { width: 100%; min-width: 120px; font-size: 12px; padding: 3px 6px; }
+.notetxt { font-size: 12px; cursor: pointer; border-bottom: 1px dotted var(--muted); background: transparent; border-top: 0; border-left: 0; border-right: 0; border-radius: 0; padding: 0; text-align: left; }
+details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.shelves { position: absolute; left: 20px; top: 100%; z-index: 12; max-height: 60vh; overflow: auto; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; box-shadow: 0 4px 16px rgba(0,0,0,.2); }
+.shelves table { width: auto; }
+.shelves th { position: static; box-shadow: none; background: transparent; }
+.shelves th, .shelves td { padding: 3px 14px 3px 0; border-bottom: 1px solid var(--line); }
+.group { background: var(--card); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 12px; }
+.group h3 { margin: 0; padding: 8px 12px; font-size: 13px; border-bottom: 1px solid var(--line); display: flex; gap: 8px; align-items: center; }
+.group h3 .small { font-weight: 400; }
+.group ul { margin: 0; padding: 6px 12px 8px 30px; }
+.group li { margin: 5px 0; }
+.group.pass > summary { padding: 8px 12px; font-size: 13px; }
+.group.pass > .inner { padding: 0 12px 4px; }
+.group .more { padding: 0 12px 8px 30px; }
+.pill { font-size: 11px; padding: 0 6px; border-radius: 9px; color: var(--on-color); }
+.pill.problem { background: var(--block); } .pill.note { background: var(--library); } .pill.ok { background: var(--pass); }
+.empty { padding: 28px 8px; text-align: center; color: var(--muted); }
 """
 
 _PAGE_JS = r"""
 'use strict';
 const TIERS = ['installed', 'shelved', 'library'];
+const TIER_ORDER = { installed: 0, shelved: 1, library: 2, leftover: 3 };
+const DESC_CUT = 90;
+const SHELF_LIMIT_WARN = 0.9;
+// Install folders by the harness that reads them (R45a).
+const HARNESS_FOLDERS = [['/.claude/skills', 'Claude Code'], ['/.agents/skills', 'shared']];
+const STATE_TIPS = {
+  new: 'installed under 7 days ago', active: 'used in the last 90 days',
+  dormant: 'used, but not in the last 90 days', unused: 'never used',
+};
 // The token comes in the address once; it moves into this tab's sessionStorage and
 // leaves the address and the history entry, and a reload takes it back from there.
 const token = (() => {
@@ -13762,10 +13820,12 @@ function add(parent, ...kids) {
   return parent;
 }
 function button(label, onClick, opts) {
-  const node = el('button', opts && opts.primary ? 'primary' : '', label);
+  const cls = [opts && opts.primary ? 'primary' : '', opts && opts.cls ? opts.cls : ''].filter(Boolean).join(' ');
+  const node = el('button', cls, label);
   node.type = 'button';
   if (opts && opts.disabled) node.disabled = true;
   if (opts && opts.pressed !== undefined) node.setAttribute('aria-pressed', String(opts.pressed));
+  if (opts && opts.tier) node.dataset.t = opts.tier;
   node.addEventListener('click', onClick);
   return node;
 }
@@ -13774,8 +13834,49 @@ function field(label, input) {
   wrap.append(input);
   return wrap;
 }
-function tokensText(n) { return n === null || n === undefined ? '-' : '~' + n; }
+function fmt(n) { return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0'); }
+function tokensText(n) { return n === null || n === undefined ? '-' : '~' + fmt(n); }
 function dateOf(text) { return text ? text.slice(0, 10) : 'never'; }
+// A description as one line: whitespace folded, cut with an ellipsis (R45a).
+function cutLine(text, max) {
+  const line = String(text || '').replace(/\s+/g, ' ').trim();
+  return line.length > max ? line.slice(0, max - 1).trimEnd() + '\u2026' : line;
+}
+function harnessNames(folders) {
+  const names = folders.map((f) => {
+    const hit = HARNESS_FOLDERS.find(([tail]) => f.endsWith(tail));
+    return hit ? hit[1] : f;
+  });
+  return [...new Set(names)].join(', ');
+}
+function setCount(tab, text, bad) {
+  const node = document.getElementById('c-' + tab);
+  if (!node) return;
+  node.textContent = text;
+  node.className = 'count' + (bad ? ' bad' : '');
+}
+function syncHeaderHeight() {
+  const hdr = document.getElementById('hdr');
+  if (hdr) document.documentElement.style.setProperty('--hh', hdr.offsetHeight + 'px');
+}
+// The line of a description with its expand control; opened, it shows the full text
+// and the skill's folder, which are shown nowhere else (R45a).
+function descBlock(row, st, redraw, prefix) {
+  const open = Boolean(st.open);
+  const box = el('div');
+  const head = el('div', 'dline');
+  const toggle = button(open ? '\u25be' : '\u25b8', () => { st.open = !open; redraw(); }, { cls: 'ex' });
+  toggle.setAttribute('aria-expanded', String(open));
+  toggle.setAttribute('aria-label', (open ? 'hide' : 'show') + ' the full description and the folder of ' + row.name);
+  const line = open ? '' : cutLine(row.description, DESC_CUT);
+  add(head, toggle, el('span', open ? 'small' : 'small ell', [prefix, line].filter(Boolean).join(' \u00b7 ')));
+  box.append(head);
+  if (open) {
+    if (row.description) box.append(el('div', 'small dfull', row.description));
+    box.append(el('div', 'mono muted', row.folder));
+  }
+  return box;
+}
 
 async function api(path, body) {
   const options = { headers: { 'X-Skillm-Token': token } };
@@ -13816,7 +13917,7 @@ function visible(row) {
 }
 const sorters = {
   name: (r) => r.name.toLowerCase(),
-  tier: (r) => r.tier,
+  tier: (r) => (TIER_ORDER[r.tier] === undefined ? 9 : TIER_ORDER[r.tier]),
   suggestion: (r) => r.suggestion || '',
   uses: (r) => r.uses.total,
   last_used: (r) => r.last_used || '',
@@ -13835,15 +13936,15 @@ function sortedRows() {
   });
 }
 
-function skillCell(row) {
-  const cell = el('td');
-  const title = el('div');
-  add(title, el('strong', '', row.name), el('span', 'badge', row.origin));
-  if (row.real_folder) title.append(el('span', 'badge', 'real folder'));
-  if (row.broken) title.append(el('span', 'badge', 'broken'));
+function reviewNameCell(row) {
+  const cell = el('td', 'namecol');
+  const st = stateOf(row.name);
+  const title = el('div', 'name');
+  title.append(el('span', '', row.name));
+  if (row.real_folder) title.append(el('span', 'tag t-real badge', 'real folder'));
+  if (row.broken) title.append(el('span', 'tag v-block badge', 'broken'));
   cell.append(title);
-  if (row.description) cell.append(el('div', 'small', row.description));
-  cell.append(el('div', 'mono muted', row.folder));
+  cell.append(descBlock(row, st, () => refreshRow(row.name), row.origin));
   if (row.conflict) cell.append(el('div', 'small warnings', row.conflict));
   return cell;
 }
@@ -13855,12 +13956,7 @@ function tierCell(row) {
     cell.append(el('div', '', 'leftover'));
     cell.append(button('remove leftover', () => removeLeftover(row), { disabled: working }));
   } else if (!(st.prompt && st.prompt.kind === 'blocked')) {
-    const box = el('div', 'tiers');
-    for (const tier of TIERS) {
-      box.append(button(tier, () => onTier(row, tier), { disabled: working, pressed: row.tier === tier }));
-    }
-    cell.append(box);
-    if (row.shelf) cell.append(el('div', 'small muted', 'shelf: ' + row.shelf));
+    cell.append(tierControl(row, (tier) => onTier(row, tier), working));
   }
   if (st.prompt) cell.append(promptPanel(row, st));
   if (st.message) cell.append(el('div', 'msg ' + (st.status || ''), st.message));
@@ -13954,49 +14050,74 @@ function scanPanel(panel, row, st) {
 }
 
 function buildRow(row) {
-  const tr = el('tr');
+  const tr = el('tr', pinned.has(row.name) ? 'changed' : '');
   const uses = row.uses;
-  add(tr, skillCell(row), tierCell(row),
-    el('td', '', row.suggestion || ''),
-    el('td', '', uses.total + ' (Claude Code ' + uses.claude + ', Codex ' + uses.codex + ')'),
-    el('td', '', dateOf(row.last_used)),
-    el('td', '', row.state));
-  const tokens = el('td', '', tokensText(row.tokens));
+  const suggestion = el('td');
+  if (row.suggestion) suggestion.append(el('span', 'chip', row.suggestion));
+  const used = el('td', 'num', String(uses.total));
+  used.append(el('div', 'small', uses.claude + ' CC \u00b7 ' + uses.codex + ' Cx'));
+  const state = el('td', 'st-' + row.state, row.state);
+  if (STATE_TIPS[row.state]) state.setAttribute('title', STATE_TIPS[row.state]);
+  const tokens = el('td', 'num', tokensText(row.tokens));
   if (row.idle_tokens !== null && row.tier !== 'installed') {
-    tokens.append(el('div', 'small muted', 'idle ' + tokensText(row.idle_tokens)));
+    tokens.append(el('span', 'small', ' (' + tokensText(row.idle_tokens) + ' installed)'));
   }
-  tr.append(tokens);
-  tr.append(installedCell(row));
-  tr.append(noteCell(row));
+  add(tr, reviewNameCell(row), tierCell(row), suggestion, used,
+    el('td', 'small nw', dateOf(row.last_used)), state, tokens, installedCell(row), noteCell(row));
   return tr;
 }
 
 function installedCell(row) {
   const cell = el('td');
-  cell.append(el('div', '', row.installer.name + ', ' + dateOf(row.installed_at)));
-  for (const folder of row.install_folders) cell.append(el('div', 'mono muted', folder));
-  for (const folder of row.leftover_folders) cell.append(el('div', 'mono muted', 'leftover in ' + folder));
+  cell.append(el('div', 'small nw', row.installer.name + ' \u00b7 ' + dateOf(row.installed_at)));
+  if (row.tier === 'shelved') cell.append(el('div', 'small nw', 'via its shelf'));
+  else if (row.install_folders.length) cell.append(el('div', 'small nw', 'in: ' + harnessNames(row.install_folders)));
+  if (row.leftover_folders.length) cell.append(el('div', 'small nw', 'leftover in ' + harnessNames(row.leftover_folders)));
   if (row.installer.evidence) {
-    const details = el('details', 'small');
-    add(details, el('summary', '', 'evidence'), el('div', 'mono', row.installer.evidence));
+    const details = el('details');
+    add(details, el('summary', '', 'evidence'), el('div', 'mono small', row.installer.evidence));
     cell.append(details);
   }
   return cell;
 }
 
+// A note is behind a `+ note` link; a saved one shows as text and opens on a click.
 function noteCell(row) {
   const cell = el('td');
+  const st = stateOf(row.name);
+  if (!st.noteOpen) {
+    const open = () => { st.noteOpen = true; refreshRow(row.name); };
+    if (row.note) {
+      const text = el('button', 'notetxt', row.note);
+      text.type = 'button';
+      text.setAttribute('title', 'click to edit');
+      text.addEventListener('click', open);
+      cell.append(text);
+    } else {
+      cell.append(button('+ note', open, { cls: 'lk' }));
+    }
+    return cell;
+  }
   const input = el('input', 'note');
   input.value = row.note || '';
   input.maxLength = 2000;
+  input.placeholder = 'note';
   input.setAttribute('aria-label', 'note for ' + row.name);
   const status = el('div', 'small muted');
+  const close = () => { st.noteOpen = false; refreshRow(row.name); };
   input.addEventListener('change', async () => {
     const res = await api('/api/note', { name: row.name, text: input.value });
+    if (res.ok && res.json.status === 'done') {
+      row.note = input.value.trim() || null;
+      close();
+      return;
+    }
     status.textContent = showable(res.json && res.json.message ? res.json.message : (res.json && res.json.error) || 'not saved');
-    if (res.ok && res.json.status === 'done') row.note = input.value.trim() || null;
   });
+  input.addEventListener('blur', () => { if (input.value.trim() === (row.note || '')) close(); });
+  input.addEventListener('keydown', (event) => { if (event.key === 'Escape') close(); });
   add(cell, input, status);
+  setTimeout(() => input.focus(), 0);
   return cell;
 }
 
@@ -14021,6 +14142,7 @@ function renderTable() {
     body.append(tr);
   }
   document.getElementById('empty').hidden = shown.length > 0;
+  if (reviewCount) reviewCount.textContent = shown.length + ' of ' + rows.length;
 }
 
 // Changes
@@ -14145,11 +14267,21 @@ function barSegment(cls, width) {
   part.style.width = Math.max(0, Math.min(100, width)) + '%';
   return part;
 }
+function legendItem(cls, text) {
+  const item = el('span', 'nowrap');
+  add(item, el('i', 'sw ' + cls), document.createTextNode(showable(text)));
+  return item;
+}
 function renderListing(listing) {
   const box = document.getElementById('listing');
   box.replaceChildren();
   const known = listing.skills_total_tokens !== null;
-  const scale = Math.max(listing.budget_tokens, known ? Math.max(listing.skills_total_tokens, listing.managed_tokens) : listing.managed_tokens, 1) * 1.1;
+  const listed = known ? Math.max(listing.skills_total_tokens, listing.managed_tokens) : listing.managed_tokens;
+  const scale = Math.max(listing.budget_tokens, listed, 1) * 1.1;
+  const figure = el('span', listing.over_budget ? 'over' : '',
+    tokensText(listed) + ' / ' + tokensText(listing.budget_tokens) + ' \u00b7 ' + Math.round(100 * listed / Math.max(listing.budget_tokens, 1)) + ' %');
+  const title = el('div', 'bline');
+  add(title, el('span', 'k', 'Claude Code skill listing (tokens, estimated)'), figure);
   const bar = el('div', 'bar');
   bar.setAttribute('role', 'img');
   bar.setAttribute('aria-label', 'Claude Code skill listing against its budget');
@@ -14159,45 +14291,77 @@ function renderListing(listing) {
   const marker = el('div', 'marker');
   marker.style.left = (100 * listing.budget_tokens / scale) + '%';
   bar.append(marker);
-  box.append(bar);
-  const legend = el('p', 'legend small');
-  add(legend, el('span', '', 'installed ' + tokensText(listing.installed_tokens)),
-    el('span', '', 'shelves ' + tokensText(listing.shelf_tokens)),
-    el('span', '', known ? 'not managed by skillm ' + tokensText(listing.unmanaged_tokens) : 'the rest is unknown: type the Skills total below'),
+  const legend = el('div', 'small');
+  add(legend, legendItem('s1', 'installed ' + tokensText(listing.installed_tokens) + ' \u00b7 '),
+    legendItem('s2', 'shelves ' + tokensText(listing.shelf_tokens) + ' \u00b7 '),
+    known ? legendItem('s3', 'not managed by skillm ' + tokensText(listing.unmanaged_tokens) + ' \u00b7 ') : el('span', '', 'the rest is unknown: type the Skills total \u00b7 '),
     el('span', '', 'budget ' + tokensText(listing.budget_tokens) + ' (' + listing.budget_percent + ' %)'));
-  box.append(legend);
-  if (listing.over_budget) box.append(el('p', 'over', 'The listing is over the budget.'));
-  if (listing.note) box.append(el('p', 'small warnings', listing.note));
+  add(box, title, bar, legend);
+  if (listing.over_budget) box.append(el('div', 'small over', 'The listing is over the budget.'));
+  if (listing.note) box.append(el('div', 'small warnings', listing.note));
+  renderSide(listing);
+}
+// The right half of the strip: the typed Skills total, the counts, the shelves link
+// and the scan endpoint in small text (R45a).
+function renderSide(listing) {
+  const side = document.getElementById('side');
+  side.replaceChildren();
+  const known = listing.skills_total_tokens !== null;
   const input = el('input');
   input.type = 'number';
   input.min = '0';
-  input.step = '1';
+  input.step = '100';
   if (known) input.value = String(listing.skills_total_tokens);
-  const saved = el('span', 'small muted', known ? 'saved ' + dateOf(listing.typed_on) : 'nothing saved yet');
-  const form = el('p');
-  add(form, field('Skills total from /context (tokens)', input), button('Save', async () => {
+  const saved = el('span', 'small', known ? 'saved ' + dateOf(listing.typed_on) : 'nothing saved yet');
+  const form = el('span', 'small');
+  add(form, field('Skills total from /context', input), el('span', '', ' tokens '), button('Save', async () => {
     const res = await api('/api/listing', { skills_total_tokens: Number.parseInt(input.value, 10) });
     saved.textContent = showable(res.json && (res.json.message || res.json.error) || 'not saved');
     if (res.ok && res.json.status === 'done') refreshSummary();
-  }), saved);
-  box.append(form);
+  }, { cls: 'sm' }), el('span', '', ' '), saved);
+  const count = (tier) => rows.filter((r) => r.tier === tier).length;
+  const counts = el('span', 'small', count('installed') + ' installed \u00b7 ' + count('shelved') + ' shelved \u00b7 ');
+  counts.append(shelvesLink());
+  add(side, form, counts, el('span', 'small', 'Model scans started from this page go to ' + data.scan_endpoint + '.'));
+  syncHeaderHeight();
 }
+let shelvesOpen = false;
+function shelvesLink() {
+  const n = data.topics.length;
+  if (!n) return el('span', '', 'no shelves');
+  const link = button(n + (n === 1 ? ' shelf ' : ' shelves ') + (shelvesOpen ? '\u25be' : '\u25b8'), () => {
+    shelvesOpen = !shelvesOpen;
+    renderSide(data.listing);
+    renderShelves(data.topics);
+  }, { cls: 'lk' });
+  link.setAttribute('aria-expanded', String(shelvesOpen));
+  return link;
+}
+// The topic shelves as a table behind the header link: each form's description
+// length out of the limit (R24h).
 function renderShelves(topics) {
-  const box = document.getElementById('shelves');
+  const box = document.getElementById('shelves-panel');
   box.replaceChildren();
-  if (!topics.length) {
-    box.append(el('p', 'muted', 'No topic shelves yet.'));
-    return;
-  }
-  const list = el('ul', 'plain');
+  box.hidden = !(shelvesOpen && topics.length);
+  if (box.hidden) return;
+  const table = el('table');
+  const head = el('tr');
+  for (const label of ['Shelf', 'Skills', 'Codex, Antigravity', 'Claude Code']) head.append(el('th', '', label));
+  const thead = el('thead');
+  thead.append(head);
+  const body = el('tbody');
   for (const t of topics) {
-    const text = 'shelf-' + t.topic + ': ' + t.skills + ' skills, description '
-      + t.lengths.shared + ' of ' + t.limit + ' characters (Codex, Antigravity), '
-      + t.lengths.claude + ' of ' + t.limit + ' (Claude Code)';
-    const high = Math.max(t.lengths.shared, t.lengths.claude) > t.limit * 0.9;
-    list.append(el('li', high ? 'warnings' : '', text));
+    const tr = el('tr');
+    tr.append(el('td', 'name', 'shelf-' + t.topic), el('td', 'num', String(t.skills)));
+    for (const form of ['shared', 'claude']) {
+      const high = t.lengths[form] > t.limit * SHELF_LIMIT_WARN;
+      tr.append(el('td', 'num' + (high ? ' warnings' : ''), t.lengths[form] + ' of ' + t.limit));
+    }
+    body.append(tr);
   }
-  box.append(list);
+  add(table, thead, body);
+  add(box, el('div', 'small', 'Description length of each shelf, by form, out of the limit'), table);
+  syncHeaderHeight();
 }
 async function refreshSummary() {
   const res = await api('/api/summary');
@@ -14206,19 +14370,22 @@ async function refreshSummary() {
   data.listing = res.json.listing;
   renderListing(data.listing);
   renderShelves(data.topics);
+  setCount('review', String(rows.length));
 }
 
+let reviewCount = null;
 function filterControls() {
   const bar = el('div', 'filters');
   const text = el('input');
   text.type = 'search';
+  text.size = 28;
   text.placeholder = 'filter by text';
-  const choice = (key, label, values) => {
+  const choice = (key, label, any, values) => {
     const select = el('select');
     select.setAttribute('aria-label', label);
-    const any = el('option', '', label + ': any');
-    any.value = '';
-    select.append(any);
+    const first = el('option', '', any);
+    first.value = '';
+    select.append(first);
     for (const v of values) { const o = el('option', '', v); o.value = v; select.append(o); }
     select.addEventListener('change', () => { filters[key] = select.value; changed(); });
     return select;
@@ -14228,11 +14395,12 @@ function filterControls() {
   differs.type = 'checkbox';
   differs.addEventListener('change', () => { filters.differs = differs.checked; changed(); });
   text.addEventListener('input', () => { filters.text = text.value; changed(); });
-  add(bar, text, choice('tier', 'tier', ['installed', 'shelved', 'library', 'leftover']),
-    choice('state', 'state', ['new', 'active', 'dormant', 'unused']),
-    choice('origin', 'origin', [...new Set(['own', 'third-party', ...rows.map((r) => r.origin)])]),
-    choice('installer', 'installer', installers),
-    field('tier differs from the suggestion', differs));
+  reviewCount = el('span', 'small');
+  add(bar, text, choice('tier', 'tier', 'All tiers', ['installed', 'shelved', 'library', 'leftover']),
+    choice('state', 'state', 'Any state', ['new', 'active', 'dormant', 'unused']),
+    choice('origin', 'origin', 'Any origin', [...new Set(['own', 'third-party', ...rows.map((r) => r.origin)])]),
+    choice('installer', 'installer', 'Any installer', installers),
+    field('tier differs from the suggestion', differs), el('span', 'spacer'), reviewCount);
   return bar;
 }
 function changed() {
@@ -14240,13 +14408,14 @@ function changed() {
   renderTable();
 }
 function tableHead() {
-  const cols = [['name', 'Skill'], ['tier', 'Tier'], ['suggestion', 'Suggestion'], ['uses', 'Uses'],
-    ['last_used', 'Last used'], ['state', 'State'], ['tokens', 'Tokens'], ['installed', 'Installed'], ['note', 'Note']];
+  const cols = [['name', 'Skill', false, 'namecol'], ['tier', 'Tier'], ['suggestion', 'Suggestion'], ['uses', 'Uses', true],
+    ['last_used', 'Last used'], ['state', 'State'], ['tokens', 'Tokens', true], ['installed', 'Installed'], ['note', 'Note']];
   const tr = el('tr');
-  for (const [key, label] of cols) {
-    const th = el('th');
+  for (const [key, label, num, cls] of cols) {
+    const th = el('th', [num ? 'r' : '', cls || ''].filter(Boolean).join(' '));
     th.scope = 'col';
-    th.append(button(label + (sortKey === key ? (sortDir < 0 ? ' ▼' : ' ▲') : ''), () => {
+    th.setAttribute('aria-sort', sortKey === key ? (sortDir < 0 ? 'descending' : 'ascending') : 'none');
+    th.append(button(label + (sortKey === key ? (sortDir < 0 ? ' \u25bc' : ' \u25b2') : ''), () => {
       if (sortKey === key) sortDir = -sortDir; else { sortKey = key; sortDir = key === 'tokens' || key === 'uses' || key === 'last_used' ? -1 : 1; }
       buildTable();
     }));
@@ -14267,35 +14436,40 @@ function buildTable() {
   renderTable();
 }
 
+function buildHeader() {
+  const meta = document.getElementById('meta');
+  meta.textContent = showable(data.usage.text);
+  meta.setAttribute('title', showable(data.usage.text));
+  const strip = document.getElementById('strip');
+  strip.replaceChildren();
+  const listing = el('div', 'budget');
+  listing.id = 'listing';
+  const side = el('div', 'side');
+  side.id = 'side';
+  add(strip, listing, side);
+}
+
 function build() {
   const app = document.getElementById('app');
   app.replaceChildren();
-  const usage = el('section');
-  add(usage, el('h2', '', 'Usage'), el('p', '', data.usage.text),
-    el('p', 'small muted', 'Model scans started from this page go to ' + data.scan_endpoint + '.'));
+  buildHeader();
   if (data.warnings.length) {
-    const list = el('ul', 'plain warnings');
+    const list = el('ul', 'plain warnings small');
     for (const w of data.warnings) list.append(el('li', '', w));
-    usage.append(list);
+    app.append(list);
   }
-  if (!data.trash_available) usage.append(el('p', 'warnings', 'No trash-put command: moves that send a real folder to the trash are refused.'));
-  const listing = el('section');
-  listing.id = 'listing';
-  const shelves = el('section');
-  const shelvesBody = el('div');
-  shelvesBody.id = 'shelves';
-  add(shelves, el('h2', '', 'Topic shelves'), shelvesBody);
-  const review = el('section');
+  if (!data.trash_available) app.append(el('p', 'small warnings', 'No trash-put command: moves that send a real folder to the trash are refused.'));
   const holder = el('div');
   holder.id = 'table';
-  const empty = el('p', 'muted', 'No skill matches.');
+  const empty = el('p', 'empty', 'No skill matches.');
   empty.id = 'empty';
   empty.hidden = true;
-  add(review, el('h2', '', 'Review'), filterControls(), holder, empty);
-  add(app, usage, listing, shelves, review);
+  add(app, filterControls(), holder, empty);
   renderListing(data.listing);
   renderShelves(data.topics);
+  setCount('review', String(rows.length));
   buildTable();
+  syncHeaderHeight();
 }
 
 async function done() {
@@ -14338,6 +14512,15 @@ async function load() {
   pinned.clear();
   states.clear();
   build();
+  if (!countsAsked) { countsAsked = true; loadCounts(); }
+}
+// The tab counts need every tab's size, so the page asks once, at the start, for the
+// two other tabs' data and keeps only their counts; opening a tab still reads it fresh.
+let countsAsked = false;
+async function loadCounts() {
+  const [listed, checked] = await Promise.all([api('/api/skills'), api('/api/health')]);
+  if (listed.ok && listed.json && !skillsData) setCount('skills', String(listed.json.skills.length));
+  if (checked.ok && checked.json && !healthData) setHealthCount(checked.json);
 }
 
 
@@ -14459,15 +14642,16 @@ const skillStates = new Map();
 const skillEls = new Map();
 const skillPinned = new Set();
 const skillFilters = { text: '', origin: '', tier: '', scan: '' };
-let skillSort = 'name';
+// The default order: installed, shelved, library, then by name (R45a).
+let skillSort = 'tier';
 let skillDir = 1;
+let skillCount = null;
 const skillSorters = {
   name: (r) => r.name.toLowerCase(),
-  origin: (r) => r.origin,
   source: (r) => r.source.toLowerCase(),
-  tier: (r) => r.tier,
-  idle: (r) => r.idle_tokens,
-  active: (r) => r.active_tokens,
+  tier: (r) => (TIER_ORDER[r.tier] === undefined ? 9 : TIER_ORDER[r.tier]),
+  tokens: (r) => r.active_tokens,
+  desc: (r) => (r.description || '').toLowerCase(),
   vetted: (r) => (r.vetted ? r.vetted.state : ''),
   scan: (r) => scanResult(r),
 };
@@ -14496,19 +14680,20 @@ function sortedSkills() {
     const x = key(a), y = key(b);
     if (x < y) return -skillDir;
     if (x > y) return skillDir;
+    const n = a.name.toLowerCase(), m = b.name.toLowerCase();
+    if (n !== m) return n < m ? -1 : 1;
     return skillKey(a) < skillKey(b) ? -1 : 1;
   });
 }
 function skillRedraw(row) { return () => refreshSkill(row); }
 function skillNameCell(row) {
   const cell = el('td');
-  const title = el('div');
-  title.append(el('strong', '', row.name));
+  const title = el('div', 'name');
+  title.append(el('span', '', row.name));
   if (row.shadowed) title.append(el('span', 'badge', 'shadowed'));
   if (row.link === 'clone') title.append(el('span', 'badge', 'linked to its clone'));
   cell.append(title);
-  if (row.description) cell.append(el('div', 'small', row.description));
-  cell.append(el('div', 'mono muted', row.folder));
+  cell.append(el('div', 'small', row.origin));
   return cell;
 }
 // A library row whose stored scan is `block` shows as blocked from the first load
@@ -14524,19 +14709,29 @@ function skillSyncStoredBlock(row, st) {
   if (stored && !st.prompt && st.status !== 'working') st.prompt = stored;
   else if (!stored && st.prompt && st.prompt.stored) st.prompt = null;
 }
+// The tier control of both tabs: one segmented group, the shelf and a `change` link
+// under it when the skill is shelved (R45a).
+function tierControl(row, onPick, disabled) {
+  const wrap = el('div');
+  const box = el('div', 'tiers');
+  for (const tier of TIERS) {
+    box.append(button(tier, () => onPick(tier), { disabled, pressed: row.tier === tier, tier }));
+  }
+  wrap.append(box);
+  if (row.shelf) {
+    const line = el('div', 'small nw');
+    add(line, el('span', '', 'on ' + (String(row.shelf).startsWith('shelf-') ? '' : 'shelf-') + row.shelf + ' \u00b7 '),
+      button('change', () => onPick('shelved'), { disabled, cls: 'lk' }));
+    wrap.append(line);
+  }
+  return wrap;
+}
 function skillTierCell(row) {
   const cell = el('td');
   const st = skillState(row);
   skillSyncStoredBlock(row, st);
   const blocked = st.prompt && st.prompt.kind === 'blocked';
-  if (!blocked) {
-    const box = el('div', 'tiers');
-    for (const tier of TIERS) {
-      box.append(button(tier, () => onSkillTier(row, tier), { disabled: panelBusy, pressed: row.tier === tier }));
-    }
-    cell.append(box);
-    if (row.shelf) cell.append(el('div', 'small muted', 'shelf: ' + row.shelf));
-  }
+  if (!blocked) cell.append(tierControl(row, (tier) => onSkillTier(row, tier), panelBusy));
   cell.append(outcome(st, skillRedraw(row), {
     shelvePanel: (panel) => skillShelvePanel(panel, row, st),
     undo: (body) => skillChange(row, body, true),
@@ -14608,18 +14803,26 @@ function applySkillRow(row, result) {
   const old = skillStates.get(skillKey(row));
   if (old && skillKey(row) !== skillKey(result.row)) skillStates.set(skillKey(result.row), old);
 }
+function skillSourceCell(row) {
+  const cell = el('td', 'mono', row.source);
+  const commit = row.vetted && row.vetted.commit ? row.vetted.commit.slice(0, 7) : '';
+  if (commit) cell.append(el('div', 'small', 'commit ' + commit));
+  return cell;
+}
 function skillVettedCell(row) {
   const cell = el('td');
   if (!row.clone) {
     cell.append(el('span', 'muted', '-'));
     return cell;
   }
-  cell.append(el('div', 'small muted', 'clone ' + row.clone));
   const v = row.vetted || { state: 'none', commit: null };
-  const commit = v.commit ? ' at ' + v.commit.slice(0, 12) : '';
-  cell.append(el('div', v.state === 'changed' || v.state === 'missing' ? 'warnings' : '', v.state + commit));
+  if (v.state === 'ok') cell.append(el('span', 'tag v-pass', 'ok'));
+  else if (v.state === 'changed') cell.append(el('span', 'tag v-block', 'changed since copy'));
+  else if (v.state === 'missing') cell.append(el('span', 'tag v-block', 'copy missing'));
+  else cell.append(el('span', 'small', 'none'));
+  cell.append(el('div', 'small', 'clone ' + row.clone));
   if (v.state === 'changed' || v.state === 'missing') {
-    cell.append(button('reinstall', () => skillReinstall(row), { disabled: panelBusy }));
+    cell.append(button('Reinstall', () => skillReinstall(row), { disabled: panelBusy, cls: 'rein' }));
   }
   return cell;
 }
@@ -14633,31 +14836,36 @@ function skillScanCell(row) {
   const cell = el('td');
   const scan = row.scan;
   if (!scan) {
-    cell.append(el('span', 'muted', row.clone ? 'not scanned' : '-'));
-  } else {
-    const confirmed = scan.confirmed_at ? ', confirmed ' + dateOf(scan.confirmed_at) : '';
-    cell.append(el('div', '', scan.verdict + ' on ' + dateOf(scan.time) + confirmed));
-    cell.append(el('div', 'small muted', 'result ' + scan.result_id));
-    if (scan.incomplete_reason) cell.append(el('div', 'small', 'reason: ' + scan.incomplete_reason));
-    if (scan.findings.length || scan.notes.length) {
-      const details = el('details', 'small');
-      details.append(el('summary', '', 'findings and notes'));
-      const list = el('ul', 'plain');
-      for (const line of scan.findings) list.append(el('li', '', 'finding: ' + line));
-      for (const line of scan.notes) list.append(el('li', 'muted', 'note: ' + line));
-      details.append(list);
-      cell.append(details);
-    }
+    cell.append(el('span', 'small', row.clone ? 'not scanned yet' : '-'));
+    if (row.rule_scan) cell.append(el('div', 'small', 'rule scan: ' + (row.rule_scan.passed ? 'passed' : 'refused') + ' (' + row.rule_scan.version + ')'));
+    return cell;
   }
-  if (row.rule_scan) cell.append(el('div', 'small muted', 'rule scan: ' + (row.rule_scan.passed ? 'passed' : 'refused') + ' (' + row.rule_scan.version + ')'));
+  const asks = scan.verdict === 'warn' || scan.verdict === 'incomplete';
+  const confirmed = scan.confirmed_at ? ' \u00b7 confirmed ' + dateOf(scan.confirmed_at) : (asks ? ' \u00b7 not confirmed' : '');
+  const line = el('div');
+  add(line, el('span', 'tag v-' + scan.verdict, scan.verdict), el('span', 'small', ' ' + dateOf(scan.time) + confirmed));
+  cell.append(line);
+  if (scan.incomplete_reason) cell.append(el('div', 'small', 'reason: ' + scan.incomplete_reason));
+  const details = el('details');
+  details.open = scan.verdict === 'block';
+  details.append(el('summary', '', scan.findings.length || scan.notes.length ? 'findings and notes' : 'result'));
+  const list = el('ul', 'plain small');
+  list.append(el('li', '', 'result ' + scan.result_id));
+  if (row.rule_scan) list.append(el('li', '', 'rule scan: ' + (row.rule_scan.passed ? 'passed' : 'refused') + ' (' + row.rule_scan.version + ')'));
+  for (const text of scan.findings) list.append(el('li', '', 'finding: ' + text));
+  for (const text of scan.notes) list.append(el('li', '', 'note: ' + text));
+  details.append(list);
+  cell.append(details);
   return cell;
 }
 function buildSkillRow(row) {
-  const tr = el('tr');
-  add(tr, skillNameCell(row), el('td', '', row.origin), el('td', '', row.source),
-    skillTierCell(row), el('td', '', tokensText(row.idle_tokens)),
-    el('td', '', tokensText(row.active_tokens) + (row.tokens_approximate ? ' (from the file size)' : '')),
-    skillVettedCell(row), skillScanCell(row));
+  const tr = el('tr', skillPinned.has(skillKey(row)) ? 'changed' : '');
+  const tokens = el('td', 'num', tokensText(row.idle_tokens) + ' / ' + tokensText(row.active_tokens));
+  if (row.tokens_approximate) tokens.append(el('div', 'small', 'active from the file size'));
+  const desc = el('td', 'desc');
+  desc.append(descBlock(row, skillState(row), skillRedraw(row), ''));
+  add(tr, skillNameCell(row), skillTierCell(row), skillSourceCell(row), skillScanCell(row),
+    skillVettedCell(row), tokens, desc);
   return tr;
 }
 function refreshSkill(row) {
@@ -14681,19 +14889,21 @@ function renderSkillRows() {
     body.append(tr);
   }
   document.getElementById('skill-empty').hidden = shown.length > 0;
+  if (skillCount) skillCount.textContent = shown.length + ' of ' + skillRows.length;
 }
 function skillFilterBar() {
   const bar = el('div', 'filters');
   const text = el('input');
   text.type = 'search';
+  text.size = 30;
   text.placeholder = 'filter by text';
   text.addEventListener('input', () => { skillFilters.text = text.value; skillFiltersChanged(); });
-  const choice = (key, label, counts) => {
+  const choice = (key, label, any, counts) => {
     const select = el('select');
     select.setAttribute('aria-label', label);
-    const any = el('option', '', label + ': any');
-    any.value = '';
-    select.append(any);
+    const first = el('option', '', any);
+    first.value = '';
+    select.append(first);
     for (const value of Object.keys(counts)) {
       const option = el('option', '', value + ' (' + counts[value] + ')');
       option.value = value;
@@ -14703,7 +14913,9 @@ function skillFilterBar() {
     return select;
   };
   const f = skillsData.filters;
-  add(bar, text, choice('origin', 'origin', f.origins), choice('tier', 'tier', f.tiers), choice('scan', 'scan result', f.scans));
+  skillCount = el('span', 'small');
+  add(bar, text, choice('origin', 'origin', 'Any origin', f.origins), choice('tier', 'tier', 'All tiers', f.tiers),
+    choice('scan', 'scan result', 'Any scan result', f.scans), el('span', 'spacer'), skillCount);
   return bar;
 }
 function skillFiltersChanged() {
@@ -14711,14 +14923,15 @@ function skillFiltersChanged() {
   renderSkillRows();
 }
 function skillHead() {
-  const cols = [['name', 'Skill'], ['origin', 'Origin'], ['source', 'Source'], ['tier', 'Tier'],
-    ['idle', 'Idle'], ['active', 'Active'], ['vetted', 'Vetted copy'], ['scan', 'Last scan']];
+  const cols = [['name', 'Skill'], ['tier', 'Tier'], ['source', 'Source'], ['scan', 'Last scan'],
+    ['vetted', 'Vetted copy'], ['tokens', 'Tokens idle / active', true], ['desc', 'Description']];
   const tr = el('tr');
-  for (const [key, label] of cols) {
-    const th = el('th');
+  for (const [key, label, num] of cols) {
+    const th = el('th', num ? 'r' : '');
     th.scope = 'col';
-    th.append(button(label + (skillSort === key ? (skillDir < 0 ? ' ▼' : ' ▲') : ''), () => {
-      if (skillSort === key) skillDir = -skillDir; else { skillSort = key; skillDir = 1; }
+    th.setAttribute('aria-sort', skillSort === key ? (skillDir < 0 ? 'descending' : 'ascending') : 'none');
+    th.append(button(label + (skillSort === key ? (skillDir < 0 ? ' \u25bc' : ' \u25b2') : ''), () => {
+      if (skillSort === key) skillDir = -skillDir; else { skillSort = key; skillDir = key === 'tokens' ? -1 : 1; }
       buildSkillTable();
     }));
     tr.append(th);
@@ -14741,21 +14954,18 @@ function buildSkills() {
   const app = document.getElementById('app');
   app.replaceChildren();
   scanEndpoint = skillsData.scan_endpoint;
-  const section = el('section');
-  add(section, el('h2', '', 'Skills'),
-    el('p', 'small muted', skillRows.length + ' skills. Model scans started from this page go to ' + skillsData.scan_endpoint + '.'));
+  setCount('skills', String(skillRows.length));
   if (skillsData.warnings.length) {
-    const list = el('ul', 'plain warnings');
+    const list = el('ul', 'plain warnings small');
     for (const w of skillsData.warnings) list.append(el('li', '', w));
-    section.append(list);
+    app.append(list);
   }
   const holder = el('div');
   holder.id = 'skill-table';
-  const empty = el('p', 'muted', 'No skill matches.');
+  const empty = el('p', 'empty', 'No skill matches.');
   empty.id = 'skill-empty';
   empty.hidden = true;
-  add(section, skillFilterBar(), holder, empty);
-  app.append(section);
+  add(app, skillFilterBar(), holder, empty);
   buildSkillTable();
 }
 async function loadSkills() {
@@ -14778,6 +14988,9 @@ async function loadSkills() {
 let healthData = null;
 const healthStates = new Map();
 let healthLog = [];
+const HEALTH_SHOWN = 5;
+const healthExpanded = new Set();
+let healthPassOpen = false;
 const GROUP_LABELS = {
   state: 'State files', skills: 'Skills', links: 'Links', library: 'Library', shelves: 'Shelves',
   vetted: 'Vetted copies', duplicates: 'Shared names', leftovers: 'Leftovers',
@@ -14801,22 +15014,72 @@ async function healthChange(item, control) {
   };
   await runChange(st, renderHealth, path, healthControlBody(control), done, control.kind === 'reinstall');
 }
-function healthItem(item, control, fixText) {
+function healthItem(item, control, fixText, mixed) {
   const li = el('li');
   const st = healthState(item);
-  add(li, el('span', 'badge', item.severity), el('span', '', ' ' + item.message));
-  if (fixText) li.append(el('div', 'small muted mono', 'fix: ' + fixText));
-  if (control) li.append(button(control.kind, () => healthChange(item, control), { disabled: panelBusy }));
+  if (mixed) li.append(el('span', 'pill ' + item.severity, item.severity));
+  li.append(el('span', '', (mixed ? ' ' : '') + item.message + ' '));
+  if (control) li.append(button(control.kind === 'reinstall' ? 'Reinstall' : 'Uninstall', () => healthChange(item, control), { disabled: panelBusy, cls: 'sm ' + control.kind }));
+  if (fixText) li.append(el('div', 'small mono', 'fix: ' + fixText));
   li.append(outcome(st, renderHealth));
   return li;
+}
+function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+function setHealthCount(d) {
+  setCount('health', d.problems ? plural(d.problems, 'problem', 'problems') : 'ok', d.problems > 0);
+}
+// One group: its badge, its counts, the first five items and `show all N` for the rest.
+function healthGroup(g, d) {
+  const section = el('div', 'group');
+  const kind = g.problems ? 'problem' : 'note';
+  const head = el('h3');
+  add(head, el('span', 'pill ' + kind, kind), el('span', '', GROUP_LABELS[g.group] || g.group),
+    el('span', 'small', plural(g.problems, 'problem', 'problems') + ', ' + plural(g.notes, 'note', 'notes')));
+  const list = el('ul');
+  const items = [];
+  d.checks.forEach((item, at) => { if (item.group === g.group) items.push([item, d.controls[at], d.fix_texts[at]]); });
+  const all = healthExpanded.has(g.group) || items.length <= HEALTH_SHOWN;
+  for (const [item, control, fixText] of all ? items : items.slice(0, HEALTH_SHOWN)) {
+    list.append(healthItem(item, control, fixText, g.problems > 0 && g.notes > 0));
+  }
+  add(section, head, list);
+  if (items.length > HEALTH_SHOWN) {
+    const more = el('div', 'more');
+    more.append(button(all ? 'show fewer' : 'show all ' + items.length, () => {
+      if (all) healthExpanded.delete(g.group); else healthExpanded.add(g.group);
+      renderHealth();
+    }, { cls: 'lk more-link' }));
+    section.append(more);
+  }
+  return section;
+}
+// The checks that found nothing, folded into one closed list.
+function healthPassing(d) {
+  const found = new Set(d.groups.map((g) => g.group));
+  const passing = Object.keys(GROUP_LABELS).filter((key) => !found.has(key));
+  if (!passing.length) return null;
+  const details = el('details', 'group pass');
+  details.open = healthPassOpen;
+  details.addEventListener('toggle', () => { healthPassOpen = details.open; });
+  details.append(el('summary', '', 'Passing checks (' + passing.length + ')'));
+  const inner = el('div', 'inner');
+  for (const key of passing) {
+    const row = el('p', 'small');
+    add(row, el('span', 'pill ok', 'ok'), el('span', '', ' ' + GROUP_LABELS[key] + ': nothing to report'));
+    inner.append(row);
+  }
+  details.append(inner);
+  return details;
 }
 function renderHealth() {
   const box = document.getElementById('health');
   if (!box) return;
   box.replaceChildren();
   const d = healthData;
-  const summary = el('p', d.problems ? 'over' : '', d.problems + ' problems, ' + d.notes + ' notes');
+  setHealthCount(d);
+  const summary = el('p', 'small', d.problems + ' problems, ' + d.notes + ' notes. Problems make ');
   summary.id = 'health-counts';
+  add(summary, el('code', '', 'skillm doctor'), document.createTextNode(' exit 1; notes do not.'));
   box.append(summary);
   if (healthLog.length) {
     const list = el('ul', 'plain small');
@@ -14824,16 +15087,9 @@ function renderHealth() {
     box.append(list);
   }
   if (!d.checks.length) box.append(el('p', 'muted', 'No problems found.'));
-  for (const g of d.groups) {
-    const section = el('section');
-    add(section, el('h2', '', (GROUP_LABELS[g.group] || g.group) + ' (' + g.problems + ' problems, ' + g.notes + ' notes)'));
-    const list = el('ul', 'plain');
-    d.checks.forEach((item, at) => {
-      if (item.group === g.group) list.append(healthItem(item, d.controls[at], d.fix_texts[at]));
-    });
-    section.append(list);
-    box.append(section);
-  }
+  for (const g of d.groups) box.append(healthGroup(g, d));
+  const passing = healthPassing(d);
+  if (passing) box.append(passing);
 }
 async function refreshHealth() {
   const res = await api('/api/health');
@@ -14854,6 +15110,7 @@ async function loadHealth() {
   healthData = res.json;
   scanEndpoint = healthData.scan_endpoint;
   healthStates.clear();
+  healthExpanded.clear();
   healthLog = [];
   const holder = el('div');
   holder.id = 'health';
@@ -14901,12 +15158,18 @@ DASHBOARD_PAGE = (
     '<meta name="referrer" content="no-referrer">\n'
     "<title>skillm dashboard</title>\n"
     '<style nonce="__NONCE__">' + _PAGE_CSS + "</style>\n</head>\n<body>\n"
-    '<header class="top"><h1>skillm dashboard</h1>'
+    '<header id="hdr"><div class="top"><h1>skillm dashboard</h1>'
+    '<div class="meta" id="meta"></div>'
+    '<button type="button" id="done">Done</button></div>\n'
+    '<div class="strip" id="strip"></div>\n'
     '<nav aria-label="Tabs">'
-    '<button type="button" class="tab" data-tab="review" aria-current="page">Review</button>'
-    '<button type="button" class="tab" data-tab="skills">Skills</button>'
-    '<button type="button" class="tab" data-tab="health">Health</button></nav>'
-    '<button type="button" id="done">Done</button></header>\n'
+    '<button type="button" class="tab" data-tab="review" aria-current="page">'
+    'Review<span class="count" id="c-review"></span></button>'
+    '<button type="button" class="tab" data-tab="skills">'
+    'Skills<span class="count" id="c-skills"></span></button>'
+    '<button type="button" class="tab" data-tab="health">'
+    'Health<span class="count" id="c-health"></span></button></nav>'
+    '<div class="shelves" id="shelves-panel" hidden></div></header>\n'
     '<main id="app"><p id="loading">Loading.</p></main>\n'
     '<script nonce="__NONCE__">' + _PAGE_JS + "</script>\n</body>\n</html>\n"
 )
