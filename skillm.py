@@ -8564,6 +8564,19 @@ class Leftover:
         }
 
 
+def _resolve_entry(entry: Path) -> Path | None:
+    """Where a folder entry points, or None when its links loop on themselves: Python
+    3.12 raises on such a link and 3.14 does not, so the scans skip it either way."""
+    try:
+        resolved = entry.resolve()
+        os.stat(resolved)
+    except RuntimeError:
+        return None
+    except OSError as err:
+        return None if err.errno == errno.ELOOP else resolved
+    return resolved
+
+
 def _leftover_roots() -> list[tuple[str, Path]]:
     """(harness, folder) pairs `skillm` no longer writes: only the Codex home's
     `skills` (R5a); other harness folders are written on request with `--agent`."""
@@ -8594,7 +8607,9 @@ def find_leftovers() -> list[Leftover]:
         for entry in entries:
             if entry.name.startswith(".") or entry.name in IGNORED_DIRS:
                 continue
-            resolved = entry.resolve()
+            resolved = _resolve_entry(entry)
+            if resolved is None:
+                continue
             skill = find_skill(resolved) if resolved.is_dir() else None
             if skill is not None:
                 link = _is_link(entry)
@@ -8715,7 +8730,9 @@ def _install_places(shelf_names: set[str]) -> list[_Place]:
                 entry.name.startswith(SHELF_PREFIX) and not link
             ):
                 continue
-            resolved = entry.resolve()
+            resolved = _resolve_entry(entry)
+            if resolved is None:
+                continue
             if resolved.is_dir():
                 skill = find_skill(resolved)
                 if skill is None:
