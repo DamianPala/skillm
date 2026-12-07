@@ -39,6 +39,7 @@ import time
 import unicodedata
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, closing, contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -6541,6 +6542,37 @@ def require_library_yes(
 # The gate
 
 
+@dataclass
+class ChangeSteps:
+    """What the running dashboard change reports about its work (R24e, D109): each step
+    goes to the page's progress poll and is kept for the result, so a step that ends
+    between two polls is still shown."""
+
+    progress: Progress
+    texts: list[str] = field(default_factory=list)
+    reused: bool = False  # a stored scan stood in for a model call
+
+    def report(self, text: str, reused: bool = False) -> None:
+        self.texts.append(text)
+        self.reused = self.reused or reused
+        self.progress.update(text)
+
+
+_CHANGE_STEPS: ContextVar[ChangeSteps | None] = ContextVar(
+    "skillm_change_steps", default=None
+)
+STEP_SCAN_REUSED = "stored scan reused, nothing sent, no cost"
+SCAN_COST_TEXT = "about 0,22 cent"
+
+
+def report_step(text: str, reused: bool = False) -> None:
+    """Tell the dashboard change that runs on this thread what it is doing now; a
+    command line run has none and this does nothing."""
+    steps = _CHANGE_STEPS.get()
+    if steps is not None:
+        steps.report(text, reused)
+
+
 def _scan_failed(skill: str, cause: object) -> CliError:
     return CliError(
         KIND_SCAN_FAILED,
@@ -6643,8 +6675,11 @@ class _ScanGate:
     def _model_scan(self) -> tuple[ModelScanRecord, bool]:
         stored = self._stored().model_scan
         if stored is not None and self._reusable(stored):
+            report_step(STEP_SCAN_REUSED, reused=True)
             return stored, True
         h = self.hashes
+        endpoint = EU_BASE_URL if self.opts.eu else GLOBAL_BASE_URL
+        report_step(f"scanning with a model, {SCAN_COST_TEXT}, sent to {endpoint}")
         verdict, arms = run_model_scan(self.copy.path, self.opts.eu, h)
         verdict, arms = apply_link_rule(verdict, arms, self.copy)
 
@@ -12295,6 +12330,7 @@ class ChangeResult:
     removed: bool = False  # a leftover that is gone (R24g)
     replaces: str | None = None  # the links a `confirm_replace` question is about
     kept_links: list[str] = field(default_factory=list)  # R52: links added in sources
+    steps: list[str] = field(default_factory=list)  # what the change reported (R24e)
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -12308,6 +12344,7 @@ class ChangeResult:
             "removed": self.removed,
             "replaces": self.replaces,
             "kept_links": self.kept_links,
+            "steps": self.steps,
         }
 
 
@@ -13314,7 +13351,8 @@ def _library_row(prev: Mapping[str, object], folder: str) -> dict[str, object]:
 PROGRESS_REVIEW = "review"  # the tabs whose build reports progress (R45)
 PROGRESS_SKILLS = "skills"
 PROGRESS_HEALTH = "health"
-PROGRESS_TASKS = (PROGRESS_REVIEW, PROGRESS_SKILLS, PROGRESS_HEALTH)
+PROGRESS_CHANGE = "change"  # the step of the running change (R24e)
+PROGRESS_TASKS = (PROGRESS_REVIEW, PROGRESS_SKILLS, PROGRESS_HEALTH, PROGRESS_CHANGE)
 
 
 class _UsageFlight:
@@ -13442,11 +13480,19 @@ class DashboardApp:
                 "the page is stopping" if self.stopping else "another change is running"
             )
             return ChangeResult(ST_BUSY, f"{why}; nothing was changed")
+        steps = ChangeSteps(self.progress[PROGRESS_CHANGE])
+        marker = _CHANGE_STEPS.set(steps)
         try:
             with _click_is_yes():
-                return action()
+                result = action()
         finally:
+            _CHANGE_STEPS.reset(marker)
+            steps.progress.finish()
             self.change_lock.release()
+        result.steps = steps.texts
+        if steps.reused and result.status == ST_DONE:
+            result.message += "; stored scan reused, nothing sent"
+        return result
 
     def _write(self, action: Callable[[], ChangeResult]) -> ChangeResult:
         """A note: a short write under the same lock as the tier changes, so Done waits
@@ -14160,6 +14206,10 @@ code { background: var(--line); padding: 0 4px; border-radius: 3px; }
 .msg { margin-top: 4px; font-size: 12px; max-width: 190px; white-space: normal; overflow-wrap: anywhere; }
 .msg.done { color: var(--pass); } .msg.refused, .msg.failed, .msg.busy, .msg.blocked { color: var(--block); }
 .msg.flagged, .msg.confirm_trash, .msg.confirm_replace, .msg.working { color: var(--warn); }
+.spin { display: inline-block; width: 9px; height: 9px; margin-right: 4px; vertical-align: -1px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite; }
+.secs { margin-left: 4px; color: var(--muted); font-variant-numeric: tabular-nums; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
 .panel { margin-top: 5px; padding: 6px 8px; border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: 6px; background: var(--card); width: 190px; max-width: 100%; font-size: 12px; white-space: normal; }
 .panel p { margin: 3px 0; }
 .panel label { display: block; margin: 4px 0; }
@@ -14390,7 +14440,7 @@ function tierCell(row) {
     cell.append(tierControl(row, (tier) => onTier(row, tier), working));
   }
   if (st.prompt) cell.append(promptPanel(row, st));
-  if (st.message) cell.append(el('div', 'msg ' + (st.status || ''), st.message));
+  if (st.message) cell.append(msgLine(st));
   if (st.notes && st.notes.length) {
     const list = el('ul', 'plain small muted');
     for (const note of st.notes) list.append(el('li', '', note));
@@ -14583,6 +14633,80 @@ function setWorking(on) {
   working = on;
   refreshAll();
 }
+
+// A running change (R24e, D109): the row shows a spinner, the seconds elapsed and the
+// step the server reports. A step stays at least 2 s, and 0,25 s more for each word
+// past 8, before the next step or the result replaces it; steps and the result wait in
+// a queue. The first text is a placeholder and has no minimum.
+const STEP_MIN_MS = 2000;
+const STEP_WORD_MS = 250;
+const STEP_FREE_WORDS = 8;
+const STEP_POLL_MS = 500;
+function stepHold(text) {
+  const words = String(text).trim().split(/\s+/).length;
+  return STEP_MIN_MS + Math.max(0, words - STEP_FREE_WORDS) * STEP_WORD_MS;
+}
+function startWork(st, redraw, scanning) {
+  const work = { queue: [], seen: new Set(), shownAt: 0, hold: 0, timer: null, idle: null, over: false };
+  st.status = 'working';
+  st.message = scanning ? 'Checking the stored scan\u2026' : 'Working\u2026';
+  st.workStart = Date.now();
+  work.pump = () => {
+    clearTimeout(work.timer);
+    work.timer = null;
+    const wait = work.shownAt + work.hold - Date.now();
+    if (wait > 0) {
+      if (work.queue.length || work.idle) work.timer = setTimeout(work.pump, wait);
+      return;
+    }
+    if (work.queue.length) {
+      st.message = work.queue.shift();
+      work.shownAt = Date.now();
+      work.hold = stepHold(st.message);
+      redraw();
+      if (work.queue.length || work.idle) work.timer = setTimeout(work.pump, work.hold);
+    } else if (work.idle) {
+      work.idle();
+    }
+  };
+  work.push = (text) => {
+    if (!text || work.seen.has(text)) return;
+    work.seen.add(text);
+    work.queue.push(text);
+    work.pump();
+  };
+  work.poller = setInterval(async () => {
+    const res = await api('/api/progress?task=change');
+    if (!work.over && res.ok && res.json && res.json.running) work.push(res.json.text);
+  }, STEP_POLL_MS);
+  work.ticker = setInterval(redraw, 1000);
+  return work;
+}
+// The result is in: stop asking, queue the steps it lists, and resolve once the last
+// step has had its time; the seconds keep counting until then.
+function endWork(work, steps) {
+  work.over = true;
+  clearInterval(work.poller);
+  for (const text of steps || []) work.push(text);
+  return new Promise((resolve) => {
+    work.idle = () => {
+      clearInterval(work.ticker);
+      resolve();
+    };
+    work.pump();
+  });
+}
+// One change's message; while it works it carries the spinner and the seconds.
+function msgLine(st) {
+  const cls = 'msg ' + (st.status || '');
+  if (st.status !== 'working') return el('div', cls, st.message);
+  const box = el('div', cls);
+  const spin = el('span', 'spin');
+  spin.setAttribute('aria-hidden', 'true');
+  const seconds = Math.max(0, Math.floor((Date.now() - (st.workStart || Date.now())) / 1000));
+  add(box, spin, el('span', 'step', st.message), el('span', 'secs', seconds + ' s'));
+  return box;
+}
 function textKey(row, scan) {
   return scan.text_id ? 'result:' + scan.text_id : 'folder:' + row.name + ':' + row.folder;
 }
@@ -14621,12 +14745,12 @@ async function request(row, payload, path, isUndo) {
   const st = stateOf(row.name);
   const body = isUndo ? payload : Object.assign({ name: row.name, shown_tier: row.tier, shown_folder: row.folder }, payload);
   const scanning = row.origin === 'third-party' && body.tier !== 'library';
-  st.message = scanning ? 'Working. A third-party skill may be scanned first (a model scan costs about 0,22 cent, sent to ' + data.scan_endpoint + ').' : 'Working.';
-  st.status = 'working';
+  const work = startWork(st, () => refreshRow(row.name), scanning);
   st.prompt = null;
   st.notes = [];
   setWorking(true);
   const res = await api(path || '/api/change', body);
+  await endWork(work, res.json && res.json.steps);
   setWorking(false);
   handle(row, body, res);
 }
@@ -15169,7 +15293,7 @@ function outcome(st, redraw, extra) {
     else if (kind === 'confirm_replace') box.append(replacePanel(panel, st, redraw));
     else box.append(scanBlock(panel, st, redraw));
   }
-  if (st.message) box.append(el('div', 'msg ' + (st.status || ''), st.message));
+  if (st.message) box.append(msgLine(st));
   if (st.notes && st.notes.length) box.append(outcomeNotes(st));
   if (st.undo && extra && extra.undo) box.append(button('undo', () => extra.undo(st.undo), { disabled: panelBusy }));
   if (st.noUndo) box.append(el('div', 'small muted', 'No undo: ' + st.noUndo));
@@ -15177,8 +15301,7 @@ function outcome(st, redraw, extra) {
 }
 const ASKING = ['confirm_replace', 'flagged', 'blocked'];
 async function runChange(st, redraw, path, body, onDone, scanning) {
-  st.message = scanning ? 'Working. A third-party skill may be scanned first (a model scan costs about 0,22 cent, sent to ' + scanEndpoint + ').' : 'Working.';
-  st.status = 'working';
+  const work = startWork(st, redraw, scanning);
   st.prompt = null;
   st.text = null;
   st.notes = [];
@@ -15187,6 +15310,7 @@ async function runChange(st, redraw, path, body, onDone, scanning) {
   panelBusy = true;
   redraw();
   const res = await api(path, body);
+  await endWork(work, res.json && res.json.steps);
   panelBusy = false;
   const result = res.json || {};
   if (!res.ok && !result.status) {
