@@ -12175,10 +12175,12 @@ def _antigravity_newest_row(path: Path) -> tuple[Any, ...] | None:
     sql = "SELECT data FROM gen_metadata WHERE instr(data, ?) > 0"
     with tempfile.TemporaryDirectory(prefix="skillm-antigravity-") as work:
         copy = Path(work) / path.name
-        shutil.copyfile(path, copy)
         wal = path.with_name(path.name + "-wal")
-        if wal.is_file():
+        try:  # the log first: a checkpoint between the two copies then only repeats it
             shutil.copyfile(wal, copy.with_name(copy.name + "-wal"))
+        except FileNotFoundError:
+            pass  # no log, or the app folded it into the database and removed it
+        shutil.copyfile(path, copy)
         connection = sqlite3.connect(f"file:{quote(str(copy))}?mode=ro", uri=True)
         try:
             try:
