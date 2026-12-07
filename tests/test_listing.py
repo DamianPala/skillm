@@ -192,6 +192,42 @@ class TestClaudeCode:
         read = skillm.read_harness_listing("claude")
         assert opened == ["s4"] and read.listing is not None
 
+    def test_an_unchanged_transcript_is_parsed_once_and_a_changed_one_again_r24c(
+        self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = claude_transcript(bare_home, "live", "- one: First\n", age=10)
+        parsed: list[str] = []
+        real = skillm._claude_listing_lines
+        monkeypatch.setattr(
+            skillm,
+            "_claude_listing_lines",
+            lambda p: (parsed.append(p.stem), real(p))[1],
+        )
+        skillm._CLAUDE_LISTING_CACHE.clear()
+        first = skillm.read_harness_listing("claude")
+        second = skillm.read_harness_listing("claude")
+        assert parsed == ["live"]  # the second page load reads no transcript
+        assert second.listing == first.listing and first.listing is not None
+        assert [e.name for e in first.listing.entries] == ["one"]
+        claude_transcript(bare_home, "live", "- one: First\n- two: Second\n", age=20)
+        third = skillm.read_harness_listing("claude")
+        assert parsed == ["live", "live"]
+        assert third.listing is not None
+        assert [e.name for e in third.listing.entries] == ["one", "two"]
+        assert path.is_file()
+
+    def test_a_transcript_of_the_same_size_but_a_newer_time_is_read_again_r24c(
+        self, bare_home: HomeEnv
+    ) -> None:
+        claude_transcript(bare_home, "live", "- aaa: Same size\n", age=10)
+        skillm._CLAUDE_LISTING_CACHE.clear()
+        before = skillm.read_harness_listing("claude").listing
+        claude_transcript(bare_home, "live", "- bbb: Same size\n", age=20)
+        after = skillm.read_harness_listing("claude").listing
+        assert before is not None and after is not None
+        assert [e.name for e in before.entries] == ["aaa"]
+        assert [e.name for e in after.entries] == ["bbb"]
+
     def test_no_transcript_says_no_session_yet_r24c(self, bare_home: HomeEnv) -> None:
         read = skillm.read_harness_listing("claude")
         assert read.listing is None and "no session yet" in (read.message or "")
@@ -277,6 +313,56 @@ class TestAntigravity:
         assert [e.name for e in found.entries] == ["alpha", "browser"]
         assert (db.read_bytes(), db.stat().st_mtime_ns) == before
         assert sorted(p.name for p in db.parent.iterdir()) == ["conv-1.db"]
+
+    def test_a_newest_row_that_lives_only_in_the_wal_is_read_r24c_r28(
+        self, spec_home: HomeEnv
+    ) -> None:
+        folder = spec_home.home / ".gemini" / "antigravity-cli" / "conversations"
+        folder.mkdir(parents=True)
+        db = folder / "live.db"
+        app = sqlite3.connect(db)  # the running app keeps its connection open
+        app.execute("PRAGMA journal_mode=WAL")
+        app.execute("PRAGMA wal_autocheckpoint=0")
+        app.execute("CREATE TABLE gen_metadata (id INTEGER PRIMARY KEY, data BLOB)")
+        app.execute(
+            "INSERT INTO gen_metadata (data) VALUES (?)", (ag_row("old (/o): O"),)
+        )
+        app.commit()
+        app.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        newest = ag_row("fresh (/f/SKILL.md): Only in the log")
+        app.execute("INSERT INTO gen_metadata (data) VALUES (?)", (newest,))
+        app.commit()
+        wal = db.with_name("live.db-wal")
+        assert wal.stat().st_size > 0
+        before = {
+            p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in folder.iterdir()
+        }
+        try:
+            found = skillm.read_harness_listing("antigravity").listing
+            assert found is not None
+            assert [e.name for e in found.entries] == ["fresh"]
+            after = {
+                p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in folder.iterdir()
+            }
+            assert after == before  # the original: no write, no new -shm or journal
+        finally:
+            app.close()
+
+    def test_the_private_copy_is_deleted_after_the_read_r28(
+        self, spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        antigravity_db(spec_home, "conv-1", [ag_row("alpha (/a/SKILL.md): A")])
+        made: list[Path] = []
+        real = skillm.tempfile.TemporaryDirectory
+
+        def tracked(*args: Any, **kwargs: Any) -> Any:
+            directory = real(*args, **kwargs)
+            made.append(Path(directory.name))
+            return directory
+
+        monkeypatch.setattr(skillm.tempfile, "TemporaryDirectory", tracked)
+        assert skillm.read_harness_listing("antigravity").listing is not None
+        assert len(made) == 1 and not made[0].exists()
 
     def test_only_the_gen_metadata_data_column_is_read_r28(
         self, spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch

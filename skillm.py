@@ -12072,18 +12072,31 @@ def _claude_listing_lines(path: Path) -> tuple[list[str], str, datetime | None]:
     return parts, session, when
 
 
+# One parsed transcript per path, valid while its size and modification time stay: a
+# live session's transcript can be large, and the page reads it on every load and
+# refresh (R24c). Kept in memory for the server's life, never on disk.
+_CLAUDE_LISTING_CACHE: dict[str, tuple[int, int, LoggedListing | None]] = {}
+
+
 def read_claude_listing(path: Path) -> LoggedListing | None:
     """R24c: Claude Code's skill listing in one transcript, None when it holds none."""
+    info = os.stat(path)
+    key = str(path)
+    cached = _CLAUDE_LISTING_CACHE.get(key)
+    if cached is not None and cached[:2] == (info.st_size, info.st_mtime_ns):
+        return cached[2]
     parts, session, when = _claude_listing_lines(path)
-    if not parts:
-        return None
-    entries: list[ListingEntry] = []
-    other = 0
-    for content in parts:
-        found, before = _split_entries(content, _CC_ENTRY_RE)
-        entries += found
-        other += before
-    return LoggedListing(entries, other, session, when)
+    listing = None
+    if parts:
+        entries: list[ListingEntry] = []
+        other = 0
+        for content in parts:
+            found, before = _split_entries(content, _CC_ENTRY_RE)
+            entries += found
+            other += before
+        listing = LoggedListing(entries, other, session, when)
+    _CLAUDE_LISTING_CACHE[key] = (info.st_size, info.st_mtime_ns, listing)
+    return listing
 
 
 def _codex_catalog(obj: object) -> str | None:
@@ -12147,21 +12160,40 @@ def _antigravity_list(data: bytes) -> str:
     return "".join(lines)
 
 
-def read_antigravity_listing(path: Path) -> LoggedListing | None:
-    """R24c, R28: the list of available skills in one conversation database, opened
-    read-only and immutable, and only the newest row that holds it is read."""
-    uri = f"file:{quote(str(path))}?mode=ro&immutable=1"
+def _antigravity_newest_row(path: Path) -> tuple[Any, ...] | None:
+    """The newest `gen_metadata` row that holds the marker, read from a private copy.
+
+    The app keeps the database open in WAL mode, and a newest row can live only in the
+    `-wal` file, which a read of the original in `immutable` mode ignores. So the
+    database and its `-wal` file are copied (plain reads: no lock, nothing written to
+    the original, R28) into a folder only this process can enter, the copy is opened
+    read-only, and the folder is deleted after."""
     marker = AG_LISTING_MARKER.encode()
     sql = "SELECT data FROM gen_metadata WHERE instr(data, ?) > 0"
-    connection = sqlite3.connect(uri, uri=True, timeout=1.0)
-    try:
+    with tempfile.TemporaryDirectory(prefix="skillm-antigravity-") as work:
+        copy = Path(work) / path.name
+        shutil.copyfile(path, copy)
+        wal = path.with_name(path.name + "-wal")
+        if wal.is_file():
+            shutil.copyfile(wal, copy.with_name(copy.name + "-wal"))
+        connection = sqlite3.connect(f"file:{quote(str(copy))}?mode=ro", uri=True)
         try:
-            row = connection.execute(sql + " ORDER BY rowid DESC LIMIT 1", (marker,))
-        except sqlite3.OperationalError:
-            row = connection.execute(sql + " LIMIT 1", (marker,))
-        found = row.fetchone()
-    finally:
-        connection.close()
+            try:
+                row = connection.execute(
+                    sql + " ORDER BY rowid DESC LIMIT 1", (marker,)
+                )
+            except sqlite3.OperationalError:
+                row = connection.execute(sql + " LIMIT 1", (marker,))
+            return row.fetchone()
+        finally:
+            connection.close()
+
+
+def read_antigravity_listing(path: Path) -> LoggedListing | None:
+    """R24c, R28: the list of available skills in one conversation database, from a
+    private copy of it (see `_antigravity_newest_row`); only the newest row that holds
+    it is read."""
+    found = _antigravity_newest_row(path)
     if not found or not isinstance(found[0], bytes | str):
         return None
     data = found[0] if isinstance(found[0], bytes) else found[0].encode()
