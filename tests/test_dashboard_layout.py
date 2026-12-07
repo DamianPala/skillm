@@ -252,13 +252,15 @@ class TestShelvesTable:
             assert rows[0] == [
                 "Shelf",
                 "Skills",
-                "Description, Codex and Antigravity",
                 "Description, Claude Code",
+                "Description, Codex and Antigravity",
             ]
             by_name = {r[0]: r for r in rows[1:]}
-            assert by_name["shelf-dense"][2:] == ["990 of 1024", "100 of 1024"]
+            assert by_name["shelf-dense"][2:] == ["100 of 1024", "990 of 1024"]
             assert by_name["shelf-web"][1].startswith("tiny, umber")
-            assert tab_seen["warn"] == ["990 of 1024"]  # over 90 % of the limit
+            assert tab_seen["warn"] == [
+                "990 of 1024"
+            ]  # over 90 % of the limit (Codex form)
             assert tab_seen["before"] is True and tab_seen["header"] == 0
 
     @needs_node
@@ -422,7 +424,8 @@ class TestListingLines:
               name: part(r, 'lname'), fig: byClass(r, 'lfig').map(textOf)[0],
               det: part(r, 'ldet'), sub: byClass(r, 'lsub').map(textOf)[0] || null,
               figClass: byClass(r, 'lfig')[0].className,
-              bar: byClass(r, 'bar')[0].children.length }))));
+              bar: byClass(r, 'bar')[0].children.length,
+              segs: byClass(r, 'bar')[0].children.map((c) => c.className) }))));
             """,
         )
         claude, codex, agy = seen
@@ -436,8 +439,14 @@ class TestListingLines:
         assert "not managed by skillm 7 skills ~600" in claude["det"]
         assert "entries past it get cut" in claude["sub"]
         assert "Refresh" in claude["sub"] and "10 entries" in claude["sub"]
-        assert codex["fig"] == "~1\u00a0000" and codex["bar"] == 2  # yours, the rest
-        assert "yours 3 skills ~400" in codex["det"]
+        assert (
+            codex["fig"] == "~1\u00a0000" and codex["bar"] == 3
+        )  # same parts, no marker
+        assert "installed 2 skills ~300" in codex["det"]
+        assert "shelves 1 skill ~100" in codex["det"]
+        assert "yours" not in codex["det"]
+        assert codex["segs"] == ["s1", "s2", "s3"]  # the colours of Claude Code's bar
+        assert claude["segs"][:3] == ["s1", "s2", "s3"]
         assert "not managed by skillm 7 skills ~600" in codex["det"]
         assert "no known budget" in codex["det"] and codex["sub"] is None
         assert agy["name"] == "Antigravity" and agy["fig"] == "" and agy["bar"] == 0

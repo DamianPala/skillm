@@ -14716,12 +14716,8 @@ function listingBar(line, scale) {
   if (line.state !== 'ok') return bar;
   bar.setAttribute('role', 'img');
   bar.setAttribute('aria-label', line.name + ' skill listing');
-  if (line.budget_tokens) {
-    bar.append(barSegment('s1', 100 * line.installed.tokens / scale));
-    bar.append(barSegment('s2', 100 * line.shelves.tokens / scale));
-  } else {
-    bar.append(barSegment('s1', 100 * yours(line).tokens / scale));
-  }
+  bar.append(barSegment('s1', 100 * line.installed.tokens / scale));
+  bar.append(barSegment('s2', 100 * line.shelves.tokens / scale));
   bar.append(barSegment('s3', 100 * line.other.tokens / scale));
   if (line.budget_tokens) {
     const marker = el('div', 'marker');
@@ -14737,20 +14733,14 @@ function listingDetail(line) {
     return detail;
   }
   const part = (cls, label, g) => swatch(cls, label + ' ' + g.entries + ' ' + (g.entries === 1 ? 'skill ' : 'skills ') + tokensText(g.tokens));
-  if (line.budget_tokens) {
-    add(detail, part('s1', 'installed', line.installed), document.createTextNode(' · '),
-      part('s2', 'shelves', line.shelves), document.createTextNode(' · '),
-      part('s3', 'not managed by skillm', line.other));
-    return detail;
+  // The same parts for every harness (R24c); one without a budget adds that, no limit.
+  add(detail, part('s1', 'installed', line.installed), document.createTextNode(' · '),
+    part('s2', 'shelves', line.shelves), document.createTextNode(' · '),
+    part('s3', 'not managed by skillm', line.other));
+  if (!line.budget_tokens) {
+    detail.append(document.createTextNode(' · session ' + whenText(line.time) + ' · no known budget'));
   }
-  // No budget (Codex, Antigravity): skillm's part as one group, as in the mock-up.
-  add(detail, part('s1', 'yours', yours(line)), document.createTextNode(' · '),
-    part('s3', 'not managed by skillm', line.other),
-    document.createTextNode(' · session ' + whenText(line.time) + ' · no known budget'));
   return detail;
-}
-function yours(line) {
-  return { entries: line.installed.entries + line.shelves.entries, tokens: line.installed.tokens + line.shelves.tokens };
 }
 function listingFigure(line) {
   const fig = el('span', 'lfig');
@@ -14878,7 +14868,7 @@ function shelvesBox(topics) {
   }
   const table = el('table');
   const head = el('tr');
-  const labels = [['Shelf', ''], ['Skills', ''], ['Description, Codex and Antigravity', 'r'], ['Description, Claude Code', 'r']];
+  const labels = [['Shelf', ''], ['Skills', ''], ['Description, Claude Code', 'r'], ['Description, Codex and Antigravity', 'r']];
   for (const [label, cls] of labels) head.append(el('th', cls, label));
   const thead = el('thead');
   thead.append(head);
@@ -14886,7 +14876,7 @@ function shelvesBox(topics) {
   for (const t of topics) {
     const tr = el('tr', shelfFilter() === t.topic ? 'sel' : '');
     tr.append(el('td', 'name', 'shelf-' + t.topic), skillsCell(t));
-    for (const form of ['shared', 'claude']) {
+    for (const form of ['claude', 'shared']) {
       const high = t.lengths[form] > t.limit * SHELF_LIMIT_WARN;
       tr.append(el('td', 'num' + (high ? ' warnings' : ''), t.lengths[form] + ' of ' + t.limit));
     }
