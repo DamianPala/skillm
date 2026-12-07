@@ -10,6 +10,8 @@
 !CLAUDE.md
 !README.md
 !LICENSE
+!docs/
+!docs/**
 !PREFLIGHT.md
 !skillm.py
 !tests/
