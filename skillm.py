@@ -9020,6 +9020,10 @@ class SkillUpdate:
     files: list[str] = field(default_factory=list)  # changed files, from the survey
     notes: list[str] = field(default_factory=list)
     error: CliError | None = None
+    # For the refusal without `--yes` (R46): whether the new files need a paid model
+    # scan, and why, from the stored result alone.
+    paid: bool = True
+    need: str = "needs a paid model scan"
 
     def as_dict(self) -> dict[str, object]:
         data: dict[str, object] = {
@@ -9253,13 +9257,24 @@ def _differs(record: VettedRecord, copy: ScannedCopy) -> bool:
 
 def _compare_vetted(
     clone: str, skill: Skill, record: VettedRecord, commit: str | None
-) -> tuple[bool, list[str]]:
-    """(changed, changed files) of a vetted copy against the clone's files at `commit`
-    (the checked-out one when None)."""
+) -> tuple[bool, list[str], str]:
+    """(changed, changed files, scan fingerprint of the files) of a vetted copy against
+    the clone's files at `commit` (the checked-out one when None)."""
     with make_scanned_copy(skill.path, commit=commit) as copy:
         if not _differs(record, copy):
-            return False, []
-        return True, changed_files(vetted_path(clone, skill.name), copy.path)
+            return False, [], copy.fingerprint
+        files = changed_files(vetted_path(clone, skill.name), copy.path)
+        return True, files, copy.fingerprint
+
+
+def _upstream_need(clone: str, name: str, fingerprint: str) -> tuple[bool, str]:
+    """(paid scan needed, why) for the upstream files of a changed skill, from the
+    stored result alone (R46, R32c); a lock file that cannot be read counts as paid."""
+    try:
+        entry = load_lock().skills.get(lock_key(clone, name))
+    except LockFileError:
+        return True, "needs a paid model scan"
+    return _stored_need(entry.model_scan if entry else None, fingerprint)
 
 
 def _survey_skill(clone: CloneUpdate, name: str, record: VettedRecord) -> SkillUpdate:
@@ -9268,11 +9283,16 @@ def _survey_skill(clone: CloneUpdate, name: str, record: VettedRecord) -> SkillU
     if skill is None:
         return SkillUpdate(name, SKILL_GONE, notes=["not in the clone's files"])
     try:
-        changed, files = _compare_vetted(clone.name, skill, record, clone.upstream)
+        changed, files, fingerprint = _compare_vetted(
+            clone.name, skill, record, clone.upstream
+        )
     except (CopyError, SkillHashError, OSError) as exc:
         note = f"cannot compare with the upstream files yet: {scanner_text(str(exc))}"
         return SkillUpdate(name, SKILL_UNKNOWN, notes=[note])
-    return SkillUpdate(name, SKILL_CHANGED if changed else SKILL_UNCHANGED, files)
+    if not changed:
+        return SkillUpdate(name, SKILL_UNCHANGED, files)
+    paid, need = _upstream_need(clone.name, name, fingerprint)
+    return SkillUpdate(name, SKILL_CHANGED, files, paid=paid, need=need)
 
 
 def _vetted_records(clone: str) -> list[tuple[str, VettedRecord]]:
@@ -9328,7 +9348,7 @@ def _refresh_skill(clone: CloneUpdate, item: SkillUpdate, opts: TargetOptions) -
         record = load_lock().skills[lock_key(clone.name, skill.name)].vetted
         if record is None:
             raise KeyError(skill.name)
-        changed, files = _compare_vetted(clone.name, skill, record, None)
+        changed, files, _ = _compare_vetted(clone.name, skill, record, None)
     except (CopyError, SkillHashError, LockFileError, OSError, KeyError) as exc:
         item.status = SKILL_FAILED
         item.error = CliError(
@@ -9355,18 +9375,26 @@ def _refresh_skill(clone: CloneUpdate, item: SkillUpdate, opts: TargetOptions) -
 
 
 def _update_yes(clones: list[CloneUpdate], opts: TargetOptions) -> None:
-    """R46 for `update`: the skills whose files changed are scanned, which is a paid
-    call; without `--yes` nothing moves (raises `confirmation_required`)."""
-    items = [
-        f"{s.skill} (from {c.name}): {len(s.files)} file(s) changed"
+    """R46 for `update`: the skills whose files changed are scanned again, and only
+    those without a reusable stored result cost a paid call; without `--yes` nothing
+    moves (raises `confirmation_required`)."""
+    changed = [
+        (c, s)
         for c in clones
         for s in c.skills
         if s.status in (SKILL_CHANGED, SKILL_UNKNOWN)
     ]
-    if not items:
+    if not changed:
         return
+    items = [
+        f"{s.skill} (from {c.name}): {len(s.files)} file(s) changed"
+        + ("" if opts.force else f", {s.need}")
+        for c, s in changed
+    ]
+    paid = sum(1 for _, s in changed if s.paid)
     note = (
-        f"{len(items)} skill(s) would be scanned again (OpenRouter, the owner's key)"
+        f"{paid} of {len(changed)} skill(s) need a paid model scan "
+        "(OpenRouter, the owner's key)"
         if not opts.force
         else "--force: no scan, the new files are taken as they are"
     )

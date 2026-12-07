@@ -835,6 +835,52 @@ class TestUpdateRules:
         assert installed_text(home, "delta") == old
         assert (len(gate.scans()), len(gate.rule_scans())) == (scans, rule_scans)
 
+    def test_the_refusal_after_a_confirm_names_the_stored_result_r46(
+        self, home, gate, up, capsys
+    ):
+        install_delta(home, gate)
+        up.change({"delta/SKILL.md": skill_text("delta")})
+        gate.judge("delta", verdict="warn")
+        assert run_update(capsys, "lib", "--yes")[0] == 1  # stores the warn, keeps old
+        assert home.run("confirm", "delta", "--yes").returncode == 0
+        scans = len(gate.scans("delta"))
+        code, _, err = run_update(capsys, "lib")
+        error = last_stderr_object(err)["error"]
+        assert code == 1 and error["kind"] == "confirmation_required"
+        (line,) = error["context"]["would_change"]
+        assert line.startswith("delta (from lib): ")
+        assert "a stored warn covers these files" in line
+        assert "would be scanned again" not in error["context"]["cost"]
+        assert len(gate.scans("delta")) == scans  # a refusal scans nothing
+
+    def test_a_stored_pass_for_the_new_files_is_no_paid_scan_r46(
+        self, home, gate, up, capsys
+    ):
+        install_delta(home, gate)
+        up.change({"delta/SKILL.md": skill_text("delta")})
+        gate.judge("delta", verdict="warn")
+        run_update(capsys, "lib", "--yes")
+        with skillm.locked_lock() as lock:
+            scan = lock.skills["lib/delta"].model_scan
+            assert scan is not None
+            scan.verdict = "pass"
+        code, _, err = run_update(capsys, "lib")
+        error = last_stderr_object(err)["error"]
+        assert code == 1 and error["kind"] == "confirmation_required"
+        assert error["context"]["cost"].startswith("0 of 1 skill(s) need a paid")
+        assert "a stored pass covers these files" in error["context"]["would_change"][0]
+
+    def test_a_changed_skill_without_a_stored_result_is_a_paid_scan_r46(
+        self, home, gate, up, capsys
+    ):
+        install_delta(home, gate)
+        up.change({"delta/SKILL.md": skill_text("delta")})
+        code, _, err = run_update(capsys, "lib")
+        error = last_stderr_object(err)["error"]
+        assert code == 1
+        assert error["context"]["cost"].startswith("1 of 1 skill(s) need a paid")
+        assert "needs a paid model scan" in error["context"]["would_change"][0]
+
     def test_without_a_changed_skill_no_yes_is_needed(self, home, gate, up, capsys):
         install_delta(home, gate)
         up.change({"epsilon/SKILL.md": skill_text("epsilon")})  # not installed
