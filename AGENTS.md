@@ -14,7 +14,7 @@ One file, `skillm.py`, Python 3.12 or later, no dependencies at run time. `READM
 
 ```bash
 uv run --no-project --with pytest pytest -q tests
-ruff check && ruff format --check
+uvx ruff check && uvx ruff format --check
 uv run --no-project --with pytest --with pyright pyright
 ```
 
