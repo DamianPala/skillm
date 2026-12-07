@@ -932,7 +932,8 @@ class TestRound2Download:
         self, monkeypatch: pytest.MonkeyPatch
     ):
         cmd = self._run_capture(monkeypatch)
-        assert cmd[:2] == ["curl", "-q"]
+        assert os.path.isabs(cmd[0]) and os.path.basename(cmd[0]) == "curl"
+        assert cmd[1] == "-q"
         assert "--globoff" in cmd
 
     def test_a_proxy_is_reported_in_verbose_output_without_its_value(

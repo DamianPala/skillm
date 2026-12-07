@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 """Skill manager for AI coding agents.
 
 Manages per-project and global skill installation and the skill library.
@@ -2330,6 +2330,9 @@ def fetch_url_text(url: str) -> tuple[str | None, str]:
     addresses, problem = check_download_host(url)
     if problem:
         return None, problem
+    curl = find_tool("curl")  # never one in the current directory
+    if curl is None:
+        return None, "curl was not found in PATH"
     proxies = _proxy_variables()
     if proxies:
         log.debug(
@@ -2337,7 +2340,7 @@ def fetch_url_text(url: str) -> tuple[str | None, str]:
             "so the address check and pinning do not apply to this download"
         )
     result = subprocess.run(
-        ["curl", "-q", "--globoff", "-sS", "--proto", "=http,https"]
+        [curl, "-q", "--globoff", "-sS", "--proto", "=http,https"]
         + ["--max-redirs", "0"]
         + ["--max-time", "60", "--max-filesize", "1048576"]
         + (["--resolve", _curl_resolve_arg(url, addresses)] if addresses else [])
