@@ -14275,8 +14275,9 @@ const pinned = new Set();
 const states = new Map();
 const rowEls = new Map();
 const filters = { text: '', tier: '', state: '', origin: '', installer: '', shelf: '', differs: false };
-let sortKey = 'tokens';
-let sortDir = -1;
+// The default order: installed, shelved, library, then by name (R45a).
+let sortKey = 'tier';
+let sortDir = 1;
 let working = false;
 let lastTopic = '';
 let skillTexts = new Map();
@@ -14413,7 +14414,9 @@ function sortedRows() {
     const x = key(a), y = key(b);
     if (x < y) return -sortDir;
     if (x > y) return sortDir;
-    return a.name < b.name ? -1 : 1;
+    const n = a.name.toLowerCase(), m = b.name.toLowerCase();
+    if (n !== m) return n < m ? -1 : 1;
+    return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
   });
 }
 
