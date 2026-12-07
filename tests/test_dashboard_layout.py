@@ -71,6 +71,10 @@ const document = {
   documentElement: { style: { setProperty() {} } },
   getElementById: (id) => walk(root).find((x) => x.id === id) || null,
   querySelectorAll: (sel) => (sel === 'nav .tab' ? tabs : []),
+  visibilityState: 'visible',
+  listeners: {},
+  addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
+  fire(type) { return Promise.all((this.listeners[type] || []).map((fn) => fn({}))); },
 };
 const tabs = [];
 function staticNode(parent, tag, id, cls) {
@@ -716,3 +720,62 @@ class TestHealthSummaryPlural:
             """,
         )
         assert seen.startswith("1 problem, 1 note.")
+
+
+class TestReadAgainOnReturn:
+    """Back on the page from another window or tab, the open tab reads its data again,
+    unless a row still shows something a reload would drop (R24a)."""
+
+    def snapshots(self, served: Client, spec_home: HomeEnv) -> dict[str, Any]:
+        cli(spec_home, "install", "alpha")
+        before = fixture_of(served)
+        cli(spec_home, "install", "gamma")
+        before["after"] = fixture_of(served)["/api/data"]
+        before["/api/change"] = {"status": "done", "message": "moved"}
+        return before
+
+    @needs_node
+    def test_a_page_at_rest_reads_the_open_tab_again_r24a(
+        self, served: Client, spec_home: HomeEnv
+    ) -> None:
+        fixture = self.snapshots(served, spec_home)
+        seen = run_page(
+            served,
+            fixture,
+            """
+            const side = () => textOf(document.getElementById('side'));
+            const first = side();
+            FIXTURE['/api/data'] = FIXTURE.after;
+            document.visibilityState = 'hidden'; await document.fire('visibilitychange');
+            const hidden = side();
+            document.visibilityState = 'visible'; await document.fire('visibilitychange');
+            await tick();
+            process.stdout.write(JSON.stringify({ first, hidden, then: side() }));
+            """,
+        )
+        before = installed_count(fixture)
+        assert f"{before} installed" in seen["first"]
+        assert seen["hidden"] == seen["first"]
+        assert f"{before + 1} installed" in seen["then"]
+
+    @needs_node
+    def test_a_row_showing_a_result_keeps_the_page_as_it_is_r24a(
+        self, served: Client, spec_home: HomeEnv
+    ) -> None:
+        fixture = self.snapshots(served, spec_home)
+        seen = run_page(
+            served,
+            fixture,
+            """
+            const row = () => byTag(document.getElementById('rows'), 'tr')
+              .find((r) => textOf(byClass(r, 'name')[0]).startsWith('alpha'));
+            byTag(row(), 'button').find((b) => textOf(b) === 'library').click();
+            await tick();
+            const msg = () => byClass(row(), 'msg').map(textOf).join(' ');
+            const first = msg();
+            await document.fire('visibilitychange'); await tick();
+            process.stdout.write(JSON.stringify({ first, then: msg() }));
+            """,
+        )
+        assert "moved" in seen["first"]
+        assert seen["then"] == seen["first"]

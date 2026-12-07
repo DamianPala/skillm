@@ -15838,6 +15838,21 @@ async function showTab(name) {
 for (const tab of document.querySelectorAll('nav .tab')) {
   tab.addEventListener('click', () => showTab(tab.dataset.tab));
 }
+// A reload clears the rows' states, so it waits while any row holds something the
+// owner would lose: a result, an undo, a question, an open note or description.
+const KEPT_STATE = ['message', 'prompt', 'status', 'undo', 'noUndo', 'noteOpen', 'open', 'text'];
+function pageAtRest() {
+  if (working || panelBusy) return false;
+  return [states, skillStates, healthStates].every((m) =>
+    [...m.values()].every((st) => KEPT_STATE.every((k) => !st[k])));
+}
+let returning = false;
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState !== 'visible' || returning || !pageAtRest()) return;
+  const open = [...document.querySelectorAll('nav .tab')].find((t) => t.getAttribute('aria-current') === 'page');
+  returning = true;
+  try { await tabLoaders[open ? open.dataset.tab : 'review'](); } finally { returning = false; }
+});
 
 document.getElementById('done').addEventListener('click', done);
 load();
