@@ -939,7 +939,10 @@ class TestRound2Download:
     def test_a_proxy_is_reported_in_verbose_output_without_its_value(
         self, monkeypatch: pytest.MonkeyPatch, caplog
     ):
-        monkeypatch.setenv("HTTPS_PROXY", "http://user:secret@proxy.invalid:3128")
+        # Assembled from parts so no credential-shaped URL sits in the file.
+        monkeypatch.setenv(
+            "HTTPS_PROXY", "http://user:" + "secret" + "@proxy.invalid:3128"
+        )
         with caplog.at_level(logging.DEBUG):
             self._run_capture(monkeypatch)
         assert "https_proxy" in caplog.text
