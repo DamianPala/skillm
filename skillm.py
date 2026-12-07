@@ -14164,7 +14164,7 @@ ul.plain { margin: 3px 0; padding-left: 18px; }
 input.note { width: 100%; min-width: 120px; font-size: 12px; padding: 3px 6px; }
 .notetxt { font-size: 12px; cursor: pointer; border-bottom: 1px dotted var(--muted); background: transparent; border-top: 0; border-left: 0; border-right: 0; border-radius: 0; padding: 0; text-align: left; }
 details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
-.shelves { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px 6px; margin: 12px 0 0; }
+.shelves { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px 6px; margin: 0 0 14px; }
 .shelves .cap { margin-bottom: 4px; }
 .shelves th { position: static; box-shadow: none; background: transparent; font-size: 12px; color: var(--muted); font-weight: 600; white-space: nowrap; }
 .shelves td, .shelves th { padding: 4px 14px 4px 0; }
@@ -14710,8 +14710,12 @@ function listingBar(line, scale) {
   if (line.state !== 'ok') return bar;
   bar.setAttribute('role', 'img');
   bar.setAttribute('aria-label', line.name + ' skill listing');
-  bar.append(barSegment('s1', 100 * line.installed.tokens / scale));
-  bar.append(barSegment('s2', 100 * line.shelves.tokens / scale));
+  if (line.budget_tokens) {
+    bar.append(barSegment('s1', 100 * line.installed.tokens / scale));
+    bar.append(barSegment('s2', 100 * line.shelves.tokens / scale));
+  } else {
+    bar.append(barSegment('s1', 100 * yours(line).tokens / scale));
+  }
   bar.append(barSegment('s3', 100 * line.other.tokens / scale));
   if (line.budget_tokens) {
     const marker = el('div', 'marker');
@@ -14727,13 +14731,20 @@ function listingDetail(line) {
     return detail;
   }
   const part = (cls, label, g) => swatch(cls, label + ' ' + g.entries + ' ' + (g.entries === 1 ? 'skill ' : 'skills ') + tokensText(g.tokens));
-  add(detail, part('s1', 'installed', line.installed), document.createTextNode(' · '),
-    part('s2', 'shelves', line.shelves), document.createTextNode(' · '),
-    part('s3', 'not managed by skillm', line.other));
-  if (!line.budget_tokens) {
-    detail.append(document.createTextNode(' · session ' + whenText(line.time) + ' · no known budget'));
+  if (line.budget_tokens) {
+    add(detail, part('s1', 'installed', line.installed), document.createTextNode(' · '),
+      part('s2', 'shelves', line.shelves), document.createTextNode(' · '),
+      part('s3', 'not managed by skillm', line.other));
+    return detail;
   }
+  // No budget (Codex, Antigravity): skillm's part as one group, as in the mock-up.
+  add(detail, part('s1', 'yours', yours(line)), document.createTextNode(' · '),
+    part('s3', 'not managed by skillm', line.other),
+    document.createTextNode(' · session ' + whenText(line.time) + ' · no known budget'));
   return detail;
+}
+function yours(line) {
+  return { entries: line.installed.entries + line.shelves.entries, tokens: line.installed.tokens + line.shelves.tokens };
 }
 function listingFigure(line) {
   const fig = el('span', 'lfig');
@@ -15030,7 +15041,7 @@ function build() {
   shelves.id = 'shelves-box';
   shelfTopics = data.topics;
   shelfFilter = () => filters.shelf;
-  add(app, shelves, filterControls(), holder, empty);
+  add(app, filterControls(), shelves, holder, empty);
   tierCounts = countTiers(rows);
   renderListing(data.listing);
   drawShelves(data.topics);
@@ -15540,7 +15551,7 @@ function buildSkills() {
   shelves.id = 'shelves-box';
   shelfTopics = skillsData.topics;
   shelfFilter = () => skillFilters.shelf;
-  add(app, shelves, skillFilterBar(), holder, empty);
+  add(app, skillFilterBar(), shelves, holder, empty);
   drawShelves(skillsData.topics);
   buildSkillTable();
 }

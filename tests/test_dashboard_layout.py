@@ -436,7 +436,9 @@ class TestListingLines:
         assert "not managed by skillm 7 skills ~600" in claude["det"]
         assert "entries past it get cut" in claude["sub"]
         assert "Refresh" in claude["sub"] and "10 entries" in claude["sub"]
-        assert codex["fig"] == "~1\u00a0000" and codex["bar"] == 3
+        assert codex["fig"] == "~1\u00a0000" and codex["bar"] == 2  # yours, the rest
+        assert "yours 3 skills ~400" in codex["det"]
+        assert "not managed by skillm 7 skills ~600" in codex["det"]
         assert "no known budget" in codex["det"] and codex["sub"] is None
         assert agy["name"] == "Antigravity" and agy["fig"] == "" and agy["bar"] == 0
         assert agy["det"] == "no session yet; open it once, then refresh"
