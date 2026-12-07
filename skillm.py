@@ -10100,8 +10100,8 @@ def _run_installed(item: ApplyItem, options: ApplyOptions) -> SkillResult:
 def _run_shelved(item: ApplyItem, options: ApplyOptions) -> SkillResult:
     name, topic = item.decision.name, str(item.decision.topic)
     result = SkillResult(name)
-    if item.skill is None and not item.needs(ACT_SHELVE):
-        result.notes += item.notes  # a leftover alone: nothing to shelve
+    if item.skill is None and not item.changes:
+        result.notes += item.notes  # a leftover alone: nothing planned, nothing to do
         return result
     scope = resolve_scope(project=False, for_install=False)
     if isinstance(scope, CliError):

@@ -500,6 +500,14 @@ class TestApplyTrash:
         assert left.is_dir() and "old" not in state_entries(own)
         assert actions(own, "old") == []
 
+    def test_a_planned_uninstall_without_a_skill_is_never_reported_done_r27(self, own):
+        link = claude(own, "ghost")
+        link.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(own.home / "nowhere", link)
+        result = apply_args(own, {"ghost": {"decision": SH, "shelf": "web"}}, "--go")
+        failed = json.loads(result.stdout)["failed"]
+        assert failed == 1 or not os.path.lexists(link)  # done, or said it was not
+
 
 # --- apply: the decisions file (R27d) ---
 
