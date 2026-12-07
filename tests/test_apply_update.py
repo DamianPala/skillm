@@ -488,6 +488,18 @@ class TestApplyTrash:
             link.is_symlink()
         )  # `alpha` is a skill: its own tier rules, no leftover change
 
+    def test_a_leftover_only_name_under_shelved_plans_nothing_r27(self, own):
+        left = write_skill(own.home / ".codex" / "skills" / "old", "old", "Old one")
+        plan = json.loads(
+            apply_args(own, {"old": {"decision": SH, "shelf": "web"}}).stdout
+        )
+        assert [c for item in plan["plan"] for c in item["changes"]] == []
+        result = apply_args(own, {"old": {"decision": SH, "shelf": "web"}}, "--go")
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)["failed"] == 0
+        assert left.is_dir() and "old" not in state_entries(own)
+        assert actions(own, "old") == []
+
 
 # --- apply: the decisions file (R27d) ---
 

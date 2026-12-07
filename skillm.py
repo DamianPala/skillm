@@ -9881,7 +9881,7 @@ def _plan_shelved(item: ApplyItem, world: _World) -> None:
         has_real = any(c.action == ACT_TRASH for c in item.changes)
         if not right and not has_real:
             item.notes.append("no skill folder to shelve")
-        needs_shelve = not right
+        needs_shelve = not right and has_real  # a leftover alone has nothing to shelve
     else:
         target = _expected_target(item.skill)
         needs_shelve = (
@@ -10080,6 +10080,9 @@ def _run_installed(item: ApplyItem, options: ApplyOptions) -> SkillResult:
 def _run_shelved(item: ApplyItem, options: ApplyOptions) -> SkillResult:
     name, topic = item.decision.name, str(item.decision.topic)
     result = SkillResult(name)
+    if item.skill is None and not item.needs(ACT_SHELVE):
+        result.notes += item.notes  # a leftover alone: nothing to shelve
+        return result
     scope = resolve_scope(project=False, for_install=False)
     if isinstance(scope, CliError):
         result.error = scope
