@@ -2,9 +2,22 @@
 name = "skillm"
 version = "0.1.0"
 description = "Skill manager for AI coding agents"
+readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [{ name = "Damian Pala" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development",
+]
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/DamianPala/skillm"
+Issues = "https://github.com/DamianPala/skillm/issues"
 
 [project.scripts]
 skillm = "skillm:main"
