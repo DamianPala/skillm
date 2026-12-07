@@ -177,7 +177,3 @@ Output is text at a terminal and JSON when stdout is not a terminal, except `pat
 An error is one JSON object on the last stderr line when `--json` is set or stderr is not a terminal.
 Exit codes: 0 success, 1 failure, 2 usage error.
 `skillm` follows the CLI Design Standard 0.2.0-draft.12; `skillm schema` states the claim and lists every command's inputs and outputs.
-
-## Creating skills
-
-See [creating-skills.md](creating-skills.md) for a guide on writing effective skills.
