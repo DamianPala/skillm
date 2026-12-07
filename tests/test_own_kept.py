@@ -116,6 +116,44 @@ class TestUninstall:
         assert all(os.path.lexists(link) for link in links)  # a link stays
         assert not sources_link(spec_home).exists()
 
+    def test_a_global_uninstall_keeps_nothing_while_a_project_link_stays_r52(
+        self, spec_home: HomeEnv
+    ) -> None:
+        folder = elsewhere(spec_home)
+        links = link_in(spec_home, folder)
+        project = spec_home.home / "proj"
+        (project / ".git").mkdir(parents=True)
+        (project / ".claude" / "skills").mkdir(parents=True)
+        stays = project / ".claude" / "skills" / "customs"
+        os.symlink(folder, stays)
+        done = spec_home.run("uninstall", "customs", cwd=project)
+        assert done.returncode == 0, done.stderr
+        assert "kept_links" not in json.loads(done.stdout)["skills"][0]
+        assert not sources_link(spec_home).exists()
+        assert stays.is_symlink() and not any(os.path.lexists(x) for x in links)
+        last = spec_home.run("uninstall", "customs", "--project", cwd=project)
+        assert last.returncode == 0, last.stderr  # the last link skillm knows of
+        assert is_kept(spec_home, folder)
+
+    def test_a_project_link_in_the_action_log_counts_too_r52(
+        self, spec_home: HomeEnv
+    ) -> None:
+        folder = elsewhere(spec_home)
+        link_in(spec_home, folder)
+        project = spec_home.home / "proj"
+        (project / ".git").mkdir(parents=True)
+        (project / ".claude" / "skills").mkdir(parents=True)
+        os.symlink(folder, project / ".claude" / "skills" / "customs")
+        log_file = spec_home.skillm_dir / "actions.jsonl"
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        record = {"action": "install", "skill": "customs"}
+        record["folder"] = str(project / ".claude" / "skills")
+        log_file.write_text(json.dumps(record) + "\n")
+        done = spec_home.run("uninstall", "customs")  # from the home, not the project
+        assert done.returncode == 0, done.stderr
+        assert "kept_links" not in json.loads(done.stdout)["skills"][0]
+        assert not sources_link(spec_home).exists()
+
     def test_a_dry_run_says_it_would_link_and_writes_nothing_r52(
         self, spec_home: HomeEnv
     ) -> None:
