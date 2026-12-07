@@ -12191,10 +12191,25 @@ def _antigravity_newest_row(path: Path) -> tuple[Any, ...] | None:
             connection.close()
 
 
-def read_antigravity_listing(path: Path) -> LoggedListing | None:
-    """R24c, R28: the list of available skills in one conversation database, from a
-    private copy of it (see `_antigravity_newest_row`); only the newest row that holds
-    it is read."""
+# One result per conversation database: its listing, or None when it holds none. Valid
+# while the size and modification time of the database and of its `-wal` file (absent
+# or present) stay, so a walk back over files without a listing copies none of them
+# again. Kept in memory for the server's life, never on disk (R24c).
+_AntigravityStamp = tuple[tuple[int, int], tuple[int, int] | None]
+_ANTIGRAVITY_LISTING_CACHE: dict[
+    str, tuple[_AntigravityStamp, LoggedListing | None]
+] = {}
+
+
+def _file_stamp(path: Path) -> tuple[int, int] | None:
+    try:
+        info = os.stat(path)
+    except FileNotFoundError:
+        return None
+    return info.st_size, info.st_mtime_ns
+
+
+def _read_antigravity_copy(path: Path) -> LoggedListing | None:
     found = _antigravity_newest_row(path)
     if not found or not isinstance(found[0], bytes | str):
         return None
@@ -12204,6 +12219,22 @@ def read_antigravity_listing(path: Path) -> LoggedListing | None:
         return None
     modified = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
     return LoggedListing(entries, len(AG_LISTING_MARKER) + 1, path.stem, modified)
+
+
+def read_antigravity_listing(path: Path) -> LoggedListing | None:
+    """R24c, R28: the list of available skills in one conversation database, from a
+    private copy of it (see `_antigravity_newest_row`); only the newest row that holds
+    it is read, and a database whose files did not change is not copied again."""
+    db_stamp = _file_stamp(path)
+    if db_stamp is None:
+        raise FileNotFoundError(f"{path} is gone")
+    stamp = (db_stamp, _file_stamp(path.with_name(path.name + "-wal")))
+    cached = _ANTIGRAVITY_LISTING_CACHE.get(str(path))
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    listing = _read_antigravity_copy(path)
+    _ANTIGRAVITY_LISTING_CACHE[str(path)] = (stamp, listing)
+    return listing
 
 
 def _listing_files(harness: str) -> list[_SessionFile]:

@@ -348,6 +348,62 @@ class TestAntigravity:
         finally:
             app.close()
 
+    def count_copies(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        """The files `skillm` copies, by name; a `-wal` that does not exist is no copy."""
+        copied: list[str] = []
+        real = skillm.shutil.copyfile
+
+        def counting(src: Any, dst: Any, **kwargs: Any) -> Any:
+            if Path(src).exists():
+                copied.append(Path(src).name)
+            return real(src, dst, **kwargs)
+
+        monkeypatch.setattr(skillm.shutil, "copyfile", counting)
+        skillm._ANTIGRAVITY_LISTING_CACHE.clear()
+        return copied
+
+    def test_unchanged_databases_are_copied_once_with_and_without_a_list_r24c(
+        self, spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        antigravity_db(spec_home, "has", [ag_row("alpha (/a/SKILL.md): A")], age=10)
+        antigravity_db(spec_home, "none", [b"a row without the marker"], age=20)
+        copied = self.count_copies(monkeypatch)
+        first = skillm.read_harness_listing("antigravity")
+        assert sorted(copied) == ["has.db", "none.db"]  # walked past the newest
+        second = skillm.read_harness_listing("antigravity")
+        assert sorted(copied) == ["has.db", "none.db"]  # nothing copied again
+        assert first.listing is not None and second.listing == first.listing
+        assert [e.name for e in first.listing.entries] == ["alpha"]
+
+    def test_a_change_to_the_wal_copies_the_database_again_r24c(
+        self, spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        folder = spec_home.home / ".gemini" / "antigravity-cli" / "conversations"
+        folder.mkdir(parents=True)
+        db = folder / "live.db"
+        app = sqlite3.connect(db)
+        app.execute("PRAGMA journal_mode=WAL")
+        app.execute("PRAGMA wal_autocheckpoint=0")
+        app.execute("CREATE TABLE gen_metadata (id INTEGER PRIMARY KEY, data BLOB)")
+        insert = "INSERT INTO gen_metadata (data) VALUES (?)"
+        app.execute(insert, (ag_row("one (/o): 1"),))
+        app.commit()
+        aged(db, 100)
+        copied = self.count_copies(monkeypatch)
+        try:
+            first = skillm.read_harness_listing("antigravity").listing
+            assert first is not None and [e.name for e in first.entries] == ["one"]
+            assert copied.count("live.db") == 1 and "live.db-wal" in copied
+            skillm.read_harness_listing("antigravity")
+            assert copied.count("live.db") == 1  # unchanged: no copy
+            app.execute(insert, (ag_row("two (/t): 2"),))
+            app.commit()
+            third = skillm.read_harness_listing("antigravity").listing
+            assert copied.count("live.db") == 2  # the -wal grew: copied again
+            assert third is not None and [e.name for e in third.entries] == ["two"]
+        finally:
+            app.close()
+
     def test_the_private_copy_is_deleted_after_the_read_r28(
         self, spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
     ) -> None:
