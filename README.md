@@ -12,6 +12,10 @@ Status: experimental (version 0.1.0), tested on Linux only.
 uv tool install git+https://github.com/DamianPala/skillm
 ```
 
+The `skillm` package on PyPI is a different project; install this one from GitHub as shown.
+
+Remove it with `uv tool uninstall skillm`. Uninstall or unshelve your skills first if you want the links gone; its state stays in `~/.agents/_skillm/` until you delete that folder.
+
 ## Quick start
 
 Inspect every skill your agents already load and see its estimated token cost without changing any files:
@@ -30,7 +34,7 @@ skillm install code-notes
 ## Requirements
 
 - **Core**: Python 3.12+, `git`, and `uv` (for `uv tool install`, while `skillm.py` itself has no Python runtime dependencies).
-- **Third-party scanning**: `uvx` (runs `cisco-ai-skill-scanner==2.3.2`) and `skilljudge` 0.3.0+ with `OPENROUTER_API_KEY` set in your environment.
+- **Third-party scanning**: `uvx` (runs `cisco-ai-skill-scanner==2.3.2`) and [`skilljudge`](https://github.com/DamianPala/skilljudge) 0.3.0+ (`uv tool install git+https://github.com/DamianPala/skilljudge`) with `OPENROUTER_API_KEY` set in your environment.
 - **Single-file URL downloads**: `curl` (for `skillm add https://.../SKILL.md`).
 - **Safe folder removal**: `trash-put` from `trash-cli` (used instead of `rm` when removing non-symlink skill folders or library clones).
 
