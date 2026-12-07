@@ -2452,7 +2452,8 @@ def plan_local_link(source: Path, force: bool = False) -> CliError | Path:
     if os.path.lexists(link) and not force:
         return CliError(
             KIND_CONFLICT,
-            f"'{name}' already exists in {home_short(sources)}. Use --force to replace it.",
+            f"'{name}' already exists in {home_short(sources)}.",
+            hint="Use --force to replace it.",  # only `add` has --force
         )
     return link
 
@@ -2480,7 +2481,7 @@ def _add_local(path_str: str, force: bool = False) -> int:
         return 1
     link = link_local_folder(source, force)
     if isinstance(link, CliError):
-        log.error(link.message)
+        log.error(f"{link.message} {link.hint or ''}".rstrip())
         return 1
     log.info(f"Linked {link.name} -> {home_short(source)}")
     return 0
@@ -9836,6 +9837,12 @@ def _plan_library(item: ApplyItem, world: _World) -> None:
         text = f"take off the shelf {SHELF_PREFIX}{entry.topic}"
         item.changes.append(PlannedChange(ACT_UNSHELVE, str(entry.folder), text))
     _plan_clear(item, world)
+    removing = [f / name for f in world.folders] + [get_paths().shelf_links / name]
+    kept = keep_own_skill(name, removing, dry_run=True)  # R52: the plan names the link
+    if isinstance(kept, CliError):
+        item.notes.append(f"--go will refuse this: {kept.message}")
+    else:
+        item.notes += [k.text(dry_run=True) for k in kept]
     only_leftover = (
         item.copy_only
         and entry is None

@@ -87,6 +87,7 @@ class TestUninstall:
         done = spec_home.run("uninstall", "customs")
         assert done.returncode == 1
         assert "already exists" in done.stderr and "Nothing was changed" in done.stderr
+        assert "--force" not in done.stderr  # uninstall has no --force
         assert all(os.path.lexists(link) for link in links)
         assert not sources_link(spec_home).is_symlink()
         assert [a for a in action_lines(spec_home) if a["action"] == "uninstall"] == []
@@ -140,6 +141,14 @@ class TestApply:
         assert (
             "kept_links" in done.stdout and str(sources_link(spec_home)) in done.stdout
         )
+
+    def test_the_plan_names_the_link_it_will_add_r52(self, spec_home: HomeEnv) -> None:
+        folder = elsewhere(spec_home)
+        link_in(spec_home, folder)
+        plan = spec_home.run("apply", decisions_file(spec_home, "library"))
+        assert plan.returncode == 0, plan.stderr
+        assert "would link" in plan.stdout and "sources/customs" in plan.stdout
+        assert not sources_link(spec_home).exists()
 
     def test_a_name_clash_refuses_the_decision_and_changes_nothing_r52(
         self, spec_home: HomeEnv
