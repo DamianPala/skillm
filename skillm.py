@@ -2582,12 +2582,9 @@ def _link_candidates(name: str, removing: Sequence[Path]) -> list[Path]:
 
 
 def _still_linked(name: str, folder: Path, gone: set[str]) -> bool:
-    """Whether a link to `folder` stays in an install folder skillm knows (the global
-    ones, those of the current project and the project folders in the action log) or on
-    the shelf."""
+    """Whether a link to `folder` stays in an install folder or on the shelf."""
     paths = get_paths()
-    known, _ = _install_folders_to_check()
-    for root in (r for r in known if r != paths.shelf_links):
+    for root in dict.fromkeys((paths.claude_skills, paths.shared_skills)):
         entry = root / name
         if os.path.abspath(entry) not in gone and _is_link(entry):
             if _same_folder(entry, folder):

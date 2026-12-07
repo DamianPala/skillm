@@ -116,26 +116,7 @@ class TestUninstall:
         assert all(os.path.lexists(link) for link in links)  # a link stays
         assert not sources_link(spec_home).exists()
 
-    def test_a_global_uninstall_keeps_nothing_while_a_project_link_stays_r52(
-        self, spec_home: HomeEnv
-    ) -> None:
-        folder = elsewhere(spec_home)
-        links = link_in(spec_home, folder)
-        project = spec_home.home / "proj"
-        (project / ".git").mkdir(parents=True)
-        (project / ".claude" / "skills").mkdir(parents=True)
-        stays = project / ".claude" / "skills" / "customs"
-        os.symlink(folder, stays)
-        done = spec_home.run("uninstall", "customs", cwd=project)
-        assert done.returncode == 0, done.stderr
-        assert "kept_links" not in json.loads(done.stdout)["skills"][0]
-        assert not sources_link(spec_home).exists()
-        assert stays.is_symlink() and not any(os.path.lexists(x) for x in links)
-        last = spec_home.run("uninstall", "customs", "--project", cwd=project)
-        assert last.returncode == 0, last.stderr  # the last link skillm knows of
-        assert is_kept(spec_home, folder)
-
-    def test_a_project_link_in_the_action_log_counts_too_r52(
+    def test_a_project_link_alone_does_not_keep_the_skill_listed_r52(
         self, spec_home: HomeEnv
     ) -> None:
         folder = elsewhere(spec_home)
@@ -149,10 +130,14 @@ class TestUninstall:
         record = {"action": "install", "skill": "customs"}
         record["folder"] = str(project / ".claude" / "skills")
         log_file.write_text(json.dumps(record) + "\n")
-        done = spec_home.run("uninstall", "customs")  # from the home, not the project
+        done = spec_home.run("uninstall", "customs")  # global; the project link stays
         assert done.returncode == 0, done.stderr
-        assert "kept_links" not in json.loads(done.stdout)["skills"][0]
-        assert not sources_link(spec_home).exists()
+        assert json.loads(done.stdout)["skills"][0]["kept_links"] == [
+            str(sources_link(spec_home))
+        ]
+        assert is_kept(spec_home, folder)
+        info = spec_home.run("info", "customs")  # skillm lists only what sources hold
+        assert info.returncode == 0, info.stderr
 
     def test_a_dry_run_says_it_would_link_and_writes_nothing_r52(
         self, spec_home: HomeEnv
