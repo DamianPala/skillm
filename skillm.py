@@ -19,6 +19,7 @@ import errno
 import hashlib
 import importlib
 import ipaddress
+import itertools
 import json
 import logging
 import os
@@ -28,6 +29,7 @@ import shlex
 import shutil
 import signal
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -35,8 +37,8 @@ import tempfile
 import threading
 import time
 import unicodedata
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import ExitStack, contextmanager
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -45,7 +47,7 @@ if sys.platform != "win32":
     import fcntl
 from pathlib import Path
 from typing import Any, NoReturn, Self
-from urllib.parse import parse_qs, urlparse, urlsplit
+from urllib.parse import parse_qs, quote, urlparse, urlsplit
 
 try:
     import argcomplete  # pyright: ignore[reportMissingImports]  # optional
@@ -132,9 +134,9 @@ class Paths:
         return self.agents / "shelf"
 
     @property
-    def listing(self) -> Path:
-        """The last Skills total typed into the dashboard, with its date (R24c)."""
-        return self.skillm / "listing.json"
+    def antigravity_conversations(self) -> Path:
+        """Antigravity's conversation databases (R24c, read-only)."""
+        return self.home / ".gemini" / "antigravity-cli" / "conversations"
 
     @property
     def usage_cache(self) -> Path:
@@ -883,6 +885,7 @@ _LINK_CALL_SCHEMA: dict[str, object] = {
                     "target": {"type": "string"},
                     "unshelved_from": {"type": "string"},
                     "notes": {"type": "array", "items": {"type": "string"}},
+                    "kept_links": {"type": "array", "items": {"type": "string"}},
                     "links": {"type": "array", "items": _LINK_RESULT_SCHEMA},
                     "error": {
                         "type": "object",
@@ -1705,6 +1708,7 @@ class SkillResult:
     links: list[LinkResult] = field(default_factory=list)
     unshelved_from: str | None = None  # the topic a global install took it off (R11d)
     notes: list[str] = field(default_factory=list)  # scan results, left-out links
+    kept_links: list[str] = field(default_factory=list)  # R52: links added in sources
 
     @property
     def failure(self) -> CliError | None:
@@ -1729,6 +1733,8 @@ class SkillResult:
             data["unshelved_from"] = self.unshelved_from
         if self.notes:
             data["notes"] = list(self.notes)
+        if self.kept_links:
+            data["kept_links"] = list(self.kept_links)
         failure = self.failure
         if failure:
             error: dict[str, object] = {
@@ -2061,6 +2067,20 @@ def cmd_install(args: argparse.Namespace) -> int:
     )
 
 
+def _uninstall_one(name: str, scope: InstallScope, dry_run: bool) -> SkillResult:
+    """Remove the links of one skill; an own skill that would be left with no link
+    outside the sources folder is linked there first (R52)."""
+    kept = keep_own_skill(name, [f / name for f in scope.folders], dry_run)
+    if isinstance(kept, CliError):
+        return SkillResult(name, error=kept)
+    result = SkillResult(
+        name, links=uninstall_from_folders(name, scope.folders, dry_run=dry_run)
+    )
+    result.kept_links = [str(k.link) for k in kept]
+    result.notes += [k.text(dry_run) for k in kept]
+    return result
+
+
 def cmd_uninstall(args: argparse.Namespace) -> int:
     names = list(dict.fromkeys(args.skills))
     unsafe = [n for n in names if not safe_folder_name(n)]
@@ -2076,13 +2096,11 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
     if isinstance(scope, CliError):
         return fail(scope)
     dry_run = run_context().dry_run
-    results = [
-        SkillResult(n, links=uninstall_from_folders(n, scope.folders, dry_run=dry_run))
-        for n in names
-    ]
+    results = [_uninstall_one(n, scope, dry_run) for n in names]
     if not dry_run:  # R9a
         for result in results:
-            result.notes += release_vetted_copies(result.skill)
+            if result.error is None:
+                result.notes += release_vetted_copies(result.skill)
     done = "Would remove" if dry_run else "Removed"
     return _report("uninstall", scope, results, done, (LINK_REMOVED, LINK_WOULD_REMOVE))
 
@@ -2421,24 +2439,50 @@ def _add_git(url: str, force: bool = False) -> int:
     return 0
 
 
+def plan_local_link(source: Path, force: bool = False) -> CliError | Path:
+    """What `add <folder>` checks (R4): the link it would make in the sources folder,
+    or why it cannot. Changes nothing, so R52 can ask before it uninstalls."""
+    name = source.name
+    if not safe_folder_name(name):
+        return CliError(
+            KIND_INVALID_INPUT, f"Cannot make a sources folder name from '{source}'"
+        )
+    sources = get_paths().sources
+    link = sources / name
+    if os.path.lexists(link) and not force:
+        return CliError(
+            KIND_CONFLICT,
+            f"'{name}' already exists in {home_short(sources)}. Use --force to replace it.",
+        )
+    return link
+
+
+def link_local_folder(source: Path, force: bool = False) -> CliError | Path:
+    """What `add <folder>` does (R4): link `source` into the sources folder; the link
+    made, or the error."""
+    link = plan_local_link(source, force)
+    if isinstance(link, CliError):
+        return link
+    sources = get_paths().sources
+    if not _replace_existing(link, source.name, force, home_short(sources)):
+        return CliError(
+            KIND_OPERATION_FAILED, f"'{source.name}' in {home_short(sources)} stays"
+        )
+    sources.mkdir(parents=True, exist_ok=True)
+    _create_link(link, source)
+    return link
+
+
 def _add_local(path_str: str, force: bool = False) -> int:
     source = Path(path_str).expanduser().resolve()
     if not source.is_dir():
         log.error(f"'{path_str}' is not a directory")
         return 1
-
-    name = source.name
-    if not safe_folder_name(name):
-        log.error(f"Cannot make a sources folder name from '{path_str}'")
+    link = link_local_folder(source, force)
+    if isinstance(link, CliError):
+        log.error(link.message)
         return 1
-    sources = get_paths().sources
-    link = sources / name
-    if not _replace_existing(link, name, force, home_short(sources)):
-        return 1
-
-    sources.mkdir(parents=True, exist_ok=True)
-    _create_link(link, source)
-    log.info(f"Linked {name} -> {home_short(source)}")
+    log.info(f"Linked {link.name} -> {home_short(source)}")
     return 0
 
 
@@ -2491,6 +2535,104 @@ def _add_url(url: str, force: bool = False) -> int:
     else:
         log.info(f"Saved to {home_short(target)}/SKILL.md")
     return 0
+
+
+# --- Own skill kept in sources (R52) ---
+# An own skill that is linked into an install folder from a folder skillm does not
+# know would vanish from skillm with its last link. Before `uninstall`, `apply` to
+# `library` or the dashboard's move to `library` removes that link, the folder is
+# linked into the sources folder as `add <folder>` does.
+
+
+@dataclass(frozen=True)
+class KeptLink:
+    """A link `skillm` added (or would add) in the sources folder for R52."""
+
+    link: Path
+    folder: Path
+
+    def text(self, dry_run: bool = False) -> str:
+        verb = "would link" if dry_run else "linked"
+        return (
+            f"{verb} {home_short(self.link)} to {home_short(self.folder)} so skillm "
+            "keeps the skill"
+        )
+
+
+def _link_candidates(name: str, removing: Sequence[Path]) -> list[Path]:
+    """The folders the links in `removing` lead to that are an own skill `name` and
+    outside the skillm folder (library, vetted copies, rescued folder, shelf links)."""
+    inside = Path(os.path.realpath(get_paths().skillm))
+    found: dict[str, Path] = {}
+    for entry in removing:
+        if not _is_link(entry):
+            continue
+        folder = Path(os.path.realpath(entry))
+        skill = find_skill(folder) if folder.is_dir() else None
+        if skill is None or skill.name != name or skill.source == "library":
+            continue
+        if not folder.is_relative_to(inside):
+            found[str(folder)] = folder
+    return list(found.values())
+
+
+def _still_linked(name: str, folder: Path, gone: set[str]) -> bool:
+    """Whether a link to `folder` stays in an install folder or on the shelf."""
+    paths = get_paths()
+    for root in dict.fromkeys((paths.claude_skills, paths.shared_skills)):
+        entry = root / name
+        if os.path.abspath(entry) not in gone and _is_link(entry):
+            if _same_folder(entry, folder):
+                return True
+    state = load_shelf_state()
+    shelved = state.entries.get(name) if isinstance(state, ShelfState) else None
+    entry = paths.shelf_links / name
+    return (
+        shelved is not None
+        and os.path.abspath(entry) not in gone
+        and _same_folder(shelved.folder, folder)
+    )
+
+
+def own_folders_to_keep(name: str, removing: Sequence[Path]) -> list[Path]:
+    """R52: the own skill folders that removing the entries `removing` (install-folder
+    links and the shelf link of `name`) would leave with no link and no place in the
+    sources folder, the rescued folder or the library."""
+    folders = _link_candidates(name, removing)
+    if not folders:
+        return []
+    known = {os.path.realpath(s.path) for s in find_all_by_name(name)}
+    gone = {os.path.abspath(p) for p in removing}
+    return [
+        f for f in folders if str(f) not in known and not _still_linked(name, f, gone)
+    ]
+
+
+def keep_own_skill(
+    name: str, removing: Sequence[Path], dry_run: bool = False
+) -> list[KeptLink] | CliError:
+    """R52: link every own folder the removal would orphan into the sources folder, as
+    `add <folder>` does, before the caller removes anything. When any of those links
+    cannot be made, nothing is changed and the error comes back."""
+    folders = own_folders_to_keep(name, removing)
+    plans: list[KeptLink] = []
+    for folder in folders:
+        link = plan_local_link(folder)
+        if isinstance(link, CliError):
+            return CliError(
+                link.kind,
+                f"'{name}' is linked from {home_short(folder)}, outside the sources "
+                f"folder, and skillm cannot keep it there: {link.message} "
+                "Nothing was changed.",
+            )
+        plans.append(KeptLink(link, folder))
+    if dry_run:
+        return plans
+    for plan in plans:
+        made = link_local_folder(plan.folder)
+        if isinstance(made, CliError):
+            return made
+    return plans
 
 
 # --- Commands: remove ---
@@ -3307,7 +3449,7 @@ def _zstdcat_lines(exe: str, path: Path) -> Iterator[str]:
         raise OSError(f"zstdcat exited {returncode} on {path.name}")
 
 
-def _codex_lines(path: Path) -> Iterator[str]:
+def _codex_lines(path: Path) -> Generator[str, None, None]:
     """Lines of a session, plain or zstd; raises OSError when it cannot be read."""
     if path.suffix != ".zst":
         with open(path, encoding="utf-8", errors="replace") as handle:
@@ -9918,6 +10060,13 @@ def _run_library(item: ApplyItem, options: ApplyOptions) -> SkillResult:
     if isinstance(scope, CliError):
         result.error = scope
         return result
+    shelf_link = get_paths().shelf_links / name
+    kept = keep_own_skill(name, [f / name for f in scope.folders] + [shelf_link])
+    if isinstance(kept, CliError):
+        result.error = kept
+        return result
+    result.kept_links = [str(k.link) for k in kept]
+    result.notes += [k.text() for k in kept]
     if item.needs(ACT_UNSHELVE):
         change = unshelve_skill(name, release=False)
         if isinstance(change, CliError):
@@ -10086,6 +10235,10 @@ register_command_meta(
                             "target": {"type": "string"},
                             "unshelved_from": {"type": "string"},
                             "notes": {"type": "array", "items": {"type": "string"}},
+                            "kept_links": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                            },
                             "links": {"type": "array", "items": _LINK_RESULT_SCHEMA},
                             "error": {
                                 "type": "object",
@@ -11733,6 +11886,335 @@ register_command_meta(
 )
 
 
+# --- Skill listings (R24c, R28) ---
+# What each harness loads of the owner's skills, read from the listing text it logged
+# in its newest session: Claude Code's skill_listing attachment, Codex's "Available
+# skills" catalog, Antigravity's "Available skills:" list in its conversation database.
+# Only the newest file that holds a listing is read, never the whole history, and
+# nothing else is taken from these files.
+
+LISTING_CHARS_PER_PERCENT = 30_000  # R24c: characters of listing per 1 % of the share
+LISTING_DEFAULT_FRACTION = 0.01  # R24c: the share when the setting is unset
+LISTING_SETTING = "skillListingBudgetFraction"
+LISTING_NEAR_BUDGET = 0.9  # from this share of the budget the line warns (R24c)
+LISTING_WALK_LIMIT = 40  # session files tried, newest first, before giving up
+CC_LISTING_TYPE = "skill_listing"
+CX_LISTING_HEADING = "### Available skills"
+CX_LISTING_LINES = 30  # the catalog sits in the first lines of a session
+AG_LISTING_MARKER = "Available skills:"
+LISTING_HARNESSES = (
+    ("claude", "Claude Code"),
+    ("codex", "Codex"),
+    ("antigravity", "Antigravity"),
+)
+_CC_ENTRY_RE = re.compile(r"^- (?P<name>\S+?):(?: |$)", re.MULTILINE)
+_AG_ENTRY_RE = re.compile(r"^- (?P<name>\S+) \(", re.MULTILINE)
+
+
+@dataclass(frozen=True)
+class ListingEntry:
+    """One skill's entry in a logged listing: its name and its size in characters."""
+
+    name: str
+    chars: int
+
+
+@dataclass(frozen=True)
+class LoggedListing:
+    """A harness's listing as the newest session that holds one logged it."""
+
+    entries: list[ListingEntry]
+    other_chars: int  # text that is no entry: the heading, an introduction
+    session: str
+    when: datetime | None
+
+
+@dataclass(frozen=True)
+class ListingRead:
+    """What reading one harness gave: its listing, or why there is none."""
+
+    listing: LoggedListing | None
+    message: str | None = None  # no session yet, no listing found, files skipped
+
+
+def _split_entries(
+    text: str, entry_re: re.Pattern[str]
+) -> tuple[list[ListingEntry], int]:
+    """The entries of `text` and the characters before the first one."""
+    starts = list(entry_re.finditer(text))
+    if not starts:
+        return [], len(text)
+    ends = [m.start() for m in starts[1:]] + [len(text)]
+    entries = [
+        ListingEntry(m.group("name"), end - m.start()) for m, end in zip(starts, ends)
+    ]
+    return entries, starts[0].start()
+
+
+def _claude_listing_lines(path: Path) -> tuple[list[str], str, datetime | None]:
+    """The newest initial listing of a transcript and the additions after it, with the
+    session id and the time of the initial one."""
+    parts: list[str] = []
+    session, when = path.stem, None
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for raw in handle:
+            if CC_LISTING_TYPE not in raw:
+                continue
+            try:
+                obj = json.loads(raw)
+            except ValueError:
+                continue
+            attachment = obj.get("attachment") if isinstance(obj, dict) else None
+            if not isinstance(attachment, dict):
+                continue
+            content = attachment.get("content")
+            if attachment.get("type") != CC_LISTING_TYPE or not isinstance(
+                content, str
+            ):
+                continue
+            if attachment.get("isInitial") is True or not parts:
+                parts, when = [], _parse_time(obj.get(EVENT_TIME_KEY))
+                session = str(obj.get(CC_SESSION_ID_KEY) or path.stem)
+            parts.append(content)
+    return parts, session, when
+
+
+def read_claude_listing(path: Path) -> LoggedListing | None:
+    """R24c: Claude Code's skill listing in one transcript, None when it holds none."""
+    parts, session, when = _claude_listing_lines(path)
+    if not parts:
+        return None
+    entries: list[ListingEntry] = []
+    other = 0
+    for content in parts:
+        found, before = _split_entries(content, _CC_ENTRY_RE)
+        entries += found
+        other += before
+    return LoggedListing(entries, other, session, when)
+
+
+def _codex_catalog(obj: object) -> str | None:
+    """The catalog of one session line: from its heading to the next `### `."""
+    payload = obj.get(CX_PAYLOAD_KEY, obj) if isinstance(obj, dict) else None
+    content = payload.get(CX_CONTENT_KEY) if isinstance(payload, dict) else None
+    for item in content if isinstance(content, list) else []:
+        text = item.get(CX_TEXT_KEY) if isinstance(item, dict) else None
+        if isinstance(text, str) and CX_LISTING_HEADING in text:
+            rest = text[text.index(CX_LISTING_HEADING) :]
+            end = rest.find("\n### ", len(CX_LISTING_HEADING))
+            return rest if end < 0 else rest[: end + 1]
+    return None
+
+
+def read_codex_listing(path: Path) -> LoggedListing | None:
+    """R24c: Codex's catalog of available skills in the first lines of one session."""
+    with closing(_codex_lines(path)) as lines:
+        for raw in itertools.islice(lines, CX_LISTING_LINES):
+            if CX_LISTING_HEADING not in raw:
+                continue
+            try:
+                obj = json.loads(raw)
+            except ValueError:
+                continue
+            catalog = _codex_catalog(obj)
+            if catalog is None:
+                continue
+            entries, other = _split_entries(catalog, _CC_ENTRY_RE)
+            when = (
+                _parse_time(obj.get(EVENT_TIME_KEY)) if isinstance(obj, dict) else None
+            )
+            session = path.name.removesuffix(".zst").removesuffix(".jsonl")
+            return LoggedListing(entries, other, session, when)
+    return None
+
+
+def _antigravity_list(data: bytes) -> str:
+    """The list that follows `Available skills:` in one row: the lines that start with
+    `- `, each cut at the first control character (the row is binary around its text)."""
+    text = data.decode("utf-8", errors="replace")
+    start = text.find(AG_LISTING_MARKER)
+    if start < 0:
+        return ""
+    lines: list[str] = []
+    for line in text[start + len(AG_LISTING_MARKER) :].split("\n"):
+        cut = re.search(r"[\x00-\x08\x0b-\x1f]", line)
+        line = line[: cut.start()] if cut else line
+        if line.startswith("- "):
+            lines.append(line + "\n")
+        elif lines or line.strip():
+            break
+        if cut:
+            break
+    return "".join(lines)
+
+
+def read_antigravity_listing(path: Path) -> LoggedListing | None:
+    """R24c, R28: the list of available skills in one conversation database, opened
+    read-only and immutable, and only the newest row that holds it is read."""
+    uri = f"file:{quote(str(path))}?mode=ro&immutable=1"
+    marker = AG_LISTING_MARKER.encode()
+    sql = "SELECT data FROM gen_metadata WHERE instr(data, ?) > 0"
+    connection = sqlite3.connect(uri, uri=True, timeout=1.0)
+    try:
+        try:
+            row = connection.execute(sql + " ORDER BY rowid DESC LIMIT 1", (marker,))
+        except sqlite3.OperationalError:
+            row = connection.execute(sql + " LIMIT 1", (marker,))
+        found = row.fetchone()
+    finally:
+        connection.close()
+    if not found or not isinstance(found[0], bytes | str):
+        return None
+    data = found[0] if isinstance(found[0], bytes) else found[0].encode()
+    entries, _ = _split_entries(_antigravity_list(data), _AG_ENTRY_RE)
+    if not entries:
+        return None
+    modified = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+    return LoggedListing(entries, len(AG_LISTING_MARKER) + 1, path.stem, modified)
+
+
+def _listing_files(harness: str) -> list[_SessionFile]:
+    paths = get_paths()
+    if harness == "claude":
+        files = _session_files(paths.claude_config, ("projects/*/*.jsonl",))
+    elif harness == "codex":
+        files = _session_files(paths.codex_home, CODEX_SESSION_GLOBS)
+    else:
+        files = _session_files(paths.antigravity_conversations, ("*.db",))
+    return sorted(files, key=lambda f: f.mtime_ns, reverse=True)
+
+
+_LISTING_READERS: dict[str, Callable[[Path], LoggedListing | None]] = {
+    "claude": read_claude_listing,
+    "codex": read_codex_listing,
+    "antigravity": read_antigravity_listing,
+}
+
+
+def read_harness_listing(harness: str) -> ListingRead:
+    """The listing of the newest session file that holds one, walking back by
+    modification time; a file that cannot be read is skipped and said so."""
+    files = _listing_files(harness)
+    if not files:
+        return ListingRead(None, "no session yet; open it once, then refresh")
+    skipped = 0
+    tried = files[:LISTING_WALK_LIMIT]
+    for file in tried:
+        try:
+            found = _LISTING_READERS[harness](file.path)
+        except (OSError, EOFError, ValueError, sqlite3.Error):
+            skipped += 1
+            continue
+        if found is None:
+            continue
+        if found.when is None:
+            found = replace(found, when=file.modified)
+        note = f"{skipped} unreadable file(s) skipped" if skipped else None
+        return ListingRead(found, note)
+    why = f"no skill listing in its newest {len(tried)} session file(s)"
+    if skipped:
+        why += f"; {skipped} could not be read"
+    return ListingRead(None, why)
+
+
+def read_listings() -> dict[str, ListingRead]:
+    """Every harness's listing, read now (R24c)."""
+    return {key: read_harness_listing(key) for key, _ in LISTING_HARNESSES}
+
+
+def _budget_fraction() -> tuple[float, str | None]:
+    """The share of the context the listing may use, from Claude Code's user settings
+    (R24c, R28: only this key is read), and a note when the setting is unusable."""
+    data, problem = read_untrusted_json(get_paths().claude_config / "settings.json")
+    if problem:
+        return LISTING_DEFAULT_FRACTION, f"{problem}; the default budget of 1 % is used"
+    value = data.get(LISTING_SETTING) if isinstance(data, dict) else None
+    if value is None:
+        return LISTING_DEFAULT_FRACTION, None
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not 0 < value <= 1
+    ):
+        return LISTING_DEFAULT_FRACTION, (
+            f"{LISTING_SETTING} is not a share between 0 and 1; the default budget "
+            "of 1 % is used"
+        )
+    return float(value), None
+
+
+def _managed_names(rows: Sequence[Mapping[str, Any]], harness: str) -> set[str]:
+    """The skills `skillm` installed into the folder `harness` reads (R24c)."""
+    paths = get_paths()
+    folder = str(paths.claude_skills if harness == "claude" else paths.shared_skills)
+    return {
+        r["name"]
+        for r in rows
+        if r["tier"] == TIER_INSTALLED and folder in r["install_folders"]
+    }
+
+
+def _listing_line(
+    harness: str, label: str, read: ListingRead, managed: set[str]
+) -> dict[str, object]:
+    line: dict[str, object] = {
+        "harness": harness,
+        "name": label,
+        "message": read.message,
+    }
+    found = read.listing
+    if found is None:
+        return {**line, "state": "none"}
+    groups = {"installed": [0, 0], "shelves": [0, 0], "other": [0, found.other_chars]}
+    for entry in found.entries:
+        if entry.name in managed:
+            kind = "installed"
+        elif entry.name.startswith(SHELF_PREFIX):
+            kind = "shelves"
+        else:
+            kind = "other"
+        groups[kind][0] += 1
+        groups[kind][1] += entry.chars
+    chars = sum(c for _, c in groups.values())
+    line.update(
+        state="ok",
+        session=found.session,
+        time=found.when.isoformat() if found.when else None,
+        entries=len(found.entries),
+        chars=chars,
+        tokens=chars // CHARS_PER_TOKEN,
+        **{
+            key: {"entries": n, "tokens": c // CHARS_PER_TOKEN}
+            for key, (n, c) in groups.items()
+        },
+    )
+    return line
+
+
+def listing_document(
+    rows: Sequence[Mapping[str, Any]], reads: Mapping[str, ListingRead]
+) -> dict[str, object]:
+    """The listing lines of R24c, one per harness, in estimated tokens; Claude Code's
+    also against its budget."""
+    lines = [
+        _listing_line(key, label, reads[key], _managed_names(rows, key))
+        for key, label in LISTING_HARNESSES
+        if key in reads
+    ]
+    fraction, note = _budget_fraction()
+    budget_chars = int(LISTING_CHARS_PER_PERCENT * fraction * 100)
+    for line in lines:
+        if line["harness"] != "claude":
+            continue
+        line["budget_tokens"] = budget_chars // CHARS_PER_TOKEN
+        line["budget_percent"] = round(fraction * 100, 3)
+        chars = line.get("chars")
+        used = chars if isinstance(chars, int) else 0
+        line["over_budget"] = used > budget_chars
+        line["near_budget"] = used >= LISTING_NEAR_BUDGET * budget_chars
+    return {"lines": lines, "note": note}
+
+
 # --- Dashboard ---
 # The page server (R23, R23b) and every change the Review tab can make (R24 to R24h,
 # R45). The logic is here and in the install, shelf and scan-gate functions it calls;
@@ -11750,11 +12232,6 @@ DASHBOARD_DESCRIPTION_MAX = 4096  # characters of a description in a row
 DASHBOARD_MAX_CONNECTIONS = 16  # open connections at once; more are closed at once
 DASHBOARD_REQUEST_SECONDS = 10.0  # the whole time for a request's headers and body
 DASHBOARD_FORCE_SECONDS = 30.0  # Ctrl+C presses force an exit only after this long
-DASHBOARD_TOTAL_MAX = 10_000_000  # tokens: the largest Skills total accepted
-LISTING_VERSION = 1  # listing.json: {"version": 1, "skills_total_tokens": n, "date": s}
-LISTING_CHARS_PER_PERCENT = 30_000  # R24c: characters of listing per 1 % of the share
-LISTING_DEFAULT_FRACTION = 0.01  # R24c: the share when the setting is unset
-LISTING_SETTING = "skillListingBudgetFraction"
 TIERS = (TIER_INSTALLED, TIER_SHELVED, TIER_LIBRARY)
 _RESULT_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 _TEXT_ID_RE = re.compile(r"^(rule-)?[0-9a-f]{12}$")  # a result id, or a rule refusal
@@ -11804,6 +12281,7 @@ class ChangeResult:
     row: dict[str, object] | None = None
     removed: bool = False  # a leftover that is gone (R24g)
     replaces: str | None = None  # the links a `confirm_replace` question is about
+    kept_links: list[str] = field(default_factory=list)  # R52: links added in sources
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -11816,6 +12294,7 @@ class ChangeResult:
             "row": self.row,
             "removed": self.removed,
             "replaces": self.replaces,
+            "kept_links": self.kept_links,
         }
 
 
@@ -12119,12 +12598,22 @@ def _to_library(
     early = _trash_gate(req, real) if real else None
     if early:
         return early
+    leaving = [p.entry for p in places if p.kind in (TIER_INSTALLED, TIER_SHELVED)]
+    kept = keep_own_skill(req.name, leaving)  # R52
+    if isinstance(kept, CliError):
+        return _error_result(kept, None)
     notes: list[str] = []
     failed = _leave_places(req, places, notes)
     if failed:
         return failed
     notes += release_vetted_copies(req.name)
-    result = ChangeResult(ST_DONE, f"'{req.name}' is in the library", notes=notes)
+    message = f"'{req.name}' is in the library"
+    if kept:
+        names = ", ".join(home_short(k.link) for k in kept)
+        message += f". Added {names} so skillm keeps it"
+        notes += [f"{k.text()}; an undo leaves that link" for k in kept]
+    result = ChangeResult(ST_DONE, message, notes=notes)
+    result.kept_links = [str(k.link) for k in kept]
     if real:
         result.no_undo = _REAL_FOLDER_NO_UNDO
     else:
@@ -12242,60 +12731,6 @@ def save_note(name: str, text: str) -> ChangeResult:
     return ChangeResult(ST_DONE, "note saved" if stripped else "note removed")
 
 
-def read_listing_total() -> tuple[int | None, str | None]:
-    """The last Skills total typed in and its date (R24c); (None, None) when none."""
-    data, problem = read_untrusted_json(get_paths().listing)
-    if problem or not isinstance(data, dict) or data.get("version") != LISTING_VERSION:
-        return None, None
-    total, date = data.get("skills_total_tokens"), data.get("date")
-    if isinstance(total, int) and not isinstance(total, bool) and total >= 0:
-        return total, date if isinstance(date, str) else None
-    return None, None
-
-
-def save_listing_total(total: object) -> ChangeResult:
-    """R24c, D104: keep the typed-in Skills total with today's date."""
-    if isinstance(total, bool) or not isinstance(total, int):
-        return _refused("the Skills total is a whole number of tokens")
-    if not 0 <= total <= DASHBOARD_TOTAL_MAX:
-        return _refused(f"the Skills total is between 0 and {DASHBOARD_TOTAL_MAX}")
-    path = get_paths().listing
-    document = {
-        "version": LISTING_VERSION,
-        "skills_total_tokens": total,
-        "date": _now(),
-    }
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write(path, json.dumps(document, indent=2) + "\n", 0o600)
-    except OSError as err:
-        return ChangeResult(
-            ST_FAILED, f"the figure was not saved: {err.strerror or err}"
-        )
-    return ChangeResult(ST_DONE, "figure saved")
-
-
-def _budget_fraction() -> tuple[float, str | None]:
-    """The share of the context the listing may use, from Claude Code's user settings
-    (R24c, R28: only this key is read), and a note when the setting is unusable."""
-    data, problem = read_untrusted_json(get_paths().claude_config / "settings.json")
-    if problem:
-        return LISTING_DEFAULT_FRACTION, f"{problem}; the default budget of 1 % is used"
-    value = data.get(LISTING_SETTING) if isinstance(data, dict) else None
-    if value is None:
-        return LISTING_DEFAULT_FRACTION, None
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not 0 < value <= 1
-    ):
-        return LISTING_DEFAULT_FRACTION, (
-            f"{LISTING_SETTING} is not a share between 0 and 1; the default budget "
-            "of 1 % is used"
-        )
-    return float(value), None
-
-
 def shelf_topics() -> list[dict[str, object]]:
     """Each topic shelf with its description length out of the limit (R24h)."""
     state = load_shelf_state()
@@ -12313,49 +12748,12 @@ def shelf_topics() -> list[dict[str, object]]:
             {
                 "topic": topic,
                 "skills": len(live),
+                "names": sorted(e.name for e in live),
                 "limit": SHELF_DESCRIPTION_LIMIT,
                 "lengths": lengths,
             }
         )
     return found
-
-
-def listing_bar(rows: Sequence[Mapping[str, Any]]) -> dict[str, object]:
-    """The listing bar of R24c, in estimated tokens: what `skillm` manages, the typed
-    Skills total, the rest that is not `skillm`'s, and the budget."""
-    claude = str(get_paths().claude_skills)
-    installed = sum(
-        r["tokens"] or 0
-        for r in rows
-        if r["tier"] == TIER_INSTALLED and claude in r["install_folders"]
-    )
-    shelves = 0
-    if get_paths().claude_config.is_dir():
-        for shelf in shelf_topics():
-            if shelf["skills"]:
-                label = len(f"- {SHELF_PREFIX}{shelf['topic']}")
-                lengths = shelf["lengths"]
-                assert isinstance(lengths, dict)
-                shelves += (label + lengths[SHELF_FORM_CLAUDE]) // CHARS_PER_TOKEN
-    managed = installed + shelves
-    fraction, setting_note = _budget_fraction()
-    budget = int(LISTING_CHARS_PER_PERCENT * fraction * 100) // CHARS_PER_TOKEN
-    total, typed_on = read_listing_total()
-    unmanaged = None if total is None else max(total - managed, 0)
-    listed = managed if total is None else max(total, managed)
-    return {
-        "installed_tokens": installed,
-        "shelf_tokens": shelves,
-        "managed_tokens": managed,
-        "skills_total_tokens": total,
-        "typed_on": typed_on,
-        "unmanaged_tokens": unmanaged,
-        "budget_tokens": budget,
-        "budget_percent": round(fraction * 100, 3),
-        "over_budget": listed > budget,
-        "rest_unknown": total is None,
-        "note": setting_note,
-    }
 
 
 def skill_text(name: str, folder: str) -> tuple[str | None, str]:
@@ -12942,6 +13340,7 @@ class DashboardApp:
         self.usage = UsageData()
         self.rows: dict[str, dict[str, object]] = {}
         self.last_shelf: dict[str, str] = {}
+        self.listing_reads: dict[str, ListingRead] = {}
 
     def load(self) -> dict[str, object]:
         """What the page shows, read from the disk now (R45)."""
@@ -12963,7 +13362,10 @@ class DashboardApp:
             self.rows = {row["name"]: row for row in rows}
         document["warnings"] = problems + list(document["warnings"])  # type: ignore[call-overload]
         document["topics"] = shelf_topics()
-        document["listing"] = listing_bar(rows)
+        reads = read_listings()
+        with self._cache_lock:
+            self.listing_reads = reads
+        document["listing"] = listing_document(rows, reads)
         document["trash_available"] = trash_available()
         document["scan_endpoint"] = EU_BASE_URL if self.eu else GLOBAL_BASE_URL
         return document
@@ -13002,10 +13404,12 @@ class DashboardApp:
         return progress.document() if progress else None
 
     def summary(self) -> dict[str, object]:
-        """The listing bar and the shelves, recomputed after a change (R24c, R24h)."""
+        """The listing lines and the shelves, recomputed after a change (R24c, R24h);
+        the logged listings are the ones last read, only the split is made again."""
         with self._cache_lock:
             rows = list(self.rows.values())
-        return {"listing": listing_bar(rows), "topics": shelf_topics()}
+            reads = dict(self.listing_reads)
+        return {"listing": listing_document(rows, reads), "topics": shelf_topics()}
 
     def begin_stop(self, timeout: float | None = None) -> bool:
         """Done and Ctrl+C: wait for the change or write that is running, then refuse
@@ -13032,9 +13436,9 @@ class DashboardApp:
             self.change_lock.release()
 
     def _write(self, action: Callable[[], ChangeResult]) -> ChangeResult:
-        """A note or the listing figure: a short write under the same lock as the tier
-        changes, so Done waits for it and two tabs never share a temporary file. It
-        waits for a running change instead of being refused; a stopping page refuses."""
+        """A note: a short write under the same lock as the tier changes, so Done waits
+        for it and two tabs never share a temporary file. It waits for a running change
+        instead of being refused; a stopping page refuses."""
         while not self.change_lock.acquire(timeout=0.1):
             if self.stopping:
                 break
@@ -13080,8 +13484,13 @@ class DashboardApp:
     def note(self, name: str, text: str) -> ChangeResult:
         return self._write(lambda: save_note(name, text))
 
-    def listing(self, total: object) -> ChangeResult:
-        return self._write(lambda: save_listing_total(total))
+    def refresh_listing(self) -> dict[str, object]:
+        """Read the newest session of each harness again (R24c)."""
+        reads = read_listings()
+        with self._cache_lock:
+            self.listing_reads = reads
+            rows = list(self.rows.values())
+        return listing_document(rows, reads)
 
     def _run_change(self, req: ChangeRequest) -> ChangeResult:
         if req.source is not None:
@@ -13341,13 +13750,13 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             ("GET", "/api/skills"): self._skills,
             ("GET", "/api/health"): self._health,
             ("GET", "/api/progress"): self._progress,
+            ("GET", "/api/listing"): self._listing,
             ("POST", "/api/change"): self._post_change,
             ("POST", "/api/confirm"): self._post_confirm,
             ("POST", "/api/leftover"): self._post_leftover,
             ("POST", "/api/reinstall"): self._post_reinstall,
             ("POST", "/api/uninstall"): self._post_uninstall,
             ("POST", "/api/note"): self._post_note,
-            ("POST", "/api/listing"): self._post_listing,
             ("POST", "/api/done"): self._post_done,
         }
 
@@ -13484,6 +13893,9 @@ class _DashboardHandler(BaseHTTPRequestHandler):
     def _health(self, parts: Any) -> None:
         self._json(200, self.server.app.health())
 
+    def _listing(self, parts: Any) -> None:
+        self._json(200, self.server.app.refresh_listing())
+
     def _progress(self, parts: Any) -> None:
         task = (parse_qs(parts.query).get("task") or [PROGRESS_REVIEW])[0]
         document = self.server.app.progress_of(task)
@@ -13570,12 +13982,6 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "'name' and 'text' are needed"})
             return
         self._answer(self.server.app.note(name, text))
-
-    def _post_listing(self, parts: Any) -> None:
-        body = self._read_json()
-        if body is None:
-            return
-        self._answer(self.server.app.listing(body.get("skills_total_tokens")))
 
     def _post_done(self, parts: Any) -> None:
         body = self._read_json()
@@ -13667,11 +14073,14 @@ header#hdr { position: sticky; top: 0; z-index: 10; background: var(--bg); borde
 .top { display: flex; align-items: center; gap: 12px; }
 h1 { font-size: 16px; margin: 0; white-space: nowrap; }
 .meta { color: var(--muted); font-size: 12px; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.strip { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 24px; padding: 6px 0 4px; }
-.budget { width: 540px; max-width: 100%; }
-.side { display: flex; flex-direction: column; gap: 4px; }
-.bline { white-space: nowrap; display: flex; justify-content: space-between; gap: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
-.bline .k { color: var(--muted); }
+.strip { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 28px; padding: 6px 0 4px; }
+.listings { display: flex; flex-direction: column; gap: 3px; flex: 1 1 0; min-width: 640px; }
+.lrow { display: grid; grid-template-columns: 90px 240px 140px 1fr; column-gap: 10px; align-items: center; font-size: 12px; font-variant-numeric: tabular-nums; }
+.lrow .lname { font-weight: 600; font-size: 13px; }
+.lrow .lfig { white-space: nowrap; text-align: right; }
+.lrow .ldet { color: var(--muted); min-width: 0; }
+.lrow .lsub { grid-column: 2 / -1; color: var(--muted); margin-top: -1px; }
+.side { display: flex; flex-direction: column; gap: 4px; flex: 0 0 230px; }
 .bar { position: relative; display: flex; height: 8px; background: var(--line); border-radius: 4px; margin: 3px 0; overflow: hidden; }
 .bar span { display: block; height: 100%; }
 .bar .s1 { background: var(--installed); } .bar .s2 { background: var(--shelved); } .bar .s3 { background: var(--library); }
@@ -13748,10 +14157,17 @@ ul.plain { margin: 3px 0; padding-left: 18px; }
 input.note { width: 100%; min-width: 120px; font-size: 12px; padding: 3px 6px; }
 .notetxt { font-size: 12px; cursor: pointer; border-bottom: 1px dotted var(--muted); background: transparent; border-top: 0; border-left: 0; border-right: 0; border-radius: 0; padding: 0; text-align: left; }
 details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
-.shelves { position: absolute; left: 20px; top: 100%; z-index: 12; max-height: 60vh; overflow: auto; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; box-shadow: 0 4px 16px rgba(0,0,0,.2); }
-.shelves table { width: auto; }
-.shelves th { position: static; box-shadow: none; background: transparent; }
-.shelves th, .shelves td { padding: 3px 14px 3px 0; border-bottom: 1px solid var(--line); }
+.shelves { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px 6px; margin: 12px 0 0; }
+.shelves .cap { margin-bottom: 4px; }
+.shelves th { position: static; box-shadow: none; background: transparent; font-size: 12px; color: var(--muted); font-weight: 600; white-space: nowrap; }
+.shelves td, .shelves th { padding: 4px 14px 4px 0; }
+.shelves tbody tr:last-child td { border-bottom: 0; }
+.shelves tr.sel td { background: var(--hover); }
+.shelves td.skl { font-size: 12px; color: var(--muted); width: 40%; max-width: 0; }
+.shelves .skl-line { display: flex; align-items: baseline; gap: 6px; overflow: hidden; white-space: nowrap; }
+.shelves .skl-text { flex: none; }
+.shelves .skl-open { white-space: normal; overflow-wrap: anywhere; }
+.shelves button.lk { flex: none; }
 .group { background: var(--card); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 12px; }
 .group h3 { margin: 0; padding: 8px 12px; font-size: 13px; border-bottom: 1px solid var(--line); display: flex; gap: 8px; align-items: center; }
 .group h3 .small { font-weight: 400; }
@@ -13795,7 +14211,7 @@ let rows = [];
 const pinned = new Set();
 const states = new Map();
 const rowEls = new Map();
-const filters = { text: '', tier: '', state: '', origin: '', installer: '', differs: false };
+const filters = { text: '', tier: '', state: '', origin: '', installer: '', shelf: '', differs: false };
 let sortKey = 'tokens';
 let sortDir = -1;
 let working = false;
@@ -13909,6 +14325,7 @@ function visible(row) {
   if (f.state && row.state !== f.state) return false;
   if (f.origin && row.origin !== f.origin) return false;
   if (f.installer && row.installer.name !== f.installer) return false;
+  if (f.shelf && !onShelf(row, f.shelf)) return false;
   if (f.differs && !row.suggestion) return false;
   if (f.text) {
     const hay = [row.name, row.description, row.folder, row.note].join(' ').toLowerCase();
@@ -14269,95 +14686,182 @@ function barSegment(cls, width) {
   part.style.width = Math.max(0, Math.min(100, width)) + '%';
   return part;
 }
-function legendItem(cls, text) {
+function swatch(cls, text) {
   const item = el('span', 'nowrap');
   add(item, el('i', 'sw ' + cls), document.createTextNode(showable(text)));
   return item;
 }
-function renderListing(listing) {
+// A listing time as the owner's local date and time.
+function whenText(iso) {
+  const t = new Date(iso);
+  if (!iso || Number.isNaN(t.getTime())) return 'an unknown time';
+  const two = (n) => String(n).padStart(2, '0');
+  return t.getFullYear() + '-' + two(t.getMonth() + 1) + '-' + two(t.getDate()) + ' ' + two(t.getHours()) + ':' + two(t.getMinutes());
+}
+function listingBar(line, scale) {
+  const bar = el('div', 'bar');
+  if (line.state !== 'ok') return bar;
+  bar.setAttribute('role', 'img');
+  bar.setAttribute('aria-label', line.name + ' skill listing');
+  bar.append(barSegment('s1', 100 * line.installed.tokens / scale));
+  bar.append(barSegment('s2', 100 * line.shelves.tokens / scale));
+  bar.append(barSegment('s3', 100 * line.other.tokens / scale));
+  if (line.budget_tokens) {
+    const marker = el('div', 'marker');
+    marker.style.left = (100 * line.budget_tokens / scale) + '%';
+    bar.append(marker);
+  }
+  return bar;
+}
+function listingDetail(line) {
+  const detail = el('span', 'ldet');
+  if (line.state !== 'ok') {
+    detail.textContent = showable(line.message || 'no session yet; open it once');
+    return detail;
+  }
+  const part = (cls, label, g) => swatch(cls, label + ' ' + g.entries + ' ' + (g.entries === 1 ? 'skill ' : 'skills ') + tokensText(g.tokens));
+  add(detail, part('s1', 'installed', line.installed), document.createTextNode(' · '),
+    part('s2', 'shelves', line.shelves), document.createTextNode(' · '),
+    part('s3', 'not managed by skillm', line.other));
+  if (!line.budget_tokens) {
+    detail.append(document.createTextNode(' · session ' + whenText(line.time) + ' · no known budget'));
+  }
+  return detail;
+}
+function listingFigure(line) {
+  const fig = el('span', 'lfig');
+  if (line.state !== 'ok') return fig;
+  let text = tokensText(line.tokens);
+  if (line.budget_tokens) {
+    const share = line.chars / (line.budget_tokens * 4);
+    text += ' / ' + tokensText(line.budget_tokens) + ' · ' + Math.round(100 * share) + ' %';
+    fig.className = 'lfig' + (line.over_budget ? ' over' : line.near_budget ? ' warnings' : '');
+  }
+  fig.textContent = text;
+  return fig;
+}
+// The line under Claude Code's: the budget warning, the session, the refresh control.
+function listingSub(line, say) {
+  const sub = el('span', 'lsub');
+  if (line.state === 'ok') {
+    if (line.near_budget) {
+      sub.append(el('span', line.over_budget ? 'over' : 'warnings',
+        'at ' + Math.round(100 * line.chars / (line.budget_tokens * 4)) + ' % of the budget; entries past it get cut'));
+      sub.append(document.createTextNode(' · '));
+    }
+    sub.append(document.createTextNode('from the session of ' + whenText(line.time) + ' · ' + line.entries + ' entries · '));
+  }
+  const refresh = button('Refresh', refreshListing, { cls: 'lk' });
+  refresh.id = 'refresh';
+  refresh.title = 'Read the newest session log of each app again';
+  const said = el('span', 'small', say || '');
+  said.id = 'refresh-msg';
+  add(sub, refresh, document.createTextNode(' '), said);
+  return sub;
+}
+function listingRow(line, scale, say) {
+  const row = el('div', 'lrow');
+  add(row, el('span', 'lname', line.name), listingBar(line, scale), listingFigure(line), listingDetail(line));
+  if (line.harness === 'claude') row.append(listingSub(line, say));
+  return row;
+}
+function renderListing(listing, say) {
   const box = document.getElementById('listing');
   box.replaceChildren();
-  const known = listing.skills_total_tokens !== null;
-  const listed = known ? Math.max(listing.skills_total_tokens, listing.managed_tokens) : listing.managed_tokens;
-  const scale = Math.max(listing.budget_tokens, listed, 1) * 1.1;
-  const figure = el('span', listing.over_budget ? 'over' : '',
-    tokensText(listed) + ' / ' + tokensText(listing.budget_tokens) + ' \u00b7 ' + Math.round(100 * listed / Math.max(listing.budget_tokens, 1)) + ' %');
-  const title = el('div', 'bline');
-  add(title, el('span', 'k', 'Claude Code skill listing (tokens, estimated)'), figure);
-  const bar = el('div', 'bar');
-  bar.setAttribute('role', 'img');
-  bar.setAttribute('aria-label', 'Claude Code skill listing against its budget');
-  bar.append(barSegment('s1', 100 * listing.installed_tokens / scale));
-  bar.append(barSegment('s2', 100 * listing.shelf_tokens / scale));
-  if (known) bar.append(barSegment('s3', 100 * listing.unmanaged_tokens / scale));
-  const marker = el('div', 'marker');
-  marker.style.left = (100 * listing.budget_tokens / scale) + '%';
-  bar.append(marker);
-  const legend = el('div', 'small');
-  add(legend, legendItem('s1', 'installed ' + tokensText(listing.installed_tokens) + ' \u00b7 '),
-    legendItem('s2', 'shelves ' + tokensText(listing.shelf_tokens) + ' \u00b7 '),
-    known ? legendItem('s3', 'not managed by skillm ' + tokensText(listing.unmanaged_tokens) + ' \u00b7 ') : el('span', '', 'the rest is unknown: type the Skills total \u00b7 '),
-    el('span', '', 'budget ' + tokensText(listing.budget_tokens) + ' (' + listing.budget_percent + ' %)'));
-  add(box, title, bar, legend);
-  if (listing.over_budget) box.append(el('div', 'small over', 'The listing is over the budget.'));
+  const sizes = listing.lines.map((l) => Math.max(l.tokens || 0, l.budget_tokens || 0));
+  const scale = Math.max(1, ...sizes) * 1.1;
+  for (const line of listing.lines) box.append(listingRow(line, scale, say));
   if (listing.note) box.append(el('div', 'small warnings', listing.note));
-  renderSide(listing);
+  renderSide();
 }
-// The right half of the strip: the typed Skills total, the counts, the shelves link
-// and the scan endpoint in small text (R45a).
-function renderSide(listing) {
+// Read the newest session of each app again, and say whether anything newer came.
+async function refreshListing() {
+  const res = await api('/api/listing');
+  if (!res.ok || !res.json || !data) return;
+  const key = (l) => [l.state, l.session, l.time, l.entries, l.chars].join('|');
+  const same = res.json.lines.map(key).join(';') === data.listing.lines.map(key).join(';');
+  data.listing = res.json;
+  renderListing(data.listing, same ? 'read again: no newer session than the ones above' : 'read again: newer sessions read');
+  setTimeout(() => { const m = document.getElementById('refresh-msg'); if (m) m.textContent = ''; }, 3500);
+}
+// The right of the strip: the counts and the scan endpoint in small text (R45a).
+function renderSide() {
   const side = document.getElementById('side');
   side.replaceChildren();
-  const known = listing.skills_total_tokens !== null;
-  const input = el('input');
-  input.type = 'number';
-  input.min = '0';
-  input.step = '100';
-  if (known) input.value = String(listing.skills_total_tokens);
-  const saved = el('span', 'small', known ? 'saved ' + dateOf(listing.typed_on) : 'nothing saved yet');
-  const form = el('span', 'small');
-  add(form, field('Skills total from /context', input), el('span', '', ' tokens '), button('Save', async () => {
-    const res = await api('/api/listing', { skills_total_tokens: Number.parseInt(input.value, 10) });
-    saved.textContent = showable(res.json && (res.json.message || res.json.error) || 'not saved');
-    if (res.ok && res.json.status === 'done') refreshSummary();
-  }, { cls: 'sm' }), el('span', '', ' '), saved);
-  const counts = el('span', 'small', tierCounts.installed + ' installed \u00b7 ' + tierCounts.shelved + ' shelved \u00b7 ');
-  counts.append(shelvesLink());
-  add(side, form, counts, el('span', 'small', 'Model scans started from this page go to ' + data.scan_endpoint + '.'));
+  add(side, el('span', 'small', tierCounts.installed + ' installed · ' + tierCounts.shelved + ' shelved'),
+    el('span', 'small', 'Model scans started from this page go to ' + data.scan_endpoint + '.'));
   syncHeaderHeight();
 }
-let shelvesOpen = false;
 let tierCounts = { installed: 0, shelved: 0 };
 function countTiers(list) {
   return { installed: list.filter((r) => r.tier === 'installed').length, shelved: list.filter((r) => r.tier === 'shelved').length };
 }
-function shelvesLink() {
-  const n = data.topics.length;
-  if (!n) return el('span', '', 'no shelves');
-  const link = button(n + (n === 1 ? ' shelf ' : ' shelves ') + (shelvesOpen ? '\u25be' : '\u25b8'), () => {
-    shelvesOpen = !shelvesOpen;
-    renderSide(data.listing);
-    renderShelves(data.topics);
-  }, { cls: 'lk' });
-  link.setAttribute('aria-expanded', String(shelvesOpen));
-  return link;
+// The topic shelves as a table above the skill table on Review and Skills: each
+// shelf's skills on one line with "+N more", and each form's description length
+// out of the limit (R24h, R45a). Every name goes in as text.
+const shelfOpen = new Set();
+let shelfLines = [];
+let shelfFilter = () => '';
+let shelfTopics = [];
+function skillsCell(t) {
+  const cell = el('td', 'skl');
+  const names = t.names;
+  const more = el('button', 'lk shelf-more');
+  more.type = 'button';
+  const open = shelfOpen.has(t.topic);
+  more.setAttribute('aria-expanded', String(open));
+  more.setAttribute('aria-label', (open ? 'show fewer' : 'show all') + ' skills of shelf-' + t.topic);
+  more.addEventListener('click', () => {
+    if (shelfOpen.has(t.topic)) shelfOpen.delete(t.topic); else shelfOpen.add(t.topic);
+    drawShelves(shelfTopics);
+  });
+  if (open) {
+    more.textContent = 'show fewer ▴';
+    add(cell, el('span', 'skl-open', names.join(', ')), document.createTextNode(' '), more);
+    return cell;
+  }
+  const line = el('div', 'skl-line');
+  const text = el('span', 'skl-text', names.join(', '));
+  more.hidden = true;
+  add(line, text, more);
+  cell.append(line);
+  shelfLines.push({ line, text, more, names });
+  return cell;
 }
-// The topic shelves as a table behind the header link: each form's description
-// length out of the limit (R24h).
-function renderShelves(topics) {
-  const box = document.getElementById('shelves-panel');
-  box.replaceChildren();
-  box.hidden = !(shelvesOpen && topics.length);
-  if (box.hidden) return;
+// One line per shelf: as many names as fit the cell, then "+N more"; measured after layout.
+function fitShelves() {
+  for (const { line, text, more, names } of shelfLines) {
+    if (!line.clientWidth) continue;
+    text.textContent = names.join(', ');
+    more.hidden = true;
+    if (line.scrollWidth <= line.clientWidth) continue;
+    more.hidden = false;
+    let k = names.length;
+    for (; k > 0; k--) {
+      text.textContent = names.slice(0, k).join(', ') + ',';
+      more.textContent = '+' + (names.length - k) + ' more ▸';
+      if (line.scrollWidth <= line.clientWidth) break;
+    }
+    if (k === 0) { text.textContent = ''; more.textContent = '+' + names.length + ' more ▸'; }
+  }
+}
+if (typeof window !== 'undefined') window.addEventListener('resize', fitShelves);
+function shelvesBox(topics) {
+  const box = el('div', 'shelves');
+  if (!topics.length) {
+    add(box, el('div', 'small', 'No topic shelves yet.'));
+    return box;
+  }
   const table = el('table');
   const head = el('tr');
-  for (const label of ['Shelf', 'Skills', 'Codex, Antigravity', 'Claude Code']) head.append(el('th', '', label));
+  const labels = [['Shelf', ''], ['Skills', ''], ['Description, Codex and Antigravity', 'r'], ['Description, Claude Code', 'r']];
+  for (const [label, cls] of labels) head.append(el('th', cls, label));
   const thead = el('thead');
   thead.append(head);
   const body = el('tbody');
   for (const t of topics) {
-    const tr = el('tr');
-    tr.append(el('td', 'name', 'shelf-' + t.topic), el('td', 'num', String(t.skills)));
+    const tr = el('tr', shelfFilter() === t.topic ? 'sel' : '');
+    tr.append(el('td', 'name', 'shelf-' + t.topic), skillsCell(t));
     for (const form of ['shared', 'claude']) {
       const high = t.lengths[form] > t.limit * SHELF_LIMIT_WARN;
       tr.append(el('td', 'num' + (high ? ' warnings' : ''), t.lengths[form] + ' of ' + t.limit));
@@ -14365,8 +14869,38 @@ function renderShelves(topics) {
     body.append(tr);
   }
   add(table, thead, body);
-  add(box, el('div', 'small', 'Description length of each shelf, by form, out of the limit'), table);
+  add(box, el('div', 'small cap', 'Topic shelves: description length of each shelf, by form, out of the limit.'), table);
+  return box;
+}
+// Fill the shelves box of the open tab again (after a change, or a "+N more" click).
+function drawShelves(topics) {
+  shelfTopics = topics;
+  const holder = document.getElementById('shelves-box');
+  if (!holder) return;
+  shelfLines = [];
+  holder.replaceChildren(shelvesBox(topics));
+  fitShelves();
   syncHeaderHeight();
+}
+function shelfSelect(current, onChange) {
+  const select = el('select');
+  select.setAttribute('aria-label', 'shelf');
+  const add1 = (value, label) => {
+    const o = el('option', '', label);
+    o.value = value;
+    select.append(o);
+  };
+  add1('', 'Any shelf');
+  for (const t of shelfTopics) add1(t.topic, 'shelf-' + t.topic);
+  add1('__none', 'not on a shelf');
+  select.value = current;
+  select.addEventListener('change', () => { onChange(select.value); drawShelves(shelfTopics); });
+  return select;
+}
+// A row's shelf filter: one shelf's topic, or "not on a shelf".
+function onShelf(row, wanted) {
+  const topic = String(row.shelf || '').replace(/^shelf-/, '');
+  return wanted === '__none' ? !topic : topic === wanted;
 }
 async function refreshSummary() {
   const res = await api('/api/summary');
@@ -14375,12 +14909,13 @@ async function refreshSummary() {
   data.listing = res.json.listing;
   tierCounts = countTiers(rows);
   renderListing(data.listing);
-  renderShelves(data.topics);
+  drawShelves(data.topics);
   setCount('review', String(rows.length));
 }
 // After a change on the Skills or Health tab the header, which every tab shows, is
 // redrawn from fresh data, not from the rows of the last Review load (R24c). Only the
-// header figures are taken; the Review rows are read again when that tab opens.
+// header figures and the shelves are taken; the Review rows are read again when that
+// tab opens.
 async function refreshHeader() {
   const res = await api('/api/data');
   if (!res.ok || !res.json || !data) return;
@@ -14388,7 +14923,7 @@ async function refreshHeader() {
   data.listing = res.json.listing;
   tierCounts = countTiers(res.json.rows);
   renderListing(data.listing);
-  renderShelves(data.topics);
+  drawShelves(data.topics);
   setCount('review', String(res.json.rows.length));
 }
 
@@ -14419,6 +14954,7 @@ function filterControls() {
     choice('state', 'state', 'Any state', ['new', 'active', 'dormant', 'unused']),
     choice('origin', 'origin', 'Any origin', [...new Set(['own', 'third-party', ...rows.map((r) => r.origin)])]),
     choice('installer', 'installer', 'Any installer', installers),
+    shelfSelect(filters.shelf, (v) => { filters.shelf = v; changed(); }),
     field('tier differs from the suggestion', differs), el('span', 'spacer'), reviewCount);
   return bar;
 }
@@ -14461,7 +14997,7 @@ function buildHeader() {
   meta.setAttribute('title', showable(data.usage.text));
   const strip = document.getElementById('strip');
   strip.replaceChildren();
-  const listing = el('div', 'budget');
+  const listing = el('div', 'listings');
   listing.id = 'listing';
   const side = el('div', 'side');
   side.id = 'side';
@@ -14483,10 +15019,14 @@ function build() {
   const empty = el('p', 'empty', 'No skill matches.');
   empty.id = 'empty';
   empty.hidden = true;
-  add(app, filterControls(), holder, empty);
+  const shelves = el('div');
+  shelves.id = 'shelves-box';
+  shelfTopics = data.topics;
+  shelfFilter = () => filters.shelf;
+  add(app, shelves, filterControls(), holder, empty);
   tierCounts = countTiers(rows);
   renderListing(data.listing);
-  renderShelves(data.topics);
+  drawShelves(data.topics);
   setCount('review', String(rows.length));
   buildTable();
   syncHeaderHeight();
@@ -14662,7 +15202,7 @@ let skillRows = [];
 const skillStates = new Map();
 const skillEls = new Map();
 const skillPinned = new Set();
-const skillFilters = { text: '', origin: '', tier: '', scan: '' };
+const skillFilters = { text: '', origin: '', tier: '', scan: '', shelf: '' };
 // The default order: installed, shelved, library, then by name (R45a).
 let skillSort = 'tier';
 let skillDir = 1;
@@ -14689,6 +15229,7 @@ function skillVisible(row) {
   if (f.origin && row.origin !== f.origin) return false;
   if (f.tier && row.tier !== f.tier) return false;
   if (f.scan && scanResult(row) !== f.scan) return false;
+  if (f.shelf && !onShelf(row, f.shelf)) return false;
   if (f.text) {
     const hay = [row.name, row.description, row.source, row.folder, row.clone].join(' ').toLowerCase();
     if (!hay.includes(f.text.toLowerCase())) return false;
@@ -14936,7 +15477,9 @@ function skillFilterBar() {
   const f = skillsData.filters;
   skillCount = el('span', 'small');
   add(bar, text, choice('origin', 'origin', 'Any origin', f.origins), choice('tier', 'tier', 'All tiers', f.tiers),
-    choice('scan', 'scan result', 'Any scan result', f.scans), el('span', 'spacer'), skillCount);
+    choice('scan', 'scan result', 'Any scan result', f.scans),
+    shelfSelect(skillFilters.shelf, (v) => { skillFilters.shelf = v; skillFiltersChanged(); }),
+    el('span', 'spacer'), skillCount);
   return bar;
 }
 function skillFiltersChanged() {
@@ -14986,7 +15529,12 @@ function buildSkills() {
   const empty = el('p', 'empty', 'No skill matches.');
   empty.id = 'skill-empty';
   empty.hidden = true;
-  add(app, skillFilterBar(), holder, empty);
+  const shelves = el('div');
+  shelves.id = 'shelves-box';
+  shelfTopics = skillsData.topics;
+  shelfFilter = () => skillFilters.shelf;
+  add(app, shelves, skillFilterBar(), holder, empty);
+  drawShelves(skillsData.topics);
   buildSkillTable();
 }
 async function loadSkills() {
@@ -15190,7 +15738,7 @@ DASHBOARD_PAGE = (
     'Skills <span class="count" id="c-skills"></span></button>'
     '<button type="button" class="tab" data-tab="health">'
     'Health <span class="count" id="c-health"></span></button></nav>'
-    '<div class="shelves" id="shelves-panel" hidden></div></header>\n'
+    "</header>\n"
     '<main id="app"><p id="loading">Loading.</p></main>\n'
     '<script nonce="__NONCE__">' + _PAGE_JS + "</script>\n</body>\n</html>\n"
 )

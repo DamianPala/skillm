@@ -118,6 +118,12 @@ The page listens on your machine only, and a request without the token gets 403.
 Its **Review** tab has one row per skill in an install folder or on a shelf, with its usage in Claude Code and Codex sessions, how recently it was used, its cost and who installed it; one click moves a skill to another tier and makes the change at once.
 Its **Skills** tab lists every skill `skillm` knows, the library included, and brings a library skill in with the same click, after the scans and, for a flagged one, your confirm on the page.
 Its **Health** tab shows what `skillm doctor` reports.
+The header has one line per app (Claude Code, Codex, Antigravity) with the size of the skill listing that app loaded, in estimated tokens (characters divided by 4).
+`skillm` reads it from the app's own newest session log, never the whole history: the `skill_listing` entry of Claude Code's newest transcript, the "Available skills" catalog of Codex's newest session, and the "Available skills:" list in Antigravity's newest conversation database (opened read-only, nothing else read from it).
+Each line splits the skills `skillm` installed and its shelves from the entries it does not manage, names the session and its time, and has a refresh control; an app with no session yet says so.
+Claude Code's line is a bar against its listing budget (30 000 characters per 1 % of `skillListingBudgetFraction` in its settings, 1 % when unset) and warns from 90 %, since entries past the budget get cut.
+When `uninstall`, a `library` decision in `apply` or a move to `library` on the page would remove the last link to an own skill whose folder lies outside the sources folder, `skillm` first links that folder into the sources folder, as `add FOLDER` does, and says so; if that link cannot be made it changes nothing and shows the error.
+Above the skill table on Review and Skills sits a table of the topic shelves with their skills and description lengths, and both tabs can filter by shelf.
 Reading thousands of session logs takes a while the first time.
 `skillm` keeps what it took from each file in `~/.agents/_skillm/usage-cache.json` (owner-only, safe to delete) and reads again only the files that changed, so later loads take seconds.
 While a tab builds its data the page, and a terminal for `dashboard` and `dashboard --json`, say how far it is, such as "Reading sessions: 4 200 of 13 377".
@@ -153,7 +159,7 @@ skillm list [QUERY]                  # every skill with its tier, cost and scan 
 skillm list --installed              # what is in the install folders and on the shelves
 skillm info SKILL                    # details, with a library skill's scan result
 skillm install SKILL [...]           # --project, --from REPO, --yes, --confirm, --eu, --force
-skillm uninstall SKILL [...]
+skillm uninstall SKILL [...]       # an own skill linked from outside the sources folder is first linked there
 skillm confirm SKILL [ID] --yes
 skillm shelve SKILL --shelf TOPIC    # --hint, --about, --from, --yes, --confirm
 skillm unshelve SKILL

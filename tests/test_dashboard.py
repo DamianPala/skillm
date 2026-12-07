@@ -386,7 +386,6 @@ class TestPage:
             "Confirm and go on",
             "Move to the trash",
             "undo",
-            "Skills total from /context",
             "tier differs from the suggestion",
             "/api/change",
             "/api/confirm",
@@ -507,77 +506,6 @@ class TestData:
             )
         )
         assert topics[0]["lengths"]["shared"] == expected
-
-
-# --- R24c: the listing bar and the saved Skills total ---
-
-
-class TestListing:
-    def bar(self, served: Client) -> dict[str, Any]:
-        return served.get("/api/data")["listing"]
-
-    def test_without_a_typed_total_it_shows_only_the_managed_part(
-        self, served: Client, spec_home: HomeEnv
-    ) -> None:
-        cli(spec_home, "install", "alpha")
-        bar = self.bar(served)
-        assert bar["managed_tokens"] == bar["installed_tokens"] > 0
-        assert bar["rest_unknown"] is True and bar["unmanaged_tokens"] is None
-        assert bar["budget_tokens"] == 30000 // 4  # 1 % of the window when unset
-        assert bar["over_budget"] is False
-
-    def test_the_shelves_count_in_the_managed_part(
-        self, served: Client, spec_home: HomeEnv
-    ) -> None:
-        cli(spec_home, "shelve", "gamma", "--shelf", "misc")
-        bar = self.bar(served)
-        assert bar["installed_tokens"] == 0 and bar["shelf_tokens"] > 0
-
-    def test_the_typed_total_is_saved_with_its_date_and_shown_on_the_next_visit(
-        self, served: Client, spec_home: HomeEnv
-    ) -> None:
-        cli(spec_home, "install", "alpha")
-        managed = self.bar(served)["managed_tokens"]
-        status, result = served.post(
-            "/api/listing", {"skills_total_tokens": managed + 100}
-        )
-        assert status == 200 and result["status"] == "done"
-        saved = json.loads((spec_home.skillm_dir / "listing.json").read_text())
-        assert saved["skills_total_tokens"] == managed + 100 and saved["date"]
-        bar = self.bar(served)
-        assert bar["unmanaged_tokens"] == 100
-        assert bar["typed_on"] == saved["date"] and bar["rest_unknown"] is False
-
-    def test_a_listing_over_the_budget_is_said(
-        self, served: Client, spec_home: HomeEnv
-    ) -> None:
-        served.post("/api/listing", {"skills_total_tokens": 8000})
-        assert self.bar(served)["over_budget"] is True
-
-    def test_the_budget_share_comes_from_claude_codes_settings(
-        self, served: Client, spec_home: HomeEnv
-    ) -> None:
-        (spec_home.home / ".claude" / "settings.json").write_text(
-            json.dumps({"skillListingBudgetFraction": 0.02, "other": 1}),
-            encoding="utf-8",
-        )
-        bar = self.bar(served)
-        assert bar["budget_tokens"] == 60000 // 4 and bar["budget_percent"] == 2
-
-    def test_an_unusable_setting_falls_back_with_a_note(
-        self, served: Client, spec_home: HomeEnv
-    ) -> None:
-        (spec_home.home / ".claude" / "settings.json").write_text(
-            json.dumps({"skillListingBudgetFraction": "lots"}), encoding="utf-8"
-        )
-        bar = self.bar(served)
-        assert bar["budget_tokens"] == 30000 // 4 and "default budget" in bar["note"]
-
-    def test_bad_totals_are_refused(self, served: Client, spec_home: HomeEnv) -> None:
-        for bad in (-1, 1.5, "12", True, None, 10**9):
-            _, result = served.post("/api/listing", {"skills_total_tokens": bad})
-            assert result["status"] == "refused", bad
-        assert not (spec_home.skillm_dir / "listing.json").exists()
 
 
 # --- R24a: notes ---
@@ -1518,14 +1446,9 @@ class TestOneChangeAtATime:
         assert nowhere(spec_home, "alpha")  # the change finished first
         server.server_close()
 
-    def test_a_note_and_the_listing_figure_wait_for_the_same_lock(
-        self, served: Client
-    ) -> None:
+    def test_a_note_waits_for_the_same_lock_as_a_change(self, served: Client) -> None:
         app = served.server.app
-        for path, body in (
-            ("/api/note", {"name": "alpha", "text": "hello"}),
-            ("/api/listing", {"skills_total_tokens": 1234}),
-        ):
+        for path, body in (("/api/note", {"name": "alpha", "text": "hello"}),):
             answers: list[tuple[int, dict[str, Any]]] = []
             assert app.change_lock.acquire(timeout=5)  # a change is running
             writer = threading.Thread(
@@ -1538,7 +1461,6 @@ class TestOneChangeAtATime:
             writer.join(timeout=10)
             assert answers[0][0] == 200 and answers[0][1]["status"] == "done"
         assert skillm.read_notes()[0] == {"alpha": "hello"}
-        assert skillm.read_listing_total()[0] == 1234
 
     def test_done_waits_for_a_note_being_written(
         self, served: Client, monkeypatch: pytest.MonkeyPatch
@@ -1569,8 +1491,6 @@ class TestOneChangeAtATime:
     ) -> None:
         served.server.app.begin_stop()
         status, result = served.post("/api/note", {"name": "alpha", "text": "x"})
-        assert status == 409 and result["status"] == "busy"
-        status, result = served.post("/api/listing", {"skills_total_tokens": 5})
         assert status == 409 and result["status"] == "busy"
         assert not skillm.get_paths().notes.exists()
 

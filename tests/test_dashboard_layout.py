@@ -50,11 +50,19 @@ class Node {
   click() { for (const fn of this.listeners.click || []) fn({ target: this }); }
   focus() {}
   get offsetHeight() { return 100; }
+  fire(type) { for (const fn of this.listeners[type] || []) fn({ target: this }); }
+  // A shelf line is 30 characters wide; its content is as wide as its visible text.
+  get clientWidth() { return this.className.split(' ').includes('skl-line') ? 30 : 0; }
+  get scrollWidth() { return visibleLength(this); }
 }
 function walk(n, out = []) { out.push(n); for (const k of n.children || []) if (!k.isText) walk(k, out); return out; }
 function byClass(n, cls) { return walk(n).filter((x) => x.className.split(' ').includes(cls)); }
 function byTag(n, tag) { return walk(n).filter((x) => x.tagName === tag.toUpperCase()); }
 function textOf(n) { return n.textContent; }
+function visibleLength(n) {
+  if (n.isText) return n.text.length;
+  return n.hidden ? 0 : n.children.map(visibleLength).reduce((a, b) => a + b, 0);
+}
 
 const root = new Node('body');
 const document = {
@@ -75,7 +83,6 @@ for (const name of ['review', 'skills', 'health']) {
   const t = staticNode(nav, 'button', '', 'tab'); t.dataset.tab = name; tabs.push(t);
   staticNode(t, 'span', 'c-' + name, 'count');
 }
-const panel = staticNode(hdr, 'div', 'shelves-panel'); panel.hidden = true;
 staticNode(root, 'main', 'app');
 const location = { search: '?token=t', pathname: '/' };
 const history = { replaceState() {} };
@@ -192,55 +199,275 @@ class TestDescriptionCutAndExpand:
 
 
 class TestShelvesTable:
+    """The topic shelves are a table above the skill table on Review and Skills
+    (R24b, R24h, R45a)."""
+
+    def shelved(self, spec_home: HomeEnv) -> None:
+        for name in ("tiny", "zed", "yak", "xenon", "wolf", "vole", "umber"):
+            write_skill(spec_home.sources / "own" / name, name, f"The {name}.")
+            cli(spec_home, "shelve", name, "--shelf", "web")
+        cli(spec_home, "install", "gamma")
+
     @needs_node
-    def test_the_shelves_are_a_table_behind_a_header_link_r24h(
+    def test_the_shelves_table_is_always_open_above_the_skills_r45a(
         self, served: Client, spec_home: HomeEnv
     ) -> None:
-        write_skill(spec_home.sources / "own" / "tiny", "tiny", "A tiny skill.")
-        cli(spec_home, "shelve", "tiny", "--shelf", "web")
+        self.shelved(spec_home)
         fixture = fixture_of(served)
-        assert [t["topic"] for t in fixture["/api/data"]["topics"]] == ["web"]
-        fixture["/api/data"]["topics"].append(
-            {
-                "topic": "dense",
-                "skills": 9,
-                "limit": 1024,
-                "lengths": {"shared": 990, "claude": 100},
-            }
+        topics = fixture["/api/data"]["topics"]
+        assert (
+            topics[0]["names"] == sorted(topics[0]["names"])
+            and len(topics[0]["names"]) == 7
         )
+        dense = {
+            "topic": "dense",
+            "skills": 9,
+            "names": ["n1"],
+            "limit": 1024,
+            "lengths": {"shared": 990, "claude": 100},
+        }
+        topics.append(dense)
+        fixture["/api/skills"]["topics"].append(dense)
         seen = run_page(
             served,
             fixture,
             """
-            const panel = () => document.getElementById('shelves-panel');
-            const link = () => byTag(hdr, 'button').find((b) => textOf(b).includes('shel'));
-            const closed = { hidden: panel().hidden, link: textOf(link()), tables: byTag(panel(), 'table').length };
-            link().click();
-            const table = byTag(panel(), 'table')[0];
+            const box = () => document.getElementById('shelves-box');
             const cells = (tr) => byTag(tr, 'th').concat(byTag(tr, 'td')).map(textOf);
-            const open = { hidden: panel().hidden, link: textOf(link()),
-              rows: byTag(table, 'tr').map(cells),
-              warn: byTag(table, 'td').filter((c) => c.className.includes('warnings')).map(textOf) };
-            link().click();
-            process.stdout.write(JSON.stringify({ closed, open, again: panel().hidden }));
+            const grab = () => {
+              const table = byTag(box(), 'table')[0];
+              return { rows: byTag(table, 'tr').map(cells),
+                warn: byTag(table, 'td').filter((c) => c.className.includes('warnings')).map(textOf),
+                before: walk(app()).indexOf(box()) < walk(app()).indexOf(document.getElementById('table') || document.getElementById('skill-table')),
+                links: byTag(box(), 'a').length, header: byClass(hdr, 'shelves').length };
+            };
+            const review = grab();
+            tab('skills').click(); await tick();
+            const skills = grab();
+            process.stdout.write(JSON.stringify({ review, skills }));
             """,
         )
-        assert seen["closed"] == {
-            "hidden": True,
-            "link": "2 shelves \u25b8",
-            "tables": 0,
-        }
-        rows = seen["open"]["rows"]
-        assert (
-            seen["open"]["hidden"] is False
-            and seen["open"]["link"] == "2 shelves \u25be"
+        for tab_seen in (seen["review"], seen["skills"]):
+            rows = tab_seen["rows"]
+            assert rows[0] == [
+                "Shelf",
+                "Skills",
+                "Description, Codex and Antigravity",
+                "Description, Claude Code",
+            ]
+            by_name = {r[0]: r for r in rows[1:]}
+            assert by_name["shelf-dense"][2:] == ["990 of 1024", "100 of 1024"]
+            assert by_name["shelf-web"][1].startswith("tiny, umber")
+            assert tab_seen["warn"] == ["990 of 1024"]  # over 90 % of the limit
+            assert tab_seen["before"] is True and tab_seen["header"] == 0
+
+    @needs_node
+    def test_a_shelf_is_one_line_with_n_more_that_opens_and_closes_r45a(
+        self, served: Client, spec_home: HomeEnv
+    ) -> None:
+        self.shelved(spec_home)
+        seen = run_page(
+            served,
+            fixture_of(served),
+            """
+            const cell = () => byClass(document.getElementById('shelves-box'), 'skl')[0];
+            const more = () => byClass(cell(), 'shelf-more')[0];
+            const state = () => ({ text: textOf(cell()), more: textOf(more()), hidden: more().hidden,
+              expanded: more().attrs['aria-expanded'], label: more().attrs['aria-label'],
+              line: byClass(cell(), 'skl-line').length });
+            const closed = state();
+            more().click();
+            const open = state();
+            more().click();
+            process.stdout.write(JSON.stringify({ closed, open, again: state() }));
+            """,
         )
-        assert rows[0] == ["Shelf", "Skills", "Codex, Antigravity", "Claude Code"]
-        by_name = {r[0]: r for r in rows[1:]}
-        assert by_name["shelf-dense"][1:] == ["9", "990 of 1024", "100 of 1024"]
-        assert by_name["shelf-web"][1] == "1"
-        assert seen["open"]["warn"] == ["990 of 1024"]  # over 90 % of the limit
-        assert seen["again"] is True
+        closed = seen["closed"]
+        assert closed["line"] == 1 and closed["hidden"] is False
+        assert closed["expanded"] == "false" and closed["more"].startswith("+")
+        assert closed["more"].endswith(" more \u25b8")
+        shown = closed["text"].split(" +")[0].rstrip(",").split(", ")
+        assert 0 < len(shown) < 7 and f"+{7 - len(shown)} more" in closed["more"]
+        assert len(closed["text"]) <= 30 + len(closed["more"]) + 1
+        assert closed["label"] == "show all skills of shelf-web"
+        opened = seen["open"]
+        assert opened["line"] == 0 and opened["expanded"] == "true"
+        assert opened["more"] == "show fewer \u25b4"
+        assert opened["text"].startswith("tiny, umber, vole, wolf, xenon, yak, zed")
+        assert opened["label"] == "show fewer skills of shelf-web"
+        assert seen["again"] == closed
+
+    @needs_node
+    def test_the_shelf_filter_sits_before_the_differs_checkbox_and_filters_r24b(
+        self, served: Client, spec_home: HomeEnv
+    ) -> None:
+        self.shelved(spec_home)
+        fixture = fixture_of(served)
+        seen = run_page(
+            served,
+            fixture,
+            """
+            const names = () => byTag(document.getElementById('rows'), 'tr')
+              .map((r) => textOf(byClass(r, 'name')[0].children[0]));
+            const bar = byClass(app(), 'filters')[0];
+            const kids = bar.children.map((k) => k.tagName + ':' + (k.attrs['aria-label'] || textOf(k).slice(0, 20)));
+            const select = byTag(bar, 'select').find((s) => s.attrs['aria-label'] === 'shelf');
+            const options = byTag(select, 'option').map((o) => [o.value, textOf(o)]);
+            const all = names().length;
+            select.value = 'web'; select.fire('change');
+            const web = names();
+            select.value = '__none'; select.fire('change');
+            const none = names();
+            const selected = byClass(document.getElementById('shelves-box'), 'sel').length;
+            select.value = ''; select.fire('change');
+            process.stdout.write(JSON.stringify({ kids, options, all, web, none, selected, back: names().length }));
+            """,
+        )
+        order = [k for k in seen["kids"] if k.startswith(("SELECT:shelf", "LABEL"))]
+        assert order[0] == "SELECT:shelf" and "differs" in order[1]
+        assert seen["options"] == [
+            ["", "Any shelf"],
+            ["web", "shelf-web"],
+            ["__none", "not on a shelf"],
+        ]
+        assert sorted(seen["web"]) == sorted(
+            ["tiny", "zed", "yak", "xenon", "wolf", "vole", "umber"]
+        )
+        assert seen["none"] == ["gamma"]
+        assert seen["selected"] == 0 and seen["back"] == seen["all"]
+
+    @needs_node
+    def test_the_skills_tab_filters_by_shelf_too_r24b(
+        self, served: Client, spec_home: HomeEnv
+    ) -> None:
+        self.shelved(spec_home)
+        seen = run_page(
+            served,
+            fixture_of(served),
+            """
+            tab('skills').click(); await tick();
+            const names = () => byTag(document.getElementById('skill-rows'), 'tr')
+              .map((r) => textOf(byClass(r, 'name')[0].children[0]));
+            const bar = byClass(app(), 'filters')[0];
+            const select = byTag(bar, 'select').find((s) => s.attrs['aria-label'] === 'shelf');
+            const total = names().length;
+            select.value = 'web'; select.fire('change');
+            const web = names();
+            select.value = '__none'; select.fire('change');
+            process.stdout.write(JSON.stringify({ total, web, none: names() }));
+            """,
+        )
+        assert sorted(seen["web"]) == sorted(
+            ["tiny", "zed", "yak", "xenon", "wolf", "vole", "umber"]
+        )
+        assert "gamma" in seen["none"] and not set(seen["web"]) & set(seen["none"])
+        assert len(seen["web"]) + len(seen["none"]) == seen["total"]
+
+
+def listing_line(harness: str, name: str, **extra: Any) -> dict[str, Any]:
+    line: dict[str, Any] = {
+        "harness": harness,
+        "name": name,
+        "state": "ok",
+        "message": None,
+        "session": "sess",
+        "time": "2026-12-06T10:00:00+00:00",
+        "entries": 10,
+        "chars": 4000,
+        "tokens": 1000,
+        "installed": {"entries": 2, "tokens": 300},
+        "shelves": {"entries": 1, "tokens": 100},
+        "other": {"entries": 7, "tokens": 600},
+    }
+    line.update(extra)
+    return line
+
+
+class TestListingLines:
+    """One line per harness in the header, from the logs' newest sessions (R24c)."""
+
+    LINES = [
+        listing_line(
+            "claude",
+            "Claude Code",
+            chars=28000,
+            tokens=7000,
+            budget_tokens=7500,
+            budget_percent=1,
+            near_budget=True,
+            over_budget=False,
+        ),
+        listing_line("codex", "Codex"),
+        {
+            "harness": "antigravity",
+            "name": "Antigravity",
+            "state": "none",
+            "message": "no session yet; open it once, then refresh",
+        },
+    ]
+
+    @needs_node
+    def test_three_lines_with_bar_split_budget_and_a_missing_log_r24c(
+        self, served: Client
+    ) -> None:
+        fixture = fixture_of(served)
+        fixture["/api/data"]["listing"] = {"lines": self.LINES, "note": None}
+        seen = run_page(
+            served,
+            fixture,
+            """
+            const rows = byClass(document.getElementById('listing'), 'lrow');
+            const part = (r, c) => textOf(byClass(r, c)[0]);
+            process.stdout.write(JSON.stringify(rows.map((r) => ({
+              name: part(r, 'lname'), fig: byClass(r, 'lfig').map(textOf)[0],
+              det: part(r, 'ldet'), sub: byClass(r, 'lsub').map(textOf)[0] || null,
+              figClass: byClass(r, 'lfig')[0].className,
+              bar: byClass(r, 'bar')[0].children.length }))));
+            """,
+        )
+        claude, codex, agy = seen
+        assert (
+            claude["name"] == "Claude Code" and claude["bar"] == 4
+        )  # three parts + marker
+        assert claude["fig"] == "~7\u00a0000 / ~7\u00a0500 \u00b7 93 %"
+        assert "warnings" in claude["figClass"]
+        assert "installed 2 skills ~300" in claude["det"]
+        assert "shelves 1 skill ~100" in claude["det"]
+        assert "not managed by skillm 7 skills ~600" in claude["det"]
+        assert "entries past it get cut" in claude["sub"]
+        assert "Refresh" in claude["sub"] and "10 entries" in claude["sub"]
+        assert codex["fig"] == "~1\u00a0000" and codex["bar"] == 3
+        assert "no known budget" in codex["det"] and codex["sub"] is None
+        assert agy["name"] == "Antigravity" and agy["fig"] == "" and agy["bar"] == 0
+        assert agy["det"] == "no session yet; open it once, then refresh"
+
+    @needs_node
+    def test_refresh_reads_again_and_says_whether_anything_is_newer_r24c(
+        self, served: Client
+    ) -> None:
+        fixture = fixture_of(served)
+        fixture["/api/data"]["listing"] = {"lines": self.LINES, "note": None}
+        newer = [dict(line) for line in self.LINES]
+        newer[1] = listing_line("codex", "Codex", session="newer", tokens=2000)
+        fixture["/api/listing"] = {"lines": newer, "note": None}
+        seen = run_page(
+            served,
+            fixture,
+            """
+            const say = () => textOf(document.getElementById('refresh-msg'));
+            const click = async () => { document.getElementById('refresh').click(); await tick(); };
+            await click();
+            const first = say();
+            FIXTURE['/api/listing'] = { lines: FIXTURE['/api/listing'].lines, note: null };
+            await click();
+            const codex = byClass(document.getElementById('listing'), 'lfig').map(textOf)[1];
+            await click();
+            process.stdout.write(JSON.stringify({ first, second: say(), codex }));
+            """,
+        )
+        assert seen["first"] == "read again: newer sessions read"
+        assert seen["second"] == "read again: no newer session than the ones above"
+        assert seen["codex"] == "~2\u00a0000"
 
 
 def health_fixture(links: int, vetted: int) -> dict[str, Any]:
