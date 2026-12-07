@@ -215,6 +215,31 @@ class TestCodex:
             CODEX_LIST
         )
 
+    def test_a_quoted_heading_before_the_catalog_is_skipped_r24c(
+        self, spec_home: HomeEnv
+    ) -> None:
+        path = codex_rollout(spec_home, "rollout-q", CODEX_LIST)
+        quoted = {
+            "timestamp": "2026-12-06T16:01:00Z",
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "developer",
+                "content": [
+                    {
+                        "type": "input_text",
+                        "text": 'the "## Skills" section under "### Available skills".\n'
+                        "Each entry includes a name.\n### When to use a skill\n- not one\n",
+                    }
+                ],
+            },
+        }
+        lines = path.read_text().splitlines()
+        path.write_text("\n".join([lines[0], json.dumps(quoted), *lines[1:]]) + "\n")
+        found = skillm.read_harness_listing("codex").listing
+        assert found is not None
+        assert [e.name for e in found.entries] == ["alpha", "imagegen", "shelf-misc"]
+
     def test_a_compressed_session_is_read_too_r24c(self, spec_home: HomeEnv) -> None:
         codex_rollout(spec_home, "rollout-2", CODEX_LIST, zst=True)
         found = skillm.read_harness_listing("codex").listing

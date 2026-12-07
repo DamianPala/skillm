@@ -12001,13 +12001,19 @@ def read_claude_listing(path: Path) -> LoggedListing | None:
 
 
 def _codex_catalog(obj: object) -> str | None:
-    """The catalog of one session line: from its heading to the next `### `."""
+    """The catalog of one session line: from its heading to the next `### `.
+
+    Codex's skill instructions quote the heading in running text before the real
+    catalog, so only a heading followed at once by an entry line counts."""
     payload = obj.get(CX_PAYLOAD_KEY, obj) if isinstance(obj, dict) else None
     content = payload.get(CX_CONTENT_KEY) if isinstance(payload, dict) else None
     for item in content if isinstance(content, list) else []:
         text = item.get(CX_TEXT_KEY) if isinstance(item, dict) else None
-        if isinstance(text, str) and CX_LISTING_HEADING in text:
-            rest = text[text.index(CX_LISTING_HEADING) :]
+        if not isinstance(text, str):
+            continue
+        start = text.find(CX_LISTING_HEADING + "\n- ")
+        if start >= 0:
+            rest = text[start:]
             end = rest.find("\n### ", len(CX_LISTING_HEADING))
             return rest if end < 0 else rest[: end + 1]
     return None
