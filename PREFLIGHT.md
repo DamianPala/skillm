@@ -45,7 +45,7 @@ Decisions: name skillm · licence MIT · history filter-repo · maturity experim
 | A13 | PASS |  |
 | A14 | PASS |  |
 | A15 | PASS |  |
-| A16 | DEFERRED owner's publication step (repo creation, delegated to the agent) |  |
+| A16 | PASS |  |
 | A17 | N/A no workflows |  |
 | B01 | PASS |  |
 | B02 | PASS |  |
@@ -55,13 +55,13 @@ Decisions: name skillm · licence MIT · history filter-repo · maturity experim
 | B06 | PASS |  |
 | B07 | PASS |  |
 | B08 | N/A no runtime dependencies |  |
-| B09 | DEFERRED tag at the push (agent, owner's word) |  |
+| B09 | PASS |  |
 | B10 | N/A no CI |  |
 | B11 | PASS |  |
 | B12 | PASS |  |
-| B13 | DEFERRED agent enables secret scanning, push protection and private vulnerability reporting after creating the repo |  |
-| B14 | DEFERRED after the owner's upload |  |
-| B15 | DEFERRED agent, after the push |  |
+| B13 | PASS |  |
+| B14 | PASS |  |
+| B15 | PASS |  |
 | B16 | PASS |  |
 | L01 | PASS |  |
 | L02 | PASS |  |
@@ -71,5 +71,5 @@ Decisions: name skillm · licence MIT · history filter-repo · maturity experim
 | L09 | PASS |  |
 | L10 | N/A no registry upload |  |
 | L11 | N/A no publish job |  |
-| L12 | DEFERRED after the owner's upload |  |
+| L12 | PASS |  |
 | L21 | FINDINGS 1 resolved |  |
