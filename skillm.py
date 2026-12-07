@@ -15331,7 +15331,6 @@ async function runChange(st, redraw, path, body, onDone, scanning) {
   redraw();
   if (result.status === 'done') refreshHeader();
 }
-let scanEndpoint = '';
 
 // Skills tab
 
@@ -15655,7 +15654,6 @@ function buildSkillTable() {
 function buildSkills() {
   const app = document.getElementById('app');
   app.replaceChildren();
-  scanEndpoint = skillsData.scan_endpoint;
   setCount('skills', String(skillRows.length));
   if (skillsData.warnings.length) {
     const list = el('ul', 'plain warnings small');
@@ -15815,7 +15813,6 @@ async function loadHealth() {
     return;
   }
   healthData = res.json;
-  scanEndpoint = healthData.scan_endpoint;
   healthStates.clear();
   healthExpanded.clear();
   healthLog = [];
