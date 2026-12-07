@@ -36,6 +36,7 @@ skillm install code-notes
 - **Core**: Python 3.12+, `git`, and `uv` (for `uv tool install`, while `skillm.py` itself has no Python runtime dependencies).
 - **Third-party scanning**: `uvx` (runs `cisco-ai-skill-scanner==2.3.2`) and [`skilljudge`](https://github.com/DamianPala/skilljudge) 0.3.0+ (`uv tool install git+https://github.com/DamianPala/skilljudge`) with `OPENROUTER_API_KEY` set in your environment.
 - **Single-file URL downloads**: `curl` (for `skillm add https://.../SKILL.md`).
+- **Codex usage on Python 3.12 or 3.13**: `zstdcat` to read compressed `.jsonl.zst` session logs (Python 3.14 reads them natively).
 - **Safe folder removal**: `trash-put` from `trash-cli` (used instead of `rm` when removing non-symlink skill folders or library clones).
 
 ## Tiers and shelves
