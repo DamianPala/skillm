@@ -20,7 +20,7 @@ Repository = "https://github.com/DamianPala/skillm"
 Issues = "https://github.com/DamianPala/skillm/issues"
 
 [project.scripts]
-skillm = "skillm._monolith:main"
+skillm = "skillm.cli_argparse:main"
 
 [dependency-groups]
 dev = ["pytest==9.2.0", "pytest-xdist==3.8.0", "pyright==1.1.414"]
