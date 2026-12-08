@@ -14,7 +14,6 @@ Infra:        doctor, schema
 
 import argparse
 import json
-import logging
 import os
 import sys
 from collections.abc import Callable
@@ -26,12 +25,8 @@ from typing import NoReturn
 
 from skillm import __version__
 from skillm.backend.links import extra_agent_names
-from skillm.backend.migration import _refuse_unsafe_managed_folders
-from skillm.backend.migration import migrate_old_layout
-from skillm.backend.paths import set_sources_dir
 from skillm.backend.scan.release import _confirm_ids_apart
 from skillm.backend.scan.release import _result_id_arg
-from skillm.backend.trash import require_trash
 from skillm.commands.actions import cmd_add
 from skillm.commands.actions import cmd_apply
 from skillm.commands.actions import cmd_confirm
@@ -46,6 +41,7 @@ from skillm.commands.actions import cmd_shelve
 from skillm.commands.actions import cmd_uninstall
 from skillm.commands.actions import cmd_unshelve
 from skillm.commands.actions import cmd_update
+from skillm.commands.prepare import prepare_command
 from skillm.core.errors import COMMAND_META
 from skillm.core.errors import CliError
 from skillm.core.errors import CommandMeta
@@ -61,8 +57,6 @@ from skillm.core.errors import STANDARD_VERSION
 from skillm.core.errors import TOOL_FORMAT_DEFAULTS
 from skillm.core.errors import _Command
 from skillm.core.errors import _FALLBACK_META
-from skillm.core.errors import refuse_unsupported_dry_run
-from skillm.core.errors import run_context
 from skillm.core.errors import set_run_context
 from skillm.core.output import emit_error
 import skillm.commands.metadata  # noqa: F401 (preserve import-time registration)
@@ -735,29 +729,15 @@ def _run(argv: Sequence[str]) -> int:
         parser.print_help()
         return EXIT_OK
 
-    refuse_unsupported_dry_run(args.command)
-    if args.skills_dir:
-        set_sources_dir(args.skills_dir.resolve())
-
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(levelname)s: %(message)s",
+    code = prepare_command(
+        command=args.command,
+        skills_dir=args.skills_dir,
+        verbose=args.verbose,
+        writes=getattr(args, "writes", False),
+        go=getattr(args, "go", False),
     )
-
-    # `apply` without --go only prints its plan (R27), so it writes nothing.
-    writes = getattr(args, "writes", False) and not (
-        args.command == "apply" and not (args.go and not args.dry_run)
-    )
-    if writes and _refuse_unsafe_managed_folders():
-        return 1
-    if args.command == "remove" and not require_trash("remove"):
-        return 1  # R27b: before the migration moves anything
-    if writes and args.command == "apply" and not require_trash("apply"):
-        return 1  # R27b, R41: before the migration moves anything
-    # R48: only a command that writes (set_defaults(writes=True)) moves old folders.
-    # A preview (--dry-run) writes nothing, the migration included.
-    if writes and not run_context().dry_run and migrate_old_layout():
-        return 1
+    if code:
+        return code
     return args.func(args)
 
 
