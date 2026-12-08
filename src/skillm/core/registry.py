@@ -1,5 +1,6 @@
 """Click declarations and global option handling (D5b, D6a)."""
 
+import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -102,6 +103,10 @@ class RegisteredCommand(click.Command):
             help=help,
             short_help=short_help,
         )
+
+    def get_short_help_str(self, limit: int = 45) -> str:
+        # The root help lists each command's whole description, wrapped, never cut.
+        return super().get_short_help_str(limit=sys.maxsize)
 
     def invoke(self, ctx: click.Context) -> Any:
         # An omitted command-level flag must leave a root value in place.

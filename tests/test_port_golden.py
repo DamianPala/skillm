@@ -720,6 +720,7 @@ def test_the_root_help_text(bare_home: HomeEnv) -> None:
     assert "Skill manager for AI coding agents." in options
     _assert_help_flags(options, "root")
     assert set(re.findall(r"^  ([a-z]+) +\S", commands, re.M)) == set(ALL_COMMANDS)
+    assert "..." not in commands, "a command's description is cut short"
     assert "Library warning:\n" + epilog == HELP_EPILOG
     assert "skillm schema             JSON index" in help_text
     assert "--json asks for it at a terminal" in help_text
@@ -731,3 +732,9 @@ def test_the_help_text_of_every_command(command: str, bare_home: HomeEnv) -> Non
     help_text = _help_of(bare_home, command)
     assert help_text.startswith(f"Usage: skillm {command} ")
     _assert_help_flags(help_text, command)
+    if command != "schema":
+        detail = json.loads((GOLDEN / "schema" / f"{command}.json").read_text())
+        squeezed = "".join(help_text.split())
+        for param in detail.get("args", []) + detail.get("flags", []):
+            if param["description"] != "==SUPPRESS==":
+                assert "".join(param["description"].split()) in squeezed, param["name"]
