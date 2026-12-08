@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
-import skillm
+from seam import skillm
 from conftest import HomeEnv, write_skill
 from test_dashboard import Client, cli, running
 from test_scan_gate import Gate, add_lib_skill, commit_lib

@@ -14,7 +14,8 @@ from pathlib import Path
 
 import pytest
 
-import skillm
+import seam
+from seam import skillm
 
 NOT_ROOT = pytest.mark.skipif(
     hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores file modes"
@@ -422,12 +423,17 @@ class TestLinksFromGit:
             assert skillm.skill_hash(copy.path).skill_sha256 == before
 
     def test_no_symlink_call_remains_in_the_scanned_copy_code_item4(self):
-        source = Path(skillm.__file__).read_text(encoding="utf-8")
+        source = seam.source_text()
         block = source[
             source.index("# --- Copies and lock ---") : source.index(
                 "# --- Scan gate (R10 to R10k, R32c, R32e, R35, R46, R9a) ---"
             )
         ]
+        # Once the code is split the stretch between the banners can cross files or
+        # lose the copy code: fail then instead of checking the wrong text.
+        assert "def make_scanned_copy(" in block
+        files = [Path(f) for m in seam.modules() if (f := getattr(m, "__file__", None))]
+        assert any(block in file.read_text(encoding="utf-8") for file in files)
         code = re.sub(r'""".*?"""|#[^\n]*', "", block, flags=re.S)
         assert "symlink(" not in code
         assert "rmtree" not in code  # item 8: removal goes through folder descriptors

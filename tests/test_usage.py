@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-import skillm
+from seam import skillm
 import usage_fixtures
 from conftest import HomeEnv
 

@@ -4,7 +4,7 @@ import argparse
 import json
 
 import pytest
-import skillm
+from seam import skillm
 from conftest import HomeEnv, write_skill
 
 GIT_SPELLINGS = [".git", ".git.", "git~1", "GIT~1", ".g\u200bit", "g\u200bit~1"]

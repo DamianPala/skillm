@@ -4,7 +4,7 @@ import os
 import sys
 from pathlib import Path
 
-import skillm
+from seam import skillm
 
 
 def _real_home() -> Path:

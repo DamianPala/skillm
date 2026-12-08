@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import skillm
+from seam import skillm
 from conftest import HomeEnv, write_skill
 from test_dashboard import (
     Client,

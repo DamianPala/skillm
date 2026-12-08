@@ -7,7 +7,8 @@ import sys
 
 import pytest
 
-import skillm
+import seam
+from seam import skillm
 
 CLAIM = {
     "name": "cli-design-standard",
@@ -288,7 +289,7 @@ class TestErrorEnvelope:
 
     def test_closed_pipe_is_quiet(self, spec_home):
         proc = subprocess.Popen(
-            [sys.executable, str(skillm.__file__), "schema"],
+            [*seam.CLI, "schema"],
             env=spec_home.env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

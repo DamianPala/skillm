@@ -17,8 +17,9 @@ from typing import Any
 
 import pytest
 
-import skillm
-from conftest import SKILLM, HomeEnv, _git, write_skill
+import seam
+from seam import skillm
+from conftest import HomeEnv, _git, write_skill
 from test_cli_standard import last_stderr_object
 from textrun import run_text
 
@@ -552,7 +553,7 @@ class TestModelScan:
         assert record.fingerprint
 
     def test_no_key_is_read_by_skillm(self):
-        source = Path(SKILLM).read_text(encoding="utf-8")
+        source = seam.source_text()
         for read in ("environ[", "environ.get(", "getenv("):
             assert f'{read}"OPENROUTER' not in source
 
@@ -1312,7 +1313,7 @@ class TestConftestStub:
 
 class TestOldPrototypeIsGone:
     def test_no_prototype_scan_code_remains(self):
-        source = Path(SKILLM).read_text(encoding="utf-8")
+        source = seam.source_text()
         for dead in ("run_security_scan", "SCANNER_PKG", "SCANNER_BIN"):
             assert dead not in source
 

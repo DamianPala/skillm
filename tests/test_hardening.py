@@ -9,8 +9,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import skillm
-from conftest import SKILLM, HomeEnv
+import seam
+from seam import skillm
+from conftest import HomeEnv
 
 
 # --- Repo rule 4: programs by absolute path ---
@@ -73,5 +74,5 @@ class TestToolsByAbsolutePath:
 
 
 def test_the_shebang_names_python3() -> None:
-    first = Path(SKILLM).read_text(encoding="utf-8").splitlines()[0]
+    first = seam.source_text().splitlines()[0]
     assert first == "#!/usr/bin/env python3"

@@ -16,7 +16,8 @@ from unittest import mock
 
 import pytest
 
-import skillm
+import seam
+from seam import skillm
 from conftest import HomeEnv, _git, write_skill
 from test_cli_standard import conforms, last_stderr_object
 from textrun import run_text
@@ -1224,4 +1225,4 @@ class TestHelpers:
         assert argv[:-1] in out + err  # the list, with the result id after the name
 
     def test_prototype_update_is_gone(self):
-        assert "git pull" not in Path(skillm.__file__).read_text()
+        assert "git pull" not in seam.source_text()

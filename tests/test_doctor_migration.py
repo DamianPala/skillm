@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from conftest import HomeEnv, _git, write_skill
 
-import skillm
+from seam import skillm
 
 
 @pytest.fixture(autouse=True)

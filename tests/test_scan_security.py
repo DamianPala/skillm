@@ -19,7 +19,8 @@ from typing import Any
 
 import pytest
 
-import skillm
+import seam
+from seam import skillm
 from conftest import write_skill
 import test_scan_gate
 from test_scan_gate import (
@@ -200,7 +201,7 @@ class TestJunction:
         assert (link / "keep.txt").exists()
 
     def test_no_shell_command_is_left_in_the_source(self):
-        source = Path(skillm.__file__).read_text(encoding="utf-8")
+        source = seam.source_text()
         assert "mklink" not in source
         assert "cmd /c" not in source and '"cmd"' not in source
         assert "windll" not in source

@@ -13,7 +13,6 @@ import re
 import signal
 import socket
 import subprocess
-import sys
 import threading
 import time
 import urllib.error
@@ -25,8 +24,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import skillm
-from conftest import SKILLM, HomeEnv, write_skill
+import seam
+from seam import skillm
+from conftest import HomeEnv, write_skill
 from test_scan_gate import Gate, add_lib_skill, commit_lib, lock_entry, record_of
 
 TOKEN_HEADER = "X-Skillm-Token"
@@ -1564,7 +1564,7 @@ class TestCtrlCWhileAChangeRuns:
 class TestTheCommand:
     def start(self, env: HomeEnv) -> tuple[subprocess.Popen[str], str, Client]:
         proc = subprocess.Popen(
-            [sys.executable, str(SKILLM), "dashboard"],
+            [*seam.CLI, "dashboard"],
             env=env.env,
             cwd=env.home,
             stdout=subprocess.PIPE,

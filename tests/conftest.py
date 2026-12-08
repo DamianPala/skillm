@@ -22,10 +22,8 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import skillm  # noqa: E402
-
-SKILLM = Path(__file__).resolve().parent.parent / "skillm.py"
+import seam
+from seam import skillm
 
 # Env variables that move skill folders, pick keys or redirect the trash.
 CLEARED_ENV = (
@@ -306,7 +304,7 @@ class HomeEnv:
 
     def argv(self, *args: str) -> list[str]:
         """The command line of the code under test, never the skillm on PATH."""
-        return [sys.executable, str(SKILLM), *args]
+        return [*seam.CLI, *args]
 
     def run(
         self,
@@ -314,7 +312,7 @@ class HomeEnv:
         cwd: Path | None = None,
         input_text: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        """Run `python <this worktree>/skillm.py ARGS`, never the skillm on PATH."""
+        """Run the CLI of this worktree with ARGS, never the skillm on PATH."""
         return subprocess.run(
             self.argv(*args),
             env=self.env,

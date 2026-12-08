@@ -13,7 +13,8 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from conftest import SKILLM, HomeEnv
+import seam
+from conftest import HomeEnv
 from test_dashboard import Client, cli, running
 
 PYTHON_312 = os.environ.get("SKILLM_TEST_PYTHON312") or shutil.which("python3.12")
@@ -66,7 +67,7 @@ class TestSelfLoopingLink:
         # 3.12 raises on `Path.resolve()` of such a link; 3.14 does not
         loop_link(spec_home.home / ".claude" / "skills", "spin")
         done = subprocess.run(
-            [str(PYTHON_312), str(SKILLM), "dashboard", "--json"],
+            [str(PYTHON_312), *seam.CLI[1:], "dashboard", "--json"],
             env=spec_home.env,
             cwd=spec_home.home,
             capture_output=True,

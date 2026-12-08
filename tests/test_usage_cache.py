@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import skillm
+from seam import skillm
 import usage_fixtures as fx
 from conftest import HomeEnv
 from test_dashboard import running

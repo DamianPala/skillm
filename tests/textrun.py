@@ -7,10 +7,10 @@ stdout; stdin and stderr stay pipes, so errors are still the JSON object of F2b.
 
 import os
 import subprocess
-import sys
 
 import pytest
-from conftest import SKILLM, HomeEnv
+import seam
+from conftest import HomeEnv
 
 
 def run_text(env: HomeEnv, *args: str) -> subprocess.CompletedProcess[str]:
@@ -22,8 +22,8 @@ def run_text(env: HomeEnv, *args: str) -> subprocess.CompletedProcess[str]:
     master, slave = pty.openpty()
     try:
         proc = subprocess.Popen(
-            [sys.executable, str(SKILLM), *args],
-            env=env.env,
+            [*seam.CLI, *args],
+            env={**env.env, "COLUMNS": "80", "NO_COLOR": "1"},
             cwd=env.home,
             stdin=subprocess.DEVNULL,
             stdout=slave,

@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from test_cli_standard import last_stderr_object
 
-import skillm
+from seam import skillm
 
 JSON_COMMANDS = (
     "install",

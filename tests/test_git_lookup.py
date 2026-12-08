@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-import skillm
+from seam import skillm
 from conftest import HomeEnv
 
 

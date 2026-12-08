@@ -4,7 +4,7 @@ import json
 import threading
 from datetime import datetime, timezone
 
-import skillm
+from seam import skillm
 
 
 def _lines(path):

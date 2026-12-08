@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
-import skillm
+from seam import skillm
 from conftest import HomeEnv, write_skill
 
 

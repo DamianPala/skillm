@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-import skillm
-from conftest import SKILLM
+import seam
+from seam import skillm
 
 
 class TestSpecHomeFixture:
@@ -114,7 +114,7 @@ class TestRunner:
         result = spec_home.run("--version")
         assert result.returncode == 0
         assert result.stdout.startswith("skillm")
-        assert SKILLM == Path(skillm.__file__).resolve()
+        assert Path(seam.CLI[1]).read_text(encoding="utf-8") == seam.source_text()
 
     def test_list_sees_the_spec_home(self, spec_home):
         result = spec_home.run("list")

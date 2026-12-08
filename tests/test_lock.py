@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-import skillm
+from seam import skillm
 
 H1 = "1" * 64
 H2 = "2" * 64

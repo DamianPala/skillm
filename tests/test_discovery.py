@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from conftest import HomeEnv, write_skill
 
-import skillm
+from seam import skillm
 
 
 @pytest.fixture(autouse=True)

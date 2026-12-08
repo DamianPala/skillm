@@ -17,7 +17,7 @@ import pytest
 from conftest import HomeEnv, _git, write_skill
 from test_cli_standard import conforms, last_stderr_object
 
-import skillm
+from seam import skillm
 
 ESC = "\x1b"
 

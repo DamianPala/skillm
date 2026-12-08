@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-import skillm
+from seam import skillm
 from conftest import HomeEnv, _git, write_skill
 from test_cli_standard import last_stderr_object
 
