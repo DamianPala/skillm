@@ -10,6 +10,7 @@ import os
 import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 from seam import skillm
@@ -64,13 +65,13 @@ def use(skill: str, session: str, when: datetime, harness: str = "claude"):
     return skillm.SkillUse(skill, harness, session, when)
 
 
-def rows(*uses: skillm.SkillUse, now: datetime = NOW) -> dict[str, dict]:
+def rows(*uses: Any, now: datetime = NOW) -> dict[str, dict]:
     data = skillm.UsageData(list(uses))
     found, _ = skillm.build_review_rows(data, now)
     return {r.name: r.as_dict() for r in found}
 
 
-def warnings_of(*uses: skillm.SkillUse) -> list[str]:
+def warnings_of(*uses: Any) -> list[str]:
     return skillm.build_review_rows(skillm.UsageData(list(uses)), NOW)[1]
 
 

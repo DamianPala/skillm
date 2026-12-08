@@ -19,6 +19,7 @@ import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -347,7 +348,8 @@ def bare_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> HomeEnv:
     monkeypatch.setenv("SKILLM_TEST_TRASH", str(trash))
     monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
     monkeypatch.setattr(skillm, "_sources_override", None)
-    return HomeEnv(scratch, home, bin_dir, trash, dict(os.environ))
+    child_env = {**os.environ, "PYTHONPATH": str(seam.SRC)}
+    return HomeEnv(scratch, home, bin_dir, trash, child_env)
 
 
 @pytest.fixture
@@ -370,7 +372,7 @@ def _home_guard(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     root = tmp_path_factory.getbasetemp().resolve()
     real = skillm.get_paths
 
-    def guarded() -> skillm.Paths:
+    def guarded() -> Any:
         home = Path.home().resolve()
         if not home.is_relative_to(root):
             raise AssertionError(f"a test reached a home outside {root}: {home}")

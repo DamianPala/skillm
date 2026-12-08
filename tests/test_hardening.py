@@ -1,4 +1,4 @@
-"""Slice 19: programs by absolute path and the shebang (repo rule 4).
+"""Slice 19: programs by absolute path (repo rule 4).
 
 Every program but the stubs is taken off PATH. No test reaches the network or touches
 the real home.
@@ -9,7 +9,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import seam
 from seam import skillm
 from conftest import HomeEnv
 
@@ -68,11 +67,3 @@ class TestToolsByAbsolutePath:
         assert not ok and error == "git was not found in PATH"
         with pytest.raises(skillm.CopyError, match="git was not found"):
             skillm._git_args(tmp_path, "status")
-
-
-# --- The shebang ---
-
-
-def test_the_shebang_names_python3() -> None:
-    first = seam.source_text().splitlines()[0]
-    assert first == "#!/usr/bin/env python3"

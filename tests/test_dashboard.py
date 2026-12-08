@@ -38,7 +38,7 @@ TOKEN_HEADER = "X-Skillm-Token"
 class Client:
     """One dashboard in a thread of this process, and `urllib` calls to it."""
 
-    def __init__(self, server: skillm.DashboardServer) -> None:
+    def __init__(self, server: Any) -> None:
         self.server = server
         self.token = server.token
         self.base = f"http://{server.host_header}"
@@ -110,7 +110,7 @@ class Client:
 
 
 @contextmanager
-def running(app: skillm.DashboardApp | None = None) -> Iterator[Client]:
+def running(app: Any | None = None) -> Iterator[Client]:
     """A dashboard in a thread of this process, stopped when the block ends."""
     skillm.set_run_context(skillm.RunContext())
     server = skillm.DashboardServer(app or skillm.DashboardApp(), "t" * 43)
@@ -147,7 +147,7 @@ def action_log(env: HomeEnv) -> list[dict[str, str]]:
     return [json.loads(line) for line in log_file.read_text().splitlines()]
 
 
-def shelf_state() -> skillm.ShelfState:
+def shelf_state() -> Any:
     state = skillm.load_shelf_state()
     assert isinstance(state, skillm.ShelfState)
     return state
@@ -1187,10 +1187,10 @@ class TestScanGate:
         gate: Gate,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        seen: list[skillm.TargetOptions] = []
+        seen: list[Any] = []
         real = skillm.scan_gate
 
-        def spy(skill: skillm.Skill, opts: skillm.TargetOptions) -> Any:
+        def spy(skill: Any, opts: Any) -> Any:
             seen.append(opts)
             return real(skill, opts)
 
@@ -1253,7 +1253,7 @@ class TestLimits:
         started, ended = threading.Semaphore(0), threading.Semaphore(0)
         real = skillm.DashboardServer.process_request_thread
 
-        def counted(server: skillm.DashboardServer, request: Any, address: Any) -> None:
+        def counted(server: Any, request: Any, address: Any) -> None:
             started.release()
             try:
                 real(server, request, address)

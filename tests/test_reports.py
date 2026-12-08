@@ -12,6 +12,7 @@ import os
 import stat
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import HomeEnv, _git, write_skill
@@ -970,7 +971,7 @@ class TestDoctorLibrary:
 
 
 class TestDoctorShelves:
-    def _state(self, entries: dict[str, skillm.ShelfEntry]) -> None:
+    def _state(self, entries: dict[str, Any]) -> None:
         skillm.save_shelf_state(skillm.ShelfState(entries))
 
     def test_an_entry_whose_folder_is_missing(self, spec_home):

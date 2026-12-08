@@ -39,7 +39,7 @@ def model_args(**over: Any) -> dict[str, Any]:
     return args
 
 
-def full_entry() -> skillm.LockEntry:
+def full_entry() -> Any:
     entry = skillm.LockEntry(repo_url="https://example.invalid/r.git")
     entry.rule_scan = skillm.RuleScanRecord(
         H1,
@@ -56,7 +56,7 @@ def full_entry() -> skillm.LockEntry:
     return entry
 
 
-def saved_json(entry: skillm.LockEntry | None = None) -> dict[str, Any]:
+def saved_json(entry: Any | None = None) -> dict[str, Any]:
     skillm.save_lock(skillm.Lock({"lib/a": entry or full_entry()}))
     return json.loads(skillm.get_paths().lock_file.read_text(encoding="utf-8"))
 

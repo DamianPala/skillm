@@ -6,16 +6,13 @@ registered under `skillm.*` names for the length of one test only.
 
 import os
 import sys
-from pathlib import Path
 from types import ModuleType
-from typing import Any
 from unittest.mock import patch
 
 import pytest
 import seam
 
-# At run time `seam.skillm` is the seam object; pyright types it as the real module.
-probe: Any = seam.skillm
+probe = seam.skillm
 
 SHARED = object()
 SPLIT_A = object()
@@ -194,6 +191,6 @@ class TestSourceAndCli:
         assert "def main(" in text  # the rest of the code is still there
 
     def test_cli_runs_the_code_under_test(self, spec_home):
-        assert seam.CLI[0] == sys.executable and Path(seam.CLI[1]).is_file()
+        assert seam.CLI == [sys.executable, "-m", "skillm"]
         result = spec_home.run("--version")
         assert result.returncode == 0 and result.stdout.startswith("skillm")

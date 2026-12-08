@@ -12,6 +12,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 from seam import skillm
@@ -595,7 +596,7 @@ class TestGitUrls:
 
 
 class TestNames:
-    def _skill(self, tmp_path: Path, header: str) -> skillm.Skill:
+    def _skill(self, tmp_path: Path, header: str) -> Any:
         folder = tmp_path / "folder-name"
         folder.mkdir()
         (folder / "SKILL.md").write_text(f"---\n{header}\n---\n# x\n", encoding="utf-8")

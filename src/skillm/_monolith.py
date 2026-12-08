@@ -12,8 +12,6 @@ Infra:        doctor, schema
 """
 # PYTHON_ARGCOMPLETE_OK
 
-__version__ = "0.1.0"
-
 import argparse
 import errno
 import hashlib
@@ -49,6 +47,8 @@ if sys.platform != "win32":
 from pathlib import Path
 from typing import Any, NoReturn, Self
 from urllib.parse import parse_qs, quote, urlparse, urlsplit
+
+from skillm import __version__
 
 try:
     import argcomplete  # pyright: ignore[reportMissingImports]  # optional
@@ -16549,7 +16549,3 @@ def main(argv: Sequence[str] | None = None) -> int:
         return emit_error(CliError(KIND_INTERRUPTED, "interrupted by the user"))
     except BrokenPipeError:
         return _close_broken_pipe()
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

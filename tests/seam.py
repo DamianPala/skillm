@@ -15,17 +15,22 @@ line per write (test id, name, number of modules rebound), to compare runs.
 """
 
 import os
+import pkgutil
 import sys
 from collections.abc import Iterator, Mapping
+from importlib import import_module
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
-import skillm as _loaded  # noqa: E402, F401  (loads the code under test)
+SRC = ROOT / "src"
+sys.path.insert(0, str(SRC))
+_package = import_module("skillm")
+for _module in pkgutil.walk_packages(_package.__path__, "skillm."):
+    import_module(_module.name)
 
-CLI: list[str] = [sys.executable, str(ROOT / "skillm.py")]
+CLI: list[str] = [sys.executable, "-m", "skillm"]
 
 CENSUS_ENV = "SKILLM_SEAM_CENSUS"
 
@@ -142,8 +147,4 @@ class _Seam:
         return f"<skillm seam over {', '.join(m.__name__ for m in modules())}>"
 
 
-if TYPE_CHECKING:
-    # pyright checks the tests against the real module; at run time the seam stands in
-    import skillm
-else:
-    skillm = _Seam()
+skillm: Any = _Seam()

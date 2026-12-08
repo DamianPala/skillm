@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -139,11 +140,11 @@ def secret(tmp_path):
     return outside / "secret.txt"
 
 
-def scanned(skill_dir: Path, **kw) -> skillm.ScannedCopy:
+def scanned(skill_dir: Path, **kw) -> Any:
     return skillm.make_scanned_copy(skill_dir, **kw)
 
 
-def no_links(copy: skillm.ScannedCopy) -> bool:
+def no_links(copy: Any) -> bool:
     return not any(p.is_symlink() for p in [copy.path, *copy.path.rglob("*")])
 
 

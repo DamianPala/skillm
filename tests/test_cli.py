@@ -114,7 +114,19 @@ class TestRunner:
         result = spec_home.run("--version")
         assert result.returncode == 0
         assert result.stdout.startswith("skillm")
-        assert Path(seam.CLI[1]).read_text(encoding="utf-8") == seam.source_text()
+        probe = subprocess.run(
+            [
+                seam.CLI[0],
+                "-c",
+                "from skillm import _monolith; print(_monolith.__file__)",
+            ],
+            env=spec_home.env,
+            cwd=spec_home.home,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert Path(probe.stdout.strip()).resolve() == seam.SRC / "skillm/_monolith.py"
 
     def test_list_sees_the_spec_home(self, spec_home):
         result = spec_home.run("list")

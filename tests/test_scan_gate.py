@@ -228,11 +228,11 @@ def commit_lib(env: HomeEnv, message: str) -> None:
     _git(lib, "commit", "-q", "-m", message)
 
 
-def lock_entry(name: str, clone: str = "lib") -> skillm.LockEntry | None:
+def lock_entry(name: str, clone: str = "lib") -> Any | None:
     return skillm.load_lock().skills.get(f"{clone}/{name}")
 
 
-def record_of(name: str) -> skillm.ModelScanRecord:
+def record_of(name: str) -> Any:
     entry = lock_entry(name)
     assert entry is not None and entry.model_scan is not None
     return entry.model_scan

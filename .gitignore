@@ -13,7 +13,10 @@
 !docs/
 !docs/**
 !PREFLIGHT.md
-!skillm.py
+!src/
+!src/**
+src/**/__pycache__/
+!uv.lock
 !tests/
 !tests/**
 tests/__pycache__/
