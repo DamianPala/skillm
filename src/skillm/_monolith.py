@@ -16,7 +16,6 @@ import argparse
 import errno
 import hashlib
 import importlib
-import ipaddress
 import itertools
 import json
 import logging
@@ -101,6 +100,15 @@ from skillm.backend.fsutil import _writable
 from skillm.backend.fsutil import _write_all
 from skillm.backend.fsutil import _writer_lock
 from skillm.backend.fsutil import lock_key
+from skillm.backend.git import _BAD_CONFIG_KEYS
+from skillm.backend.git import _Deadline
+from skillm.backend.git import _git_args
+from skillm.backend.git import _git_env
+from skillm.backend.git import _git_out
+from skillm.backend.git import _git_popen
+from skillm.backend.git import fetch_git_clone
+from skillm.backend.git import fetch_url_text
+from skillm.backend.git import repo_name_from_url
 from skillm.backend.paths import AGENT_CONFIGS
 from skillm.backend.paths import CHARS_PER_TOKEN
 from skillm.backend.paths import ESTIMATE_READ_MAX
@@ -117,251 +125,54 @@ from skillm.backend.tools import ToolRunError
 from skillm.backend.tools import _kill
 from skillm.backend.tools import find_tool
 from skillm.backend.tools import run_tool
+from skillm.core.errors import ASK_OWNER_LINE
+from skillm.core.errors import COMMAND_META
+from skillm.core.errors import CliError
+from skillm.core.errors import CommandMeta
+from skillm.core.errors import EXIT_CODES
+from skillm.core.errors import EXIT_FAILURE
+from skillm.core.errors import EXIT_OK
+from skillm.core.errors import KIND_CONFIRMATION_REQUIRED
+from skillm.core.errors import KIND_CONFLICT
+from skillm.core.errors import KIND_INTERRUPTED
+from skillm.core.errors import KIND_INVALID_INPUT
+from skillm.core.errors import KIND_ISSUES_FOUND
+from skillm.core.errors import KIND_NOT_FOUND
+from skillm.core.errors import KIND_NOT_INSTALLED
+from skillm.core.errors import KIND_OPERATION_FAILED
+from skillm.core.errors import KIND_PRECONDITION_FAILED
+from skillm.core.errors import KIND_SCAN_BLOCKED
+from skillm.core.errors import KIND_SCAN_FAILED
+from skillm.core.errors import KIND_SCAN_FLAGGED
+from skillm.core.errors import KIND_VETTED_CHANGED
+from skillm.core.errors import KIND_VETTED_MISSING
+from skillm.core.errors import RunContext
+from skillm.core.errors import SCHEMA_COMMAND
+from skillm.core.errors import SCHEMA_VERSION
+from skillm.core.errors import STANDARD_NAME
+from skillm.core.errors import STANDARD_VERSION
+from skillm.core.errors import TEXT_FORMAT_DEFAULTS
+from skillm.core.errors import TOOL_FORMAT_DEFAULTS
+from skillm.core.errors import _Command
+from skillm.core.errors import _FALLBACK_META
+from skillm.core.errors import refuse_unsupported_dry_run
+from skillm.core.errors import register_command_meta
+from skillm.core.errors import run_context
+from skillm.core.errors import set_run_context
+from skillm.core.output import _CONTROL_CHARS
+from skillm.core.output import emit_error
+from skillm.core.output import emit_result
+from skillm.core.output import escape_controls
+from skillm.core.output import fail
+from skillm.core.output import log
+from skillm.core.output import require_yes
+from skillm.core.output import scanner_text
 from skillm.dashboard.page_script import _PAGE_JS
 
 try:
     import argcomplete  # pyright: ignore[reportMissingImports]  # optional
 except ImportError:
     argcomplete = None
-
-log = logging.getLogger(__name__)
-
-# --- CLI standard layer ---
-# Output and errors, exit codes, global flags, the confirmation gate and the
-# introspection command, per CLI Design Standard 0.2.0-draft.12 (spec R42, R46,
-# R49). Later slices call emit_result, emit_error/fail, CliError, require_yes
-# and register_command_meta; they do not print results or exit codes themselves.
-
-STANDARD_NAME = "cli-design-standard"
-STANDARD_VERSION = "0.2.0-draft.12"
-SCHEMA_VERSION = "1"
-SCHEMA_COMMAND = "schema"
-
-EXIT_OK = 0
-EXIT_FAILURE = 1
-EXIT_USAGE = 2
-# F1a table; keys are decimal strings, as D6 `exit_codes` wants.
-EXIT_CODES: dict[str, str] = {
-    str(EXIT_OK): "success",
-    str(EXIT_FAILURE): "failure",
-    str(EXIT_USAGE): "usage error",
-}
-
-# Error kinds with a shared meaning (F3c). Any other kind is tool-defined.
-KIND_INVALID_INPUT = "invalid_input"
-KIND_NOT_FOUND = "not_found"
-KIND_CONFLICT = "conflict"
-KIND_PERMISSION_DENIED = "permission_denied"
-KIND_UNAUTHENTICATED = "unauthenticated"
-KIND_TIMEOUT = "timeout"
-KIND_UNAVAILABLE = "unavailable"
-KIND_OUTCOME_UNKNOWN = "outcome_unknown"
-KIND_INTERRUPTED = "interrupted"
-KIND_CURSOR_UNAVAILABLE = "cursor_unavailable"
-KIND_CONFIRMATION_REQUIRED = "confirmation_required"
-KIND_OPERATION_FAILED = "operation_failed"
-KIND_PRECONDITION_FAILED = "precondition_failed"
-STANDARD_KINDS = frozenset(
-    {
-        KIND_INVALID_INPUT,
-        KIND_NOT_FOUND,
-        KIND_CONFLICT,
-        KIND_PERMISSION_DENIED,
-        KIND_UNAUTHENTICATED,
-        KIND_TIMEOUT,
-        KIND_UNAVAILABLE,
-        KIND_OUTCOME_UNKNOWN,
-        KIND_INTERRUPTED,
-        KIND_CURSOR_UNAVAILABLE,
-        KIND_CONFIRMATION_REQUIRED,
-        KIND_OPERATION_FAILED,
-        KIND_PRECONDITION_FAILED,
-    }
-)
-# Tool-defined kinds (unprefixed, never one of STANDARD_KINDS).
-KIND_ISSUES_FOUND = "issues_found"  # doctor found problems
-KIND_SCAN_BLOCKED = "scan_blocked"  # a scan refused the skill; no confirmation helps
-KIND_SCAN_FLAGGED = "scan_flagged"  # a warn or incomplete result waits for the owner
-KIND_SCAN_FAILED = "scan_failed"  # a scan gave no result; retry, nothing was stored
-KIND_NOT_INSTALLED = "not_installed"  # a library skill has no vetted copy yet (R19b)
-KIND_VETTED_CHANGED = "vetted_changed"  # a vetted copy fails its hash check (R19b)
-KIND_VETTED_MISSING = "vetted_missing"  # a recorded vetted copy is gone (R19c)
-TOOL_KINDS = frozenset(
-    {
-        KIND_ISSUES_FOUND,
-        KIND_SCAN_BLOCKED,
-        KIND_SCAN_FLAGGED,
-        KIND_SCAN_FAILED,
-        KIND_NOT_INSTALLED,
-        KIND_VETTED_CHANGED,
-        KIND_VETTED_MISSING,
-    }
-)
-
-# R46: the line every `--yes` refusal carries, so an agent asks the owner first.
-ASK_OWNER_LINE = "ask the owner in this conversation before re-running with `--yes`"
-
-
-def exit_code_for(kind: str) -> int:
-    """Exit code of a failure: the kind carries the cause, the code the class (F1d)."""
-    return EXIT_USAGE if kind == KIND_INVALID_INPUT else EXIT_FAILURE
-
-
-class CliError(Exception):
-    """A failure with a stable `kind`; main() turns it into the F3 envelope."""
-
-    def __init__(
-        self,
-        kind: str,
-        message: str,
-        *,
-        hint: str | None = None,
-        next_argv: Sequence[str] | None = None,
-        context: dict[str, object] | None = None,
-        action: str | None = None,
-        retryable: bool | None = None,
-    ) -> None:
-        super().__init__(message)
-        self.kind = kind
-        self.message = message
-        self.hint = hint
-        self.next_argv = list(next_argv) if next_argv else None
-        self.context = context
-        self.action = action
-        self.retryable = retryable
-
-    @property
-    def exit_code(self) -> int:
-        return exit_code_for(self.kind)
-
-    def document(self) -> dict[str, dict[str, object]]:
-        """The F3a envelope: one top-level `error` object."""
-        body: dict[str, object] = {"kind": self.kind, "message": self.message}
-        if self.retryable is not None:
-            body["retryable"] = self.retryable
-        if self.action:
-            body["action"] = self.action
-        if self.hint:
-            body["hint"] = self.hint
-        if self.next_argv:
-            body["next"] = self.next_argv
-        if self.context:
-            body["context"] = self.context
-        return {"error": body}
-
-
-@dataclass
-class RunContext:
-    """The global flags of the running call, set once by main()."""
-
-    json_output: bool = False
-    # JSON because the command's non-TTY default says so and stdout is not a terminal
-    # (O2c); it changes the result only, never the error format, which follows stderr.
-    json_default: bool = False
-    yes: bool = False
-    dry_run: bool = False
-    argv: tuple[str, ...] = ()
-
-
-_run_context = RunContext()
-
-
-def run_context() -> RunContext:
-    return _run_context
-
-
-def set_run_context(ctx: RunContext) -> None:
-    global _run_context
-    _run_context = ctx
-
-
-# C0 and C1 controls except LF and TAB, the line and paragraph separators, and the
-# bidirectional controls that reorder what a terminal shows.
-_CONTROL_CHARS = re.compile(
-    "[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029"
-    "\u202a-\u202e\u2066-\u2069]"
-)
-
-
-def _escape_one(char: str) -> str:
-    code = ord(char)
-    return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}"
-
-
-def escape_controls(text: str) -> str:
-    """Show ESC, C1, bidi and other control characters as text (O3d); keep LF and TAB."""
-    return _CONTROL_CHARS.sub(lambda m: _escape_one(m.group()), text)
-
-
-def scanner_text(text: str) -> str:
-    """Text a scanner or a model produced, on one line: every control character,
-    newline and bidi mark is a visible escape, so it cannot pass for a line the
-    program wrote."""
-    return escape_controls(text.replace("\n", "\\n").replace("\t", "\\t"))
-
-
-def emit_result(data: Mapping[str, object], text: str = "") -> None:
-    """Write the result of a command to stdout: JSON with --json, else `text`."""
-    ctx = run_context()
-    if ctx.json_output or ctx.json_default:
-        sys.stdout.write(json.dumps(data, ensure_ascii=True) + "\n")
-    elif text:
-        print(escape_controls(text))
-
-
-def _human_error(err: CliError) -> str:
-    lines = [f"Error: {escape_controls(err.message)}"]
-    if err.hint:
-        lines.append(escape_controls(err.hint))
-    if err.next_argv:
-        lines.append("Next: " + " ".join(shlex.quote(a) for a in err.next_argv))
-    return "\n".join(lines)
-
-
-def emit_error(err: CliError) -> int:
-    """Write the error to stderr and return its exit code.
-
-    The F3 object is the last stderr line when --json is set or stderr is not a
-    terminal (F2b); at a terminal the same facts print as plain lines.
-    """
-    if run_context().json_output or not sys.stderr.isatty():
-        line = json.dumps(err.document(), ensure_ascii=True)
-    else:
-        line = _human_error(err)
-    sys.stderr.write(line + "\n")
-    return err.exit_code
-
-
-def fail(err: CliError) -> int:
-    """For commands that return codes: emit the error and give the exit code."""
-    return emit_error(err)
-
-
-def require_yes(action: str, cost_note: str, items: Sequence[str] = ()) -> bool:
-    """The R46 gate; call after every other check, before the first side effect.
-
-    Returns True when `--yes` was given (go on). Returns False under `--dry-run`
-    (the command previews and changes nothing, R3c). Otherwise raises
-    `confirmation_required` (exit 1) with the line "ask the owner in this
-    conversation before re-running with `--yes`" and no `next`, so the refusal
-    never hands over the consent (D9c).
-    """
-    ctx = run_context()
-    if ctx.dry_run:
-        return False
-    if ctx.yes:
-        return True
-    message = f"{action} needs the owner's yes: {cost_note}"
-    if items:
-        message += f" (would change: {', '.join(items)})"
-    raise CliError(
-        KIND_CONFIRMATION_REQUIRED,
-        message,
-        hint=ASK_OWNER_LINE,
-        action="user",
-        context={"would_change": list(items), "cost": cost_note},
-    )
-
 
 # Global flags: one place for the parser and for `schema` (D5b). `dest` is the
 # argparse attribute; the descriptor is the I1a object `schema` prints.
@@ -466,67 +277,6 @@ class _Parser(argparse.ArgumentParser):
             hint=f"Run `{self.prog} --help` for the accepted form",
             next_argv=[*self.prog.split(), "--help"],
         )
-
-
-# --- CLI standard layer: command metadata ---
-
-
-@dataclass(frozen=True)
-class CommandMeta:
-    """What the parser cannot say about a command (D6b, D7, B2)."""
-
-    effects: str  # read_only | idempotent | non_idempotent (R1a)
-    confirm: bool = False  # a valid call may need --yes (R3a)
-    interactive: bool = False
-    conforming: bool = True
-    output: dict[str, object] | None = None  # O4 schema of the JSON result
-    output_description: str | None = None
-    exit_codes: dict[str, str] | None = None
-    # O2a: only when the command's default differs from the tool-wide one.
-    format_defaults: dict[str, str] | None = None
-    retained: str | None = None  # why a non-conforming command stays (B2a)
-
-
-EFFECTS = ("read_only", "idempotent", "non_idempotent")
-COMMAND_META: dict[str, CommandMeta] = {}
-
-
-def register_command_meta(name: str, meta: CommandMeta) -> None:
-    """Describe the command `name` (its full path) for `skillm schema`."""
-    if meta.effects not in EFFECTS:
-        raise ValueError(f"{name}: effects must be one of {EFFECTS}")
-    COMMAND_META[name] = meta
-
-
-# O2a, O2c: text at a terminal, JSON when stdout is not one, for every command that has
-# JSON output (action commands too). A command that differs declares its own pair.
-TOOL_FORMAT_DEFAULTS = {"tty": "text", "non_tty": "json"}
-TEXT_FORMAT_DEFAULTS = {"tty": "text", "non_tty": "text"}
-
-_FALLBACK_META = CommandMeta(
-    effects="non_idempotent",
-    conforming=False,
-    retained="not described yet: no register_command_meta call",
-    format_defaults=TEXT_FORMAT_DEFAULTS,
-)
-
-
-def refuse_unsupported_dry_run(command: str) -> None:
-    """A mutating command that does not honor --dry-run yet must not run under it (R4b)."""
-    meta = COMMAND_META.get(command, _FALLBACK_META)
-    if run_context().dry_run and meta.effects != "read_only" and not meta.conforming:
-        raise CliError(
-            KIND_INVALID_INPUT,
-            f"skillm {command}: --dry-run is not supported by this command yet",
-            hint="Nothing was changed; this command has no preview yet",
-        )
-
-
-@dataclass(frozen=True)
-class _Command:
-    name: str
-    parser: argparse.ArgumentParser
-    help: str
 
 
 def _registered_commands(parser: argparse.ArgumentParser) -> list[_Command]:
@@ -1325,10 +1075,6 @@ def idle_tokens(skill: Skill) -> int:
     return sum(len(p) for p in idle_parts) // CHARS_PER_TOKEN
 
 
-def repo_name_from_url(url: str) -> str:
-    return url.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
-
-
 def _repo_url(skill: Skill) -> str | None:
     """Get full remote URL for a library skill."""
     repo_name = library_repo_name(skill)
@@ -2071,143 +1817,6 @@ def _make_writable_walk(path: Path) -> None:
             mode = os.lstat(entry).st_mode
             if stat.S_ISDIR(mode) or stat.S_ISREG(mode):
                 os.chmod(entry, mode | 0o200)
-
-
-# --- Network (tests replace these two functions with local fixtures) ---
-
-_GIT_ENV = {
-    "GIT_CONFIG_NOSYSTEM": "1",
-    "GIT_CONFIG_GLOBAL": os.devnull,
-    "GIT_TERMINAL_PROMPT": "0",
-}
-# Git settings that can arrive through the environment and rewrite the clone's
-# transport rules or URLs (`url.*.insteadOf`).
-_GIT_CONFIG_ENV = re.compile(r"^GIT_CONFIG_(COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)$")
-
-
-def _git_clone_env() -> dict[str, str]:
-    """The environment for the clone: the caller's, minus every injected git setting."""
-    kept = {k: v for k, v in os.environ.items() if not _GIT_CONFIG_ENV.match(k)}
-    return {**kept, **_GIT_ENV}
-
-
-def fetch_git_clone(url: str, target: Path) -> tuple[bool, str]:
-    """Clone `url` with depth 1 into `target`. Returns (ok, error text).
-
-    The clone never uses the local or file transport, never takes the caller's git
-    configuration, runs no hooks and fetches no submodules (F8).
-    """
-    git = find_tool("git")  # never one in the current directory
-    if git is None:
-        return False, "git was not found in PATH"
-    result = subprocess.run(
-        [git, "-c", "protocol.allow=never", "-c", "protocol.https.allow=always"]
-        + ["-c", "protocol.ssh.allow=always", "-c", "protocol.file.allow=never"]
-        + ["-c", "protocol.ext.allow=never", "-c", f"core.hooksPath={os.devnull}"]
-        + ["-c", "core.fsmonitor=false"]
-        + ["clone", "--depth", "1"]
-        + ["--no-local", "--no-recurse-submodules", "--", url, str(target)],
-        capture_output=True,
-        text=True,
-        env=_git_clone_env(),
-        check=False,
-    )
-    return result.returncode == 0, result.stderr.strip()
-
-
-def check_download_host(url: str) -> tuple[list[str], str]:
-    """Resolve the URL's host; (addresses, "") when all are public, else ([], why).
-
-    Every `getaddrinfo` result must be a global unicast address: loopback,
-    link-local, private, shared, unspecified and multicast ones are refused (F7).
-    """
-    parsed = urlparse(url)
-    try:
-        host, port = (
-            parsed.hostname,
-            parsed.port or (443 if parsed.scheme == "https" else 80),
-        )
-    except ValueError:
-        return [], "the URL has an invalid port"
-    if not host:
-        return [], "the URL has no host"
-    try:
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except (OSError, UnicodeError) as err:
-        return [], f"cannot resolve {host}: {err}"
-    addresses: list[str] = []
-    for info in infos:
-        raw = str(info[4][0]).split("%")[0]
-        ip = ipaddress.ip_address(raw)
-        ip = getattr(ip, "ipv4_mapped", None) or ip
-        if not ip.is_global or ip.is_multicast:
-            return [], f"{host} resolves to {raw}, which is not a public address"
-        if raw not in addresses:
-            addresses.append(raw)
-    return addresses, ""
-
-
-_STATUS_MARK = "SKILLM-STATUS"
-
-
-def _curl_resolve_arg(url: str, addresses: list[str]) -> str:
-    """`--resolve` value that pins curl to the addresses that passed the check."""
-    parsed = urlparse(url)
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    listed = ",".join(f"[{a}]" if ":" in a else a for a in addresses)
-    return f"{parsed.hostname}:{port}:{listed}"
-
-
-def _proxy_variables() -> list[str]:
-    """Names of the proxy environment variables that are set (not their values)."""
-    names = ("https_proxy", "http_proxy", "all_proxy")
-    return [n for n in names if os.environ.get(n) or os.environ.get(n.upper())]
-
-
-def fetch_url_text(url: str) -> tuple[str | None, str]:
-    """Download a small text file over http or https. Returns (text, error text).
-
-    A redirect is not followed: it fails and names where it led, so the owner can
-    add that URL directly. The host must resolve to public addresses only, and
-    curl is pinned to those (F7).
-    """
-    addresses, problem = check_download_host(url)
-    if problem:
-        return None, problem
-    curl = find_tool("curl")  # never one in the current directory
-    if curl is None:
-        return None, "curl was not found in PATH"
-    proxies = _proxy_variables()
-    if proxies:
-        log.debug(
-            f"A proxy is set ({', '.join(proxies)}): the proxy resolves the host, "
-            "so the address check and pinning do not apply to this download"
-        )
-    result = subprocess.run(
-        [curl, "-q", "--globoff", "-sS", "--proto", "=http,https"]
-        + ["--max-redirs", "0"]
-        + ["--max-time", "60", "--max-filesize", "1048576"]
-        + (["--resolve", _curl_resolve_arg(url, addresses)] if addresses else [])
-        + ["-w", f"%{{stderr}}\n{_STATUS_MARK} %{{http_code}} %{{redirect_url}}\n"]
-        + ["--url", url],
-        capture_output=True,
-        check=False,
-    )
-    err_lines = result.stderr.decode("utf-8", errors="replace").splitlines()
-    status = [ln for ln in err_lines if ln.startswith(_STATUS_MARK)]
-    if result.returncode != 0 or not status:
-        text = " ".join(ln for ln in err_lines if ln and ln not in status)
-        return None, escape_controls(text.strip() or "curl failed")
-    _, code, location = (status[-1].split(" ", 2) + [""])[:3]
-    if code.startswith("3"):
-        where = escape_controls(location.strip()) or "another address"
-        return None, f"redirected (HTTP {code}) to {where}; add that URL directly"
-    if not code.startswith("2"):
-        return None, f"HTTP {code}"
-    try:
-        return result.stdout.decode("utf-8"), ""
-    except UnicodeDecodeError:
-        return None, "the file is not UTF-8 text"
 
 
 # --- Commands: add ---
@@ -3797,110 +3406,6 @@ def _blocks_walk(part: str, kind: str | None, todo: list[str]) -> bool:
     if _is_git_name(part) or kind is None:
         return True
     return kind != "dir" and any(p not in ("", ".") for p in todo)
-
-
-# Git, hardened: the clone's own metadata is not trusted (R34)
-
-
-class _Deadline:
-    """One overall time limit for the git work of a scanned copy; kills the process
-    group of every git process it watches when the time is up."""
-
-    def __init__(self, seconds: float) -> None:
-        self.seconds = seconds
-        self.expired = False
-        self._procs: list[subprocess.Popen[bytes]] = []
-        self._timer = threading.Timer(seconds, self._fire)
-        self._timer.daemon = True
-        self._timer.start()
-
-    def watch(self, proc: subprocess.Popen[bytes]) -> None:
-        self._procs.append(proc)
-        if self.expired:
-            _kill(proc)
-
-    def _fire(self) -> None:
-        self.expired = True
-        for proc in self._procs:
-            _kill(proc)
-
-    def check(self) -> None:
-        if self.expired:
-            raise CopyError(f"git did not finish within {self.seconds:g} seconds")
-
-    def cancel(self) -> None:
-        self._timer.cancel()
-
-
-def _git_env() -> dict[str, str]:
-    """The environment of every git call: no inherited GIT_* variable, no user or system
-    config, no replace objects, no lazy fetch, no prompt."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(
-        GIT_NO_REPLACE_OBJECTS="1",
-        GIT_NO_LAZY_FETCH="1",
-        GIT_CONFIG_NOSYSTEM="1",
-        GIT_CONFIG_GLOBAL=os.devnull,
-        GIT_TERMINAL_PROMPT="0",
-    )
-    return env
-
-
-def _git_exe() -> str:
-    """The absolute path of `git`, found in the absolute directories of PATH only."""
-    exe = find_tool("git")
-    if exe is None:
-        raise CopyError("git was not found in PATH")
-    return exe
-
-
-def _git_args(root: Path, *args: str) -> list[str]:
-    return [
-        _git_exe(),
-        "-c",
-        "protocol.allow=never",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        f"core.hooksPath={os.devnull}",
-        "-C",
-        str(root),
-        *args,
-    ]
-
-
-def _git_popen(
-    root: Path,
-    args: Sequence[str],
-    stdin: int | None = None,
-    stdout: int | None = None,
-    stderr: int | None = None,
-) -> subprocess.Popen[bytes]:
-    try:
-        return subprocess.Popen(
-            _git_args(root, *args),
-            env=_git_env(),
-            start_new_session=os.name == "posix",
-            stdin=stdin,
-            stdout=stdout,
-            stderr=stderr,
-        )
-    except OSError as exc:
-        raise CopyError(f"cannot run git for {root}: {exc}") from exc
-
-
-def _git_out(root: Path, args: Sequence[str], deadline: _Deadline) -> bytes:
-    proc = _git_popen(root, args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    deadline.watch(proc)
-    out, err = proc.communicate()
-    deadline.check()
-    if proc.returncode != 0:
-        detail = err.decode("utf-8", "replace").strip()[:300]
-        raise CopyError(f"git {args[0]} failed in {root}: {detail}")
-    return out
-
-
-_BAD_CONFIG_KEYS = ("include.", "includeif.")
 
 
 def _config_problem(key: str) -> str | None:
