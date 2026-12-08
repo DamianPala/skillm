@@ -164,6 +164,16 @@ def test_flag_prefix_is_rejected_by_click(
     assert not record_dispatch
 
 
+@pytest.mark.parametrize("argv", [("list", "--skills-dir"), ("list", "--installed=1")])
+def test_option_value_errors_name_the_command(
+    argv: tuple[str, ...], capsys: pytest.CaptureFixture[str]
+) -> None:
+    # F3: click raises these without a context; next must still name the command.
+    assert app.main(argv) == 2
+    error = json.loads(capsys.readouterr().err.splitlines()[-1])["error"]
+    assert error["next"] == ["skillm", "list", "--help"]
+
+
 def test_click_help_and_version(capsys: pytest.CaptureFixture[str]) -> None:
     for argv in ([], ["-h"], ["--help"]):
         assert app.main(argv) == 0

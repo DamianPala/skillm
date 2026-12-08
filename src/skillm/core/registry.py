@@ -73,6 +73,16 @@ class RegisteredCommand(click.Command):
                 ctx.params[name] = value
         return super().invoke(ctx)
 
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        # Click raises "requires an argument" and "does not take a value" without a
+        # context; attach this one so the usage error's hint and next name the command.
+        try:
+            return super().parse_args(ctx, args)
+        except click.UsageError as error:
+            if error.ctx is None:
+                error.ctx = ctx
+            raise
+
     def format_options(
         self, ctx: click.Context, formatter: click.HelpFormatter
     ) -> None:
