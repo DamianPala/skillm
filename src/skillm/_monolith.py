@@ -15,7 +15,6 @@ Infra:        doctor, schema
 import argparse
 import errno
 import hashlib
-import importlib
 import itertools
 import json
 import logging
@@ -41,7 +40,6 @@ from contextlib import ExitStack
 from contextlib import closing
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import asdict
 from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import replace
@@ -58,6 +56,8 @@ from urllib.parse import urlparse
 from urllib.parse import urlsplit
 
 from skillm import __version__
+from skillm.backend.copies import hash_folder
+from skillm.backend.copies import make_scanned_copy
 from skillm.backend.discovery import _SCP_LIKE
 from skillm.backend.discovery import _clone_of
 from skillm.backend.discovery import _group_by_name
@@ -84,32 +84,20 @@ from skillm.backend.frontmatter import unquote
 from skillm.backend.fsutil import COPY_MAX_DEPTH
 from skillm.backend.fsutil import CopyError
 from skillm.backend.fsutil import GIT_DEADLINE_SECONDS
-from skillm.backend.fsutil import LOCK_MAX_BYTES
-from skillm.backend.fsutil import LOCK_VERSION
-from skillm.backend.fsutil import SCAN_OUTPUT_MAX_BYTES
 from skillm.backend.fsutil import _CHUNK
 from skillm.backend.fsutil import _Dir
-from skillm.backend.fsutil import _O_BINARY
-from skillm.backend.fsutil import _O_NOFOLLOW
-from skillm.backend.fsutil import _O_NONBLOCK
 from skillm.backend.fsutil import _TMP
 from skillm.backend.fsutil import _atomic_write
 from skillm.backend.fsutil import _below
-from skillm.backend.fsutil import _check_component
 from skillm.backend.fsutil import _check_name
-from skillm.backend.fsutil import _check_relpath
-from skillm.backend.fsutil import _file_lock
 from skillm.backend.fsutil import _fsync_dir
 from skillm.backend.fsutil import _is_git_name
-from skillm.backend.fsutil import _lock_sidecar
-from skillm.backend.fsutil import _make_read_only
 from skillm.backend.fsutil import _make_read_only_dir
 from skillm.backend.fsutil import _no_duplicate_keys
 from skillm.backend.fsutil import _real
 from skillm.backend.fsutil import _remove_at
 from skillm.backend.fsutil import _remove_tree
 from skillm.backend.fsutil import _same_folder
-from skillm.backend.fsutil import _writable
 from skillm.backend.fsutil import _write_all
 from skillm.backend.fsutil import _writer_lock
 from skillm.backend.fsutil import lock_key
@@ -119,6 +107,53 @@ from skillm.backend.git import _git_out
 from skillm.backend.git import fetch_git_clone
 from skillm.backend.git import fetch_url_text
 from skillm.backend.git import repo_name_from_url
+from skillm.backend.links import InstallScope
+from skillm.backend.links import LINK_COPIED
+from skillm.backend.links import LINK_FAILED
+from skillm.backend.links import LINK_INSTALLED
+from skillm.backend.links import LINK_NOT_A_LINK
+from skillm.backend.links import LINK_REMOVED
+from skillm.backend.links import LINK_REPLACED
+from skillm.backend.links import LINK_WOULD_INSTALL
+from skillm.backend.links import LINK_WOULD_REMOVE
+from skillm.backend.links import LINK_WOULD_REPLACE
+from skillm.backend.links import LinkResult
+from skillm.backend.links import SkillResult
+from skillm.backend.links import TargetOptions
+from skillm.backend.links import _LINK_FAILURE_KINDS
+from skillm.backend.links import _create_link
+from skillm.backend.links import _install_folders_to_check
+from skillm.backend.links import _is_link
+from skillm.backend.links import _link_lines
+from skillm.backend.links import _link_text
+from skillm.backend.links import _log_change
+from skillm.backend.links import extra_agent_names
+from skillm.backend.links import find_project_root
+from skillm.backend.links import install_into_folders
+from skillm.backend.links import resolve_scope
+from skillm.backend.links import resolve_skill
+from skillm.backend.links import uninstall_from_folders
+from skillm.backend.lock import Lock
+from skillm.backend.lock import LockEntry
+from skillm.backend.lock import LockFileError
+from skillm.backend.lock import ModelScanRecord
+from skillm.backend.lock import RuleScanRecord
+from skillm.backend.lock import STORABLE_INCOMPLETE_REASONS
+from skillm.backend.lock import VettedCopy
+from skillm.backend.lock import VettedRecord
+from skillm.backend.lock import _HEX64
+from skillm.backend.lock import _normalize_arms
+from skillm.backend.lock import _now
+from skillm.backend.lock import cap_scan_output
+from skillm.backend.lock import clear_vetted
+from skillm.backend.lock import confirm_model_scan
+from skillm.backend.lock import load_lock
+from skillm.backend.lock import locked_lock
+from skillm.backend.lock import model_scan_cleared
+from skillm.backend.lock import model_scan_reusable
+from skillm.backend.lock import record_model_scan
+from skillm.backend.lock import record_vetted
+from skillm.backend.lock import rule_scan_reusable
 from skillm.backend.paths import AGENT_CONFIGS
 from skillm.backend.paths import CHARS_PER_TOKEN
 from skillm.backend.paths import IGNORED_DIRS
@@ -130,11 +165,7 @@ from skillm.backend.paths import home_short
 from skillm.backend.paths import read_action_log
 from skillm.backend.paths import set_sources_dir
 from skillm.backend.snapshot import ScannedCopy
-from skillm.backend.snapshot import _Budget
-from skillm.backend.snapshot import _Snapshot
 from skillm.backend.snapshot import _check_git_metadata
-from skillm.backend.snapshot import _locate_clone
-from skillm.backend.snapshot import _open_snapshot
 from skillm.backend.snapshot import _resolve_commit
 from skillm.backend.snapshot import scan_forced_incomplete
 from skillm.backend.tools import ToolRunError
@@ -608,134 +639,6 @@ register_command_meta(
 )
 
 
-# --- Utilities ---
-
-
-def find_project_root() -> Path | None:
-    cwd = Path.cwd()
-    home = get_paths().home
-    for parent in [cwd, *cwd.parents]:
-        if parent == home:
-            return None
-        if (parent / ".git").exists():
-            return parent
-    return None
-
-
-def _create_junction(link: Path, target: Path) -> bool:
-    """Make an NTFS junction with the system call, never through a shell: a skill name
-    can hold `&` or `%`, which `cmd` would read as syntax. False where it cannot be."""
-    if sys.platform != "win32":
-        return False
-    try:
-        winapi = importlib.import_module("_winapi")
-        winapi.CreateJunction(str(target), str(link))
-    except (ImportError, AttributeError, OSError):
-        return False
-    return True
-
-
-def _create_link(link: Path, target: Path) -> None:
-    """Create a directory link: symlink on Unix, junction on Windows, copy as fallback."""
-    # Try symlink first (works everywhere if permissions allow)
-    try:
-        link.symlink_to(target, target_is_directory=True)
-        return
-    except OSError:
-        pass
-    # On Windows, fall back to an NTFS junction (no admin required)
-    if _create_junction(link, target):
-        return
-    # Fallback: copy directory (loses live-edit)
-    shutil.copytree(target, link)
-    log.warning(f"Copied (no symlink/junction support): {home_short(link)}")
-
-
-def _is_link(path: Path) -> bool:
-    """Check if path is a symlink or junction."""
-    return path.is_symlink() or os.path.isjunction(path)
-
-
-def _remove_link(link: Path) -> None:
-    """Remove a symlink, junction, or copied directory."""
-    if link.is_symlink():
-        link.unlink()
-    elif os.path.isjunction(link):
-        os.rmdir(link)  # a junction goes without touching what it points to
-    elif link.is_dir():
-        shutil.rmtree(link)
-    elif link.is_file():
-        link.unlink()
-
-
-# --- Commands: Install / Uninstall ---
-
-
-def resolve_skill(name: str, from_repo: str | None) -> Skill | CliError:
-    """Resolve a skill name to one skill by the shared-name rule (R3, R3a, R3b).
-
-    A name no skill has, or a shared name given without `--from`, is returned as a
-    CliError that names the way out; the caller skips that skill and goes on.
-    """
-    all_matches = find_all_by_name(name)
-    if not all_matches:
-        return CliError(
-            KIND_NOT_FOUND,
-            f"'{name}' not found. Run 'skillm list' to see available.",
-            next_argv=["skillm", "list"],
-        )
-
-    if from_repo:
-        filtered = [s for s in all_matches if skill_repo_name(s) == from_repo]
-        if not filtered:
-            repos = [skill_repo_name(s) for s in all_matches]
-            return CliError(
-                KIND_NOT_FOUND,
-                f"'{name}' not found in '{from_repo}'. Available in: {', '.join(repos)}",
-            )
-        return min(filtered, key=_skill_priority)
-
-    if len(all_matches) > 1:
-        return _shared_name_error(name, all_matches)
-    return all_matches[0]
-
-
-def _shared_name_error(name: str, matches: list[Skill]) -> CliError:
-    """The R3a refusal: one line per candidate with its top folder."""
-    lines: list[str] = []
-    candidates: list[dict[str, object]] = []
-    for s in sorted(matches, key=_skill_priority):
-        _, active = estimate_tokens(s)
-        lines.append(
-            f"--from {skill_repo_name(s)}  ({s.origin}, ~{active} active "
-            f"tokens, {home_short(s.path)})"
-        )
-        candidates.append(
-            {"from": skill_repo_name(s), "origin": s.origin, "path": str(s.path)}
-        )
-    return CliError(
-        KIND_CONFLICT,
-        f"'{name}' is shared by {len(matches)} skills, skipped. "
-        "Use --from <top folder> to pick one.",
-        hint="\n".join(lines),
-        context={"candidates": candidates},
-    )
-
-
-@dataclass(frozen=True)
-class TargetOptions:
-    """What `prepare_target` and the scan gate need from the command line."""
-
-    force: bool = False  # skip both scans (R10, R10b)
-    confirm: bool = (
-        False  # --confirm[=ID]: confirm a stored flagged result this run reuses
-    )
-    confirm_id: str | None = None  # --confirm=ID: only the stored result with this id
-    eu: bool = False  # --eu: the model scan goes to OpenRouter's EU endpoint (R10e)
-    command: str = "install"  # the command a printed `--confirm --yes` repeats
-    repeat_flags: tuple[str, ...] = ()  # the flags of this run the repeat carries
-
-
 def prepare_outcome(skill: Skill, opts: TargetOptions) -> "GateOutcome":
     """The folder an install folder links to, with the notes to show the owner: an own
     skill's resolved real folder (R7); for a library skill its vetted copy, made by
@@ -751,297 +654,6 @@ def prepare_target(skill: Skill, opts: TargetOptions) -> Path | CliError:
     """`prepare_outcome` without the notes, for a caller that wants the folder only."""
     outcome = prepare_outcome(skill, opts)
     return outcome.error or outcome.target  # type: ignore[return-value]
-
-
-# Harness folders `install` never writes: Claude Code is written by default when
-# its folder exists, Codex reads the shared folder instead (R5a, R6a).
-_DEFAULT_AGENTS = frozenset({"claude-code", "codex"})
-
-
-def extra_agent_names() -> list[str]:
-    """The harnesses `--agent` accepts: the table minus the ones written by default
-    or never (R6a)."""
-    return sorted(set(AGENT_CONFIGS) - _DEFAULT_AGENTS)
-
-
-@dataclass(frozen=True)
-class InstallScope:
-    """The install folders one call writes, global or of the project root."""
-
-    label: str  # "global" or "project"
-    folders: list[Path]
-
-
-def resolve_scope(
-    *, project: bool, agent: str | None = None, for_install: bool = True
-) -> InstallScope | CliError:
-    """The install folders of the scope (R5, R6, R6a, R9, D103).
-
-    Global: the shared folder, and the Claude Code folder when its parent exists
-    (always for `uninstall`, which only reads what is there). Project: the project
-    root's `.agents/skills` and `.claude/skills`. `agent` adds one more harness.
-    """
-    if agent is not None and agent not in extra_agent_names():
-        return CliError(
-            KIND_INVALID_INPUT,
-            f"--agent '{agent}' is not accepted: claude-code and the shared folder "
-            "are written by default, and codex is never written (R5a)",
-            hint=f"Accepted: {', '.join(extra_agent_names())}",
-        )
-    paths = get_paths()
-    if project:
-        root = find_project_root()
-        if root is None:
-            return CliError(
-                KIND_PRECONDITION_FAILED,
-                "--project needs a project root: no folder with .git at or above "
-                "the working directory (the home folder never counts)",
-                hint="Run it inside a git repository, or drop --project for global",
-            )
-        claude, shared = root / ".claude" / "skills", root / ".agents" / "skills"
-        use_claude = True
-        extra = root / AGENT_CONFIGS[agent] if agent else None
-    else:
-        claude, shared = paths.claude_skills, paths.shared_skills
-        use_claude = paths.claude_config.is_dir() or not for_install
-        extra = _agent_global_dir(agent) if agent else None
-    folders = ([claude] if use_claude else []) + [shared] + ([extra] if extra else [])
-    return InstallScope("project" if project else "global", folders)
-
-
-# Per-folder outcomes. Only `failed` is a failure; `not_a_link` is a warning (R8, R9).
-LINK_INSTALLED = "installed"
-LINK_COPIED = "copied"
-LINK_ALREADY = "already_installed"
-LINK_WOULD_INSTALL = "would_install"
-LINK_REPLACED = "replaced"
-LINK_WOULD_REPLACE = "would_replace"
-LINK_FAILED = "failed"
-LINK_REMOVED = "removed"
-LINK_WOULD_REMOVE = "would_remove"
-LINK_ABSENT = "absent"
-LINK_NOT_A_LINK = "not_a_link"
-LINK_STATUSES = (
-    LINK_INSTALLED,
-    LINK_COPIED,
-    LINK_ALREADY,
-    LINK_WOULD_INSTALL,
-    LINK_REPLACED,
-    LINK_WOULD_REPLACE,
-    LINK_FAILED,
-    LINK_REMOVED,
-    LINK_WOULD_REMOVE,
-    LINK_ABSENT,
-    LINK_NOT_A_LINK,
-)
-_LINK_FAILURE_KINDS = {LINK_FAILED: KIND_OPERATION_FAILED}
-
-
-@dataclass(frozen=True)
-class LinkResult:
-    """What one install folder got for one skill."""
-
-    folder: Path
-    path: Path
-    status: str
-    message: str = ""
-
-    def as_dict(self) -> dict[str, object]:
-        data: dict[str, object] = {
-            "folder": str(self.folder),
-            "path": str(self.path),
-            "status": self.status,
-        }
-        if self.message:
-            data["message"] = self.message
-        return data
-
-
-@dataclass
-class SkillResult:
-    """What one named skill got: a skill-level error, or one result per folder."""
-
-    skill: str
-    target: Path | None = None
-    error: CliError | None = None
-    links: list[LinkResult] = field(default_factory=list)
-    unshelved_from: str | None = None  # the topic a global install took it off (R11d)
-    notes: list[str] = field(default_factory=list)  # scan results, left-out links
-    kept_links: list[str] = field(default_factory=list)  # R52: links added in sources
-
-    @property
-    def failure(self) -> CliError | None:
-        """Why this skill counts as failed for the exit rule (R10a), else None."""
-        if self.error:
-            return self.error
-        for link in self.links:
-            kind = _LINK_FAILURE_KINDS.get(link.status)
-            if kind:
-                return CliError(kind, link.message)
-        return None
-
-    def as_dict(self) -> dict[str, object]:
-        data: dict[str, object] = {
-            "skill": self.skill,
-            "ok": self.failure is None,
-            "links": [link.as_dict() for link in self.links],
-        }
-        if self.target is not None:
-            data["target"] = str(self.target)
-        if self.unshelved_from is not None:
-            data["unshelved_from"] = self.unshelved_from
-        if self.notes:
-            data["notes"] = list(self.notes)
-        if self.kept_links:
-            data["kept_links"] = list(self.kept_links)
-        failure = self.failure
-        if failure:
-            error: dict[str, object] = {
-                "kind": failure.kind,
-                "message": failure.message,
-            }
-            if failure.hint:
-                error["hint"] = failure.hint
-            data["error"] = error
-        return data
-
-
-def _log_change(
-    action: str, skill: str, folder: Path, target: Path | str
-) -> str | None:
-    """Append the R26a line; the problem text when it cannot be written."""
-    try:
-        append_action_log(action, skill, os.path.abspath(folder), target)
-    except OSError as err:
-        return (
-            f"{action} of '{skill}' in {home_short(folder)} was made but the action "
-            f"log cannot be written: {err.strerror or err}"
-        )
-    return None
-
-
-def _replace_link(link: Path, target: Path) -> None:
-    """Swap the link `link` for one to `target`: the new link is made beside it and
-    renamed over it, so the name never goes missing (R8). A copy or a junction cannot
-    be renamed over a link; then the old link goes first."""
-    temp = link.with_name(f".{link.name}.skillm-{os.getpid()}")
-    if _is_link(temp):
-        _remove_link(temp)
-    _create_link(temp, target)
-    try:
-        os.replace(temp, link)
-        return
-    except OSError:
-        pass
-    try:
-        _remove_link(link)
-        os.replace(temp, link)
-    except (OSError, subprocess.CalledProcessError):
-        if os.path.lexists(temp):
-            _remove_link(temp)
-        raise
-
-
-def _link_one(
-    name: str, target: Path, folder: Path, dry_run: bool, action: str = "install"
-) -> LinkResult:
-    """Link `target` as `name` in `folder` (R7, R8): a link to another folder, or a
-    broken one, is replaced; a real folder or file is left alone with a warning."""
-    link = folder / name
-    old = link.resolve() if _is_link(link) else None
-    if old is not None and old == target.resolve():
-        return LinkResult(folder, link, LINK_ALREADY)
-    if old is None and os.path.lexists(link):
-        message = f"{home_short(link)} is not a link, skipping"
-        return LinkResult(folder, link, LINK_NOT_A_LINK, message)
-    was = f"was a link to {home_short(old)}" if old is not None else ""
-    if dry_run:
-        return LinkResult(
-            folder, link, LINK_WOULD_INSTALL if old is None else LINK_WOULD_REPLACE, was
-        )
-    try:
-        folder.mkdir(parents=True, exist_ok=True)
-        (_create_link if old is None else _replace_link)(link, target)
-    except (OSError, subprocess.CalledProcessError) as err:
-        detail = getattr(err, "strerror", None) or err
-        message = f"cannot link {home_short(link)}: {detail}"
-        return LinkResult(folder, link, LINK_FAILED, message)
-    problem = _log_change(action, name, folder, target)
-    if problem:
-        return LinkResult(folder, link, LINK_FAILED, problem)
-    if not _is_link(link):
-        return LinkResult(folder, link, LINK_COPIED, was)
-    return LinkResult(
-        folder, link, LINK_INSTALLED if old is None else LINK_REPLACED, was
-    )
-
-
-def install_into_folders(
-    name: str,
-    target: Path,
-    folders: Sequence[Path],
-    *,
-    dry_run: bool = False,
-    action: str = "install",
-) -> list[LinkResult]:
-    """Link `target` as `name` into every folder; one result per folder.
-
-    Idempotent (R8): a link to the same folder is `already_installed`; a link to
-    another folder, or a broken one, is `replaced` atomically; a real folder or file
-    is `not_a_link`, left alone, a warning and no failure. A link that cannot be
-    made becomes a copy and the result says `copied` (R7). Every link made is logged
-    (R26a) under `action` (`shelve` for the shelf link folder). With `dry_run` nothing
-    is written.
-    """
-    return [_link_one(name, target, folder, dry_run, action) for folder in folders]
-
-
-def _link_text(link: Path) -> str:
-    """Where a link points, as the action log's target."""
-    try:
-        return os.readlink(link)
-    except OSError:
-        return str(link)
-
-
-def _unlink_one(
-    name: str, folder: Path, dry_run: bool, action: str = "uninstall"
-) -> LinkResult:
-    link = folder / name
-    if not os.path.lexists(link):
-        return LinkResult(folder, link, LINK_ABSENT)
-    if not _is_link(link):
-        message = f"{home_short(link)} is not a link, skipping"
-        return LinkResult(folder, link, LINK_NOT_A_LINK, message)
-    if dry_run:
-        return LinkResult(folder, link, LINK_WOULD_REMOVE)
-    target = _link_text(link)
-    try:
-        _remove_link(link)
-    except (OSError, subprocess.CalledProcessError) as err:
-        detail = getattr(err, "strerror", None) or err
-        message = f"cannot remove {home_short(link)}: {detail}"
-        return LinkResult(folder, link, LINK_FAILED, message)
-    problem = _log_change(action, name, folder, target)
-    if problem:
-        return LinkResult(folder, link, LINK_FAILED, problem)
-    return LinkResult(folder, link, LINK_REMOVED)
-
-
-def uninstall_from_folders(
-    name: str,
-    folders: Sequence[Path],
-    *,
-    dry_run: bool = False,
-    action: str = "uninstall",
-) -> list[LinkResult]:
-    """Remove the links named `name` from every folder; one result per folder (R9).
-
-    A real folder or file with that name is left alone (`not_a_link`); a folder
-    without the name is `absent`. Every link removed is logged (R26a) under `action`
-    (`unshelve` for the shelf link folder).
-    """
-    return [_unlink_one(name, folder, dry_run, action) for folder in folders]
 
 
 def _failure_error(command: str, results: list[SkillResult]) -> CliError | None:
@@ -1082,29 +694,6 @@ def _failed_lines(failed: Sequence[tuple[str, CliError | None]]) -> list[str]:
         lines.append(f"{name}: {err.message}")
         if err.hint:
             lines.extend(f"  {line}" for line in err.hint.splitlines())
-    return lines
-
-
-_LINK_TEXT = {
-    LINK_INSTALLED: "installed",
-    LINK_COPIED: "installed as a copy (no link support here)",
-    LINK_ALREADY: "already installed",
-    LINK_WOULD_INSTALL: "would install",
-    LINK_REPLACED: "replaced a link to another folder",
-    LINK_WOULD_REPLACE: "would replace a link to another folder",
-    LINK_FAILED: "failed",
-    LINK_REMOVED: "removed",
-    LINK_WOULD_REMOVE: "would remove",
-    LINK_NOT_A_LINK: "not a link, skipping",
-}
-
-
-def _link_lines(result: SkillResult) -> list[str]:
-    lines = []
-    for link in result.links:
-        text = _LINK_TEXT.get(link.status)
-        if text:  # `absent` is data for --json, no line for a person
-            lines.append(f"{result.skill}: {home_short(link.folder)} {text}")
     return lines
 
 
@@ -1550,46 +1139,6 @@ def keep_own_skill(
     return plans
 
 
-# --- Commands: remove ---
-
-
-def _logged_install_folders() -> tuple[list[Path], list[str]]:
-    """Install folders the action log recorded (R26a), project ones included (F4).
-
-    A missing log is fine; one that exists but cannot be read is reported, since
-    the check would otherwise miss the projects it names.
-    """
-    try:
-        records = read_action_log()
-    except OSError as err:
-        log_file = get_paths().action_log
-        return [], [
-            f"  cannot read the action log {home_short(log_file)}: {err.strerror}"
-        ]
-    folders: list[Path] = []
-    for record in records:
-        folder = record.get("folder")
-        if record.get("action") == "install" and isinstance(folder, str):
-            if os.path.isabs(folder):
-                folders.append(Path(os.path.normpath(folder)))
-    return folders, []
-
-
-def _install_folders_to_check() -> tuple[list[Path], list[str]]:
-    """Every folder whose links can reach a skill, and the problems met finding them:
-    the global install folders, the shelf link folder, the current project's install
-    folders and every project install folder in the action log (F3, F4). A folder
-    that does not exist is still returned; reading it decides."""
-    paths = get_paths()
-    found = [paths.claude_skills, paths.shared_skills, paths.shelf_links]
-    root = find_project_root()
-    if root:
-        found += [root / ".claude" / "skills", root / ".agents" / "skills"]
-    logged, problems = _logged_install_folders()
-    unique = dict.fromkeys(Path(os.path.normpath(f)) for f in found + logged)
-    return list(unique), problems
-
-
 def _is_link_entry(entry: Path) -> bool:
     """A symlink, or on Windows a junction."""
     return entry.is_symlink() or os.path.isjunction(entry)
@@ -1806,222 +1355,6 @@ def cmd_remove(args: argparse.Namespace) -> int:
     return 0
 
 
-# Folder hash for the vetted copy (R32a); stdlib only, no skilljudge
-
-
-def hash_folder(folder: Path, require_read_only: bool = False) -> str:
-    """SHA-256 over a folder's names, kinds, executable bits and file bytes.
-
-    Links are hashed by their target text and never followed. Any added, removed,
-    renamed or edited file, link or folder, and a changed executable bit, changes it;
-    timestamps do not. With `require_read_only`, a writable file or folder (POSIX)
-    raises CopyError, which is how the vetted copy's read-only mode is checked (R35).
-    """
-    with _Dir.open_root(folder) as top:
-        if require_read_only and _writable(top.mode()):
-            raise CopyError(f"{folder} is writable")
-        records: list[tuple[str, bytes]] = []
-        _hash_dir(top, "", records, require_read_only, 0)
-    outer = hashlib.sha256()
-    for path, payload in sorted(
-        records, key=lambda r: r[0].encode("utf-8", "surrogateescape")
-    ):
-        raw = path.encode("utf-8", "surrogateescape")
-        outer.update(len(raw).to_bytes(8, "big") + raw + payload)
-    return outer.hexdigest()
-
-
-def _hash_dir(
-    folder: _Dir,
-    prefix: str,
-    records: list[tuple[str, bytes]],
-    read_only: bool,
-    depth: int,
-) -> None:
-    if depth > COPY_MAX_DEPTH * 2:
-        raise CopyError(f"{folder.path} is nested too deeply to hash")
-    for name in folder.names():
-        path = f"{prefix}/{name}" if prefix else name
-        st = folder.stat(name)
-        if stat.S_ISLNK(st.st_mode):
-            target = folder.readlink(name).encode("utf-8", "surrogateescape")
-            records.append((path, b"L" + hashlib.sha256(target).digest()))
-            continue
-        if read_only and _writable(st.st_mode):
-            raise CopyError(f"{folder.path / name} is writable")
-        if stat.S_ISDIR(st.st_mode):
-            records.append((path, b"D" + b"\0" * 32))
-            with folder.sub(name) as child:
-                _hash_dir(child, path, records, read_only, depth + 1)
-        elif stat.S_ISREG(st.st_mode):
-            tag = b"X" if st.st_mode & 0o100 else b"F"
-            records.append((path, tag + _hash_file(folder, name)))
-        else:
-            records.append((path, b"O" + b"\0" * 32))
-
-
-def _hash_file(folder: _Dir, name: str) -> bytes:
-    inner = hashlib.sha256()
-    fd = folder.open_read(name)
-    try:
-        while chunk := os.read(fd, _CHUNK):
-            inner.update(chunk)
-    finally:
-        os.close(fd)
-    return inner.digest()
-
-
-def scan_fingerprint(tree_hash: str, links: Sequence[tuple[str, str]]) -> str:
-    """skillm's own fingerprint of a scanned copy: its tree hash plus the link list.
-
-    Every part is length-prefixed, so no two different copies share a fingerprint
-    through the way names and bytes are joined. Reuse of a stored scan result needs
-    this to match as well as the `skilljudge` hash (R32c, R32e).
-    """
-    digest = hashlib.sha256(b"skillm-scan-fingerprint-v1\0")
-
-    def part(raw: str) -> None:
-        data = raw.encode("utf-8", "surrogateescape")
-        digest.update(len(data).to_bytes(8, "big") + data)
-
-    part(tree_hash)
-    digest.update(len(links).to_bytes(8, "big"))
-    for path, target in sorted(links):
-        part(path)
-        part(target)
-    return digest.hexdigest()
-
-
-def _require_real_dir(snap: _Snapshot, rel: str) -> None:
-    """Every folder from the clone root to the skill is a real folder, not a link."""
-    parts = rel.split("/") if rel else []
-    for i in range(1, len(parts) + 1):
-        prefix = "/".join(parts[:i])
-        if snap.kind_of(prefix) != "dir":
-            raise CopyError(
-                f"{prefix} is not a plain folder in the clone (link or missing)"
-            )
-
-
-class _DirTree:
-    """The folders of a copy being written, each made once and held open."""
-
-    def __init__(self, root: _Dir) -> None:
-        self.root = root
-        self.base = os.path.realpath(root.path)
-        self._open: dict[str, _Dir] = {"": root}
-
-    def folder(self, rel: str) -> _Dir:
-        found = self._open.get(rel)
-        if found is None:
-            parent_rel, _, name = rel.rpartition("/")
-            found = self.folder(parent_rel).make_sub(name)
-            self._open[rel] = found
-        return found
-
-    def check_inside(self, sub: str) -> None:
-        real = os.path.realpath(self.root.path / sub)
-        if not real.startswith(self.base + os.sep):
-            raise CopyError(f"{sub} would be written outside the copy")
-
-    def close(self) -> None:
-        for rel, folder in self._open.items():
-            if rel:
-                folder.close()
-
-
-def _copy_one(
-    snap: _Snapshot, src: str, tree: _DirTree, sub: str, budget: _Budget
-) -> None:
-    budget.add_file()
-    found = snap.entry(src)
-    budget.reserve(found.size)
-    executable = found.executable
-    parent_rel, _, name = sub.rpartition("/")
-    fd = tree.folder(parent_rel).create(name, 0o700 if executable else 0o600)
-    try:
-        snap.copy_file(src, budget.sink(fd, found.size))
-    finally:
-        os.close(fd)
-    tree.check_inside(sub)
-
-
-def _fill_copy(snap: _Snapshot, rel: str, dest: _Dir, copy: ScannedCopy) -> None:
-    _require_real_dir(snap, rel)
-    cut = len(rel) + 1 if rel else 0
-    budget = snap.budget
-    pending: list[str] = []
-    tree = _DirTree(dest)
-    try:
-        for path in snap.paths_under(rel):
-            sub = path[cut:]
-            _check_relpath(sub)
-            kind = snap.kind_of(path)
-            if kind == "file":
-                _copy_one(snap, path, tree, sub, budget)
-            elif kind == "link":
-                pending.append(path)
-            else:
-                copy.skipped.append(f"{sub}: not a regular file or link, left out")
-        for path in pending:
-            sub = path[cut:]
-            target = snap.resolve_to_file(path)
-            if target is not None:
-                _copy_one(snap, target, tree, sub, budget)
-            else:
-                copy.links.append((sub, snap.readlink(path)))
-    finally:
-        tree.close()
-    copy.skipped.extend(
-        f"{d[cut:]}: git folder left out" for d in snap.dropped_under(rel)
-    )
-    copy.file_count = budget.files
-
-
-def make_scanned_copy(
-    skill_dir: Path, clone_root: Path | None = None, commit: str | None = None
-) -> ScannedCopy:
-    """Copy a library skill's files into a new private, read-only folder for the scans.
-
-    Files come from the clone's checked-out commit, or from `commit` when given
-    (R44a, R31c), read with hardened git plumbing and never from the working tree; a
-    downloaded skill, which has no git folder, is read through folder descriptors from
-    its current files. A relative link that resolves, inside the clone, to a regular
-    file becomes a copy of that file. Every other link is left out and recorded in
-    `links` (R10f); no link is ever created, and no git folder is copied (R10g). A file
-    that is neither regular nor a link is left out and named in `skipped`. `clone_root`
-    defaults to the first folder under the library that holds `skill_dir`. The copy is
-    made read-only before this returns, with `tree_hash` and `fingerprint` recorded, so
-    a scanner that writes into it is caught when the vetted copy is made. The caller
-    removes the copy with `cleanup()`.
-    """
-    skill_dir = Path(os.path.abspath(skill_dir))
-    root_dir, rel = _locate_clone(skill_dir, clone_root)
-    _check_component(skill_dir.name, "skill folder name")
-    deadline = _Deadline(GIT_DEADLINE_SECONDS)
-    snap: _Snapshot | None = None
-    root = Path(tempfile.mkdtemp(prefix="skillm-scan-"))
-    copy = ScannedCopy(root / skill_dir.name, root, None)
-    try:
-        snap, copy.commit = _open_snapshot(root_dir, commit, deadline)
-        with _Dir.open_root(root) as top, top.make_sub(skill_dir.name) as dest:
-            _fill_copy(snap, rel, dest, copy)
-        copy.tree_hash = hash_folder(copy.path)
-        copy.fingerprint = scan_fingerprint(copy.tree_hash, copy.links)
-        _make_read_only(copy.path)
-    except (OSError, ValueError) as exc:
-        copy.cleanup()
-        raise CopyError(f"cannot copy {skill_dir}: {exc}") from exc
-    except BaseException:
-        copy.cleanup()
-        raise
-    finally:
-        if snap is not None:
-            snap.close()
-        deadline.cancel()
-    return copy
-
-
 def vetted_path(clone: str, skill: str) -> Path:
     """`vetted/<clone>/<skill>` in the skillm folder; both names are one folder name."""
     _check_name(clone, "clone")
@@ -2033,13 +1366,6 @@ def vetted_path_for_key(key: str) -> Path:
     """The vetted folder of a lock key; the lock file never says where a copy lives."""
     clone, _, skill = key.partition("/")
     return vetted_path(clone, skill)
-
-
-@dataclass(frozen=True)
-class VettedCopy:
-    path: Path
-    sha256: str  # hash_folder() of the finished copy, for the lock file
-    left_out: list[str]  # links of the scanned copy that the vetted copy does not hold
 
 
 def _open_vetted_root(create: bool) -> _Dir | None:
@@ -2415,504 +1741,6 @@ def check_vetted_copy(path: Path, expected_hash: str) -> str:
     except (OSError, CopyError):
         return "changed"
     return "ok" if actual == expected_hash else "changed"
-
-
-# Lock file (R32, R32e, R10h)
-
-
-class LockFileError(Exception):
-    """The lock file cannot be read; skillm never resets it on its own."""
-
-
-VERDICTS = ("pass", "warn", "block", "incomplete")
-# `incomplete_reason` values of a gap or a model refusal, which are stored (R10i).
-STORABLE_INCOMPLETE_REASONS = frozenset(
-    {
-        "oversize",
-        "symlink_outside",
-        "nested_git",
-        "unreadable",
-        "missing_skill_md",
-        "refusal",
-    }
-)
-_HEX64 = re.compile(r"[0-9a-f]{64}")
-
-
-def cap_scan_output(text: str) -> str:
-    """Scanner output as stored: at most SCAN_OUTPUT_MAX_BYTES including a marker, so
-    one noisy scan cannot push the lock file past the size `load_lock` accepts. A
-    capped text is within the limit, so capping it again changes nothing."""
-    raw = text.encode("utf-8", "surrogatepass")
-    if len(raw) <= SCAN_OUTPUT_MAX_BYTES:
-        return text
-    marker = f"\n[truncated by skillm: {len(raw)} bytes in all]"
-    room = SCAN_OUTPUT_MAX_BYTES - len(marker.encode())
-    return raw[:room].decode("utf-8", "ignore") + marker
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def _is_iso_time(text: Any) -> bool:
-    if not isinstance(text, str) or not text:
-        return False
-    try:
-        datetime.fromisoformat(text)
-    except ValueError:
-        return False
-    return True
-
-
-@dataclass
-class RuleScanRecord:
-    """The rule-based scanner's result for one scanned copy (R32e)."""
-
-    skill_sha256: str
-    passed: bool
-    version: str
-    output: str
-    time: str
-    commit: str | None = None
-    fingerprint: str = ""  # scan_fingerprint() of the scanned copy it ran on
-
-    def __post_init__(self) -> None:
-        self.output = cap_scan_output(self.output)
-
-
-@dataclass
-class ModelScanRecord:
-    """One stored `skilljudge scan` result and the owner's confirmation of it (R32c)."""
-
-    skill_sha256: str
-    verdict: str
-    prompt_hash: str
-    skilljudge_version: str
-    arms: dict[str, dict[str, Any]]
-    time: str
-    commit: str | None = None
-    confirmed_at: str | None = None
-    fingerprint: str = ""  # scan_fingerprint() of the scanned copy it ran on
-
-    @property
-    def findings(self) -> list[Any]:
-        return [f for arm in self.arms.values() for f in arm["findings"]]
-
-    @property
-    def notes(self) -> list[Any]:
-        return [n for arm in self.arms.values() for n in arm["notes"]]
-
-    @property
-    def incomplete_reasons(self) -> list[str]:
-        return [r for arm in self.arms.values() if (r := arm["incomplete_reason"])]
-
-
-@dataclass
-class VettedRecord:
-    """The vetted copy's hash; its folder is derived from the lock key, never stored."""
-
-    sha256: str
-    time: str
-    commit: str | None = None
-    # `skilljudge hash` of the scanned copy the vetted copy came from; `update` (R31)
-    # compares a new scanned copy with it, since the stored model scan can be newer.
-    skill_sha256: str | None = None
-
-
-@dataclass
-class LockEntry:
-    """Everything stored for one library skill; each part is None until it exists."""
-
-    repo_url: str | None = None
-    rule_scan: RuleScanRecord | None = None
-    model_scan: ModelScanRecord | None = None
-    vetted: VettedRecord | None = None
-
-
-@dataclass
-class Lock:
-    skills: dict[str, LockEntry] = field(default_factory=dict)
-
-
-def _bad(where: str, why: str) -> LockFileError:
-    return LockFileError(f"the lock file is corrupt: {where}: {why}")
-
-
-def _get(
-    data: dict[str, Any],
-    key: str,
-    kinds: tuple[type, ...],
-    where: str,
-    empty_ok: bool = False,
-) -> Any:
-    value = data.get(key)
-    if not isinstance(value, kinds) or (kinds == (str,) and not value and not empty_ok):
-        names = "/".join(k.__name__ for k in kinds)
-        raise _bad(f"{where}.{key}", f"expected {names}, found {value!r}")
-    return value
-
-
-def _strict(data: Any, allowed: set[str], where: str) -> dict[str, Any]:
-    if not isinstance(data, dict):
-        raise _bad(where, "expected an object")
-    extra = set(data) - allowed
-    if extra:
-        raise _bad(where, f"unknown field(s) {sorted(extra)}")
-    return data
-
-
-def _arms_from_json(value: Any, where: str) -> dict[str, dict[str, Any]]:
-    if not isinstance(value, dict):
-        raise _bad(where, "expected an object")
-    arms: dict[str, dict[str, Any]] = {}
-    for name, arm in value.items():
-        spot = f"{where}.{name}"
-        _strict(arm, {"findings", "notes", "incomplete_reason"}, spot)
-        reason = arm.get("incomplete_reason")
-        if reason is not None and not isinstance(reason, str):
-            raise _bad(f"{spot}.incomplete_reason", "expected string or null")
-        arms[name] = {
-            "findings": _get(arm, "findings", (list,), spot),
-            "notes": _get(arm, "notes", (list,), spot),
-            "incomplete_reason": reason,
-        }
-    return arms
-
-
-def _opt_str(data: dict[str, Any], key: str, where: str) -> str | None:
-    value = data.get(key)
-    if value is not None and not isinstance(value, str):
-        raise _bad(f"{where}.{key}", "expected string or null")
-    return value
-
-
-def _rule_from_json(data: Any, where: str) -> RuleScanRecord:
-    data = _strict(data, set(RuleScanRecord.__dataclass_fields__), where)
-    return RuleScanRecord(
-        _get(data, "skill_sha256", (str,), where),
-        _get(data, "passed", (bool,), where),
-        _get(data, "version", (str,), where),
-        _get(data, "output", (str,), where, empty_ok=True),
-        _get(data, "time", (str,), where),
-        _opt_str(data, "commit", where),
-        _get(data, "fingerprint", (str,), where),
-    )
-
-
-def model_record_problem(record: ModelScanRecord) -> str | None:
-    """Why a model-scan record is invalid, or None; one check for load, save, confirm."""
-    if record.verdict not in VERDICTS:
-        return f"unknown verdict {record.verdict!r}"
-    if record.verdict == "incomplete" and not incomplete_is_storable(record.arms):
-        return "an incomplete result needs a gap or refusal reason (R10i)"
-    if record.confirmed_at is not None:
-        if record.verdict not in ("warn", "incomplete"):
-            return f"a {record.verdict} result cannot be confirmed"
-        if not _is_iso_time(record.confirmed_at):
-            return f"confirmed_at {record.confirmed_at!r} is not an ISO timestamp"
-    return None
-
-
-def _model_from_json(data: Any, where: str) -> ModelScanRecord:
-    data = _strict(data, set(ModelScanRecord.__dataclass_fields__), where)
-    record = ModelScanRecord(
-        _get(data, "skill_sha256", (str,), where),
-        _get(data, "verdict", (str,), where),
-        _get(data, "prompt_hash", (str,), where),
-        _get(data, "skilljudge_version", (str,), where),
-        _arms_from_json(data.get("arms"), f"{where}.arms"),
-        _get(data, "time", (str,), where),
-        _opt_str(data, "commit", where),
-        _opt_str(data, "confirmed_at", where),
-        _get(data, "fingerprint", (str,), where),
-    )
-    problem = model_record_problem(record)
-    if problem:
-        raise _bad(where, problem)
-    return record
-
-
-def _vetted_from_json(data: Any, where: str) -> VettedRecord:
-    data = _strict(data, set(VettedRecord.__dataclass_fields__), where)
-    return VettedRecord(
-        _get(data, "sha256", (str,), where),
-        _get(data, "time", (str,), where),
-        _opt_str(data, "commit", where),
-        _opt_str(data, "skill_sha256", where),
-    )
-
-
-def _entry_from_json(data: Any, where: str) -> LockEntry:
-    names = {"repo_url", "rule_scan", "model_scan", "vetted"}
-    data = _strict(data, names, where)
-    parsers = {
-        "rule_scan": _rule_from_json,
-        "model_scan": _model_from_json,
-        "vetted": _vetted_from_json,
-    }
-    parts = {
-        key: (parse(data[key], f"{where}.{key}") if data.get(key) is not None else None)
-        for key, parse in parsers.items()
-    }
-    return LockEntry(_opt_str(data, "repo_url", where), **parts)
-
-
-def lock_from_json(data: Any) -> Lock:
-    """Parse and validate the lock file's JSON; every defect names its place."""
-    data = _strict(data, {"version", "skills"}, "top level")
-    if data.get("version") != LOCK_VERSION:
-        raise _bad("version", f"expected {LOCK_VERSION}, found {data.get('version')!r}")
-    skills = _get(data, "skills", (dict,), "top level")
-    lock = Lock()
-    for key, raw in skills.items():
-        clone, _, skill = key.partition("/")
-        try:
-            lock_key(clone, skill)
-        except CopyError:
-            raise _bad(f"skills.{key}", "the key must be <clone>/<skill>") from None
-        lock.skills[key] = _entry_from_json(raw, f"skills.{key}")
-    folded: dict[str, str] = {}
-    for key in lock.skills:
-        other = folded.setdefault(key.casefold(), key)
-        if other != key:
-            raise _bad(f"skills.{key}", f"names the same vetted folder as {other!r}")
-    return lock
-
-
-def _read_lock_bytes(path: Path) -> bytes | None:
-    """The lock file's bytes; None when absent. A link, a special file, a file of
-    another user or an oversize file is refused."""
-    flags = os.O_RDONLY | _O_NOFOLLOW | _O_NONBLOCK | _O_BINARY
-    try:
-        fd = os.open(path, flags)
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        raise LockFileError(
-            f"cannot open the lock file {path} (a link is refused): {exc}"
-        ) from exc
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise LockFileError(f"the lock file {path} is not a regular file")
-        if hasattr(os, "getuid") and st.st_uid != os.getuid():
-            raise LockFileError(f"the lock file {path} belongs to another user")
-        if st.st_size > LOCK_MAX_BYTES:
-            raise LockFileError(f"the lock file {path} is larger than {LOCK_MAX_BYTES}")
-        chunks = []
-        while chunk := os.read(fd, _CHUNK):
-            chunks.append(chunk)
-        return b"".join(chunks)
-    finally:
-        os.close(fd)
-
-
-def load_lock(path: Path | None = None) -> Lock:
-    """Read the lock file; a missing file is an empty lock, a corrupt one an error."""
-    path = path or get_paths().lock_file
-    raw = _read_lock_bytes(path)
-    if raw is None:
-        return Lock()
-    try:
-        return lock_from_json(json.loads(raw, object_pairs_hook=_no_duplicate_keys))
-    except (ValueError, LockFileError) as exc:
-        raise LockFileError(
-            f"{path}: {exc}. skillm does not reset it: repair the file, or move it "
-            f"aside (its scan results are then paid for again) and run the command again"
-        ) from exc
-
-
-def save_lock(lock: Lock, path: Path | None = None) -> None:
-    """Write the lock file atomically: a temporary file beside it, then a rename.
-
-    The same validation as `load_lock` runs first, so an invalid record never reaches
-    the file; the folder is synced after the rename.
-    """
-    path = path or get_paths().lock_file
-    payload = {
-        "version": LOCK_VERSION,
-        "skills": {key: asdict(entry) for key, entry in sorted(lock.skills.items())},
-    }
-    text = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
-    try:
-        lock_from_json(json.loads(text))
-    except LockFileError as exc:
-        raise LockFileError(f"refusing to save an invalid lock: {exc}") from exc
-    size = len(text.encode("utf-8"))
-    if size > LOCK_MAX_BYTES:
-        raise LockFileError(
-            f"refusing to save the lock: {size} bytes is more than the {LOCK_MAX_BYTES} "
-            "that skillm reads back; the old file is kept"
-        )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".lock-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(temp, 0o600)
-        os.replace(temp, path)
-    except BaseException:
-        try:
-            os.unlink(temp)
-        except FileNotFoundError:
-            pass
-        raise
-    _fsync_dir(path.parent)
-
-
-@contextmanager
-def locked_lock(path: Path | None = None) -> Iterator[Lock]:
-    """Load the lock file under the writer lock, yield it, save it on a clean exit
-    when it changed (an unchanged lock, or a missing file left empty, is not written).
-
-    The lock is held on a sidecar file, since `save_lock` replaces the lock file itself;
-    it orders skillm processes and threads (the CLI and the dashboard), is reentrant in
-    a thread, and is the same lock `make_vetted_copy` and `drop_vetted_copy` take, so a
-    caller can publish a vetted copy and record it in one locked step. It is a no-op
-    across processes off POSIX. Keep the block short: never run a scan while holding it.
-    """
-    path = path or get_paths().lock_file
-    with _file_lock(_lock_sidecar(path)):
-        lock = load_lock(path)
-        before = asdict(lock)
-        yield lock
-        if asdict(lock) != before:
-            save_lock(lock, path)
-
-
-def _normalize_arms(arms: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """The fields skillm keeps from each arm of a `skilljudge scan` result (R10h)."""
-    kept: dict[str, dict[str, Any]] = {}
-    for name, arm in arms.items():
-        kept[name] = {
-            "findings": list(arm.get("findings") or []),
-            "notes": list(arm.get("notes") or []),
-            "incomplete_reason": arm.get("incomplete_reason"),
-        }
-    return kept
-
-
-def incomplete_is_storable(arms: dict[str, dict[str, Any]]) -> bool:
-    """R10i: an `incomplete` is stored only with at least one reason, all of them a gap
-    or a refusal; a failed call (`transport`, ...) or no reason at all is not."""
-    reasons = [r for arm in arms.values() if (r := arm.get("incomplete_reason"))]
-    return bool(reasons) and all(r in STORABLE_INCOMPLETE_REASONS for r in reasons)
-
-
-def record_model_scan(
-    entry: LockEntry,
-    *,
-    skill_sha256: str,
-    verdict: str,
-    prompt_hash: str,
-    skilljudge_version: str,
-    arms: dict[str, Any],
-    fingerprint: str,
-    commit: str | None = None,
-) -> ModelScanRecord:
-    """Store a new model-scan result on `entry`; an earlier confirmation is dropped (R32c).
-
-    `fingerprint` is the scanned copy's `scan_fingerprint`. An invalid result, such as
-    an `incomplete` from a failed call (R10i), raises ValueError and stores nothing.
-    """
-    record = ModelScanRecord(
-        skill_sha256,
-        verdict,
-        prompt_hash,
-        skilljudge_version,
-        _normalize_arms(arms),
-        _now(),
-        commit,
-        None,
-        fingerprint,
-    )
-    problem = model_record_problem(record)
-    if problem or not fingerprint:
-        raise ValueError(problem or "a model-scan result needs the copy's fingerprint")
-    entry.model_scan = record
-    return record
-
-
-def confirm_model_scan(entry: LockEntry, when: str | None = None) -> None:
-    """Store the owner's confirmation of the last stored `warn` or `incomplete` (R10j)."""
-    record = entry.model_scan
-    if record is None or record.verdict not in ("warn", "incomplete"):
-        raise ValueError("only a stored warn or incomplete result can be confirmed")
-    stamp = when or _now()
-    if not _is_iso_time(stamp):
-        raise ValueError(f"{stamp!r} is not an ISO timestamp")
-    candidate = ModelScanRecord(**{**asdict(record), "confirmed_at": stamp})
-    problem = model_record_problem(candidate)
-    if problem:
-        raise ValueError(problem)
-    record.confirmed_at = stamp
-
-
-def record_vetted(
-    entry: LockEntry,
-    copy: VettedCopy,
-    commit: str | None = None,
-    skill_sha256: str | None = None,
-) -> None:
-    entry.vetted = VettedRecord(copy.sha256, _now(), commit, skill_sha256)
-
-
-def clear_vetted(entry: LockEntry) -> None:
-    """R9a: the vetted copy is gone; the scan results and confirmation stay."""
-    entry.vetted = None
-
-
-# Reuse predicates (R32c as revised, R32e): pure, no I/O
-
-
-def rule_scan_reusable(
-    record: RuleScanRecord | None,
-    skill_sha256: str,
-    scanner_version: str,
-    fingerprint: str,
-) -> bool:
-    """A stored rule-scan result, passing or not, while the files, skillm's fingerprint
-    and the scanner version all match."""
-    return (
-        record is not None
-        and bool(fingerprint)
-        and record.skill_sha256 == skill_sha256
-        and record.fingerprint == fingerprint
-        and record.version == scanner_version
-    )
-
-
-def model_scan_reusable(
-    record: ModelScanRecord | None,
-    skill_sha256: str,
-    prompt_hash: str,
-    skilljudge_version: str,
-    fingerprint: str,
-) -> bool:
-    """A `pass` while the files match (both hashes); any other verdict only while the
-    prompt and version do too."""
-    if record is None or not fingerprint or record.fingerprint != fingerprint:
-        return False
-    if record.skill_sha256 != skill_sha256:
-        return False
-    if record.verdict == "pass":
-        return True
-    return (
-        record.prompt_hash == prompt_hash
-        and record.skilljudge_version == skilljudge_version
-    )
-
-
-def model_scan_cleared(record: ModelScanRecord | None) -> bool:
-    """True when the stored result lets the skill in: a `pass`, or a confirmed flag (R10j)."""
-    if record is None or model_record_problem(record):
-        return False
-    if record.verdict == "pass":
-        return True
-    return record.verdict in ("warn", "incomplete") and record.confirmed_at is not None
 
 
 # skilljudge hash (R32b)
