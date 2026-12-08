@@ -25,7 +25,6 @@ import re
 import secrets
 import shlex
 import shutil
-import signal
 import socket
 import sqlite3
 import stat
@@ -34,7 +33,6 @@ import sys
 import tempfile
 import threading
 import time
-import unicodedata
 from collections.abc import Callable
 from collections.abc import Generator
 from collections.abc import Iterable
@@ -63,231 +61,68 @@ from urllib.parse import urlparse
 from urllib.parse import urlsplit
 
 from skillm import __version__
+from skillm.backend.fsutil import COPY_MAX_BYTES
+from skillm.backend.fsutil import COPY_MAX_DEPTH
+from skillm.backend.fsutil import COPY_MAX_ENTRIES
+from skillm.backend.fsutil import COPY_MAX_FILES
+from skillm.backend.fsutil import COPY_MAX_PATH
+from skillm.backend.fsutil import CopyError
+from skillm.backend.fsutil import GIT_DEADLINE_SECONDS
+from skillm.backend.fsutil import LOCK_MAX_BYTES
+from skillm.backend.fsutil import LOCK_VERSION
+from skillm.backend.fsutil import SCAN_OUTPUT_MAX_BYTES
+from skillm.backend.fsutil import _CHUNK
+from skillm.backend.fsutil import _Dir
+from skillm.backend.fsutil import _LINK_HOPS
+from skillm.backend.fsutil import _LINK_TEXT_MAX
+from skillm.backend.fsutil import _O_BINARY
+from skillm.backend.fsutil import _O_NOFOLLOW
+from skillm.backend.fsutil import _O_NONBLOCK
+from skillm.backend.fsutil import _TMP
+from skillm.backend.fsutil import _WINDOWS_RESERVED
+from skillm.backend.fsutil import _atomic_write
+from skillm.backend.fsutil import _below
+from skillm.backend.fsutil import _check_component
+from skillm.backend.fsutil import _check_name
+from skillm.backend.fsutil import _check_relpath
+from skillm.backend.fsutil import _file_lock
+from skillm.backend.fsutil import _fsync_dir
+from skillm.backend.fsutil import _is_git_name
+from skillm.backend.fsutil import _lock_sidecar
+from skillm.backend.fsutil import _make_read_only
+from skillm.backend.fsutil import _make_read_only_dir
+from skillm.backend.fsutil import _no_duplicate_keys
+from skillm.backend.fsutil import _portable_problem
+from skillm.backend.fsutil import _real
+from skillm.backend.fsutil import _remove_at
+from skillm.backend.fsutil import _remove_tree
+from skillm.backend.fsutil import _same_folder
+from skillm.backend.fsutil import _writable
+from skillm.backend.fsutil import _write_all
+from skillm.backend.fsutil import _writer_lock
+from skillm.backend.fsutil import lock_key
+from skillm.backend.paths import AGENT_CONFIGS
+from skillm.backend.paths import CHARS_PER_TOKEN
+from skillm.backend.paths import ESTIMATE_READ_MAX
+from skillm.backend.paths import HELPER_DIRS
+from skillm.backend.paths import IGNORED_DIRS
+from skillm.backend.paths import Paths
+from skillm.backend.paths import _agent_global_dir
+from skillm.backend.paths import append_action_log
+from skillm.backend.paths import get_paths
+from skillm.backend.paths import home_short
+from skillm.backend.paths import read_action_log
+from skillm.backend.paths import set_sources_dir
+from skillm.backend.tools import ToolRunError
+from skillm.backend.tools import _kill
+from skillm.backend.tools import find_tool
+from skillm.backend.tools import run_tool
 from skillm.dashboard.page_script import _PAGE_JS
-
-if sys.platform != "win32":
-    import fcntl
 
 try:
     import argcomplete  # pyright: ignore[reportMissingImports]  # optional
 except ImportError:
     argcomplete = None
-
-# --- Paths ---
-
-# Set by main() from --skills-dir; None means the default sources folder.
-_sources_override: Path | None = None
-
-
-@dataclass(frozen=True)
-class Paths:
-    """Every location skillm reads or writes, derived from one home folder.
-
-    Build it with get_paths() at call time, never at import, so a changed HOME,
-    CLAUDE_CONFIG_DIR or CODEX_HOME is honoured.
-    """
-
-    home: Path
-    sources: Path
-    claude_config: Path
-    codex_home: Path
-
-    @property
-    def agents(self) -> Path:
-        return self.home / ".agents"
-
-    @property
-    def skillm(self) -> Path:
-        """The one folder skillm writes for itself (spec Terms)."""
-        return self.agents / "_skillm"
-
-    @property
-    def library(self) -> Path:
-        return self.skillm / "library"
-
-    @property
-    def vetted(self) -> Path:
-        return self.skillm / "vetted"
-
-    @property
-    def rescued(self) -> Path:
-        return self.skillm / "rescued"
-
-    @property
-    def shelf_links(self) -> Path:
-        return self.skillm / "shelf"
-
-    @property
-    def lock_file(self) -> Path:
-        return self.skillm / "lock.json"
-
-    @property
-    def shelf_state(self) -> Path:
-        return self.skillm / "shelves.json"
-
-    @property
-    def action_log(self) -> Path:
-        return self.skillm / "actions.jsonl"
-
-    @property
-    def notes(self) -> Path:
-        return self.skillm / "notes.json"
-
-    @property
-    def claude_skills(self) -> Path:
-        """Claude Code folder: $CLAUDE_CONFIG_DIR/skills, else ~/.claude/skills."""
-        return self.claude_config / "skills"
-
-    @property
-    def shared_skills(self) -> Path:
-        return self.agents / "skills"
-
-    @property
-    def old_library(self) -> Path:
-        """Pre-0.2 library place, only read by the layout migration."""
-        return self.agents / "_library"
-
-    @property
-    def old_shelf(self) -> Path:
-        """Pre-0.2 shelf place, only read by the layout migration."""
-        return self.agents / "shelf"
-
-    @property
-    def antigravity_conversations(self) -> Path:
-        """Antigravity's conversation databases (R24c, read-only)."""
-        return self.home / ".gemini" / "antigravity-cli" / "conversations"
-
-    @property
-    def usage_cache(self) -> Path:
-        """What the usage readers took from each session file, by path, size and
-        modification time (R45); safe to delete, it is rebuilt."""
-        return self.skillm / "usage-cache.json"
-
-
-def get_paths() -> Paths:
-    home = Path.home()
-    claude_env = os.environ.get("CLAUDE_CONFIG_DIR")
-    codex_env = os.environ.get("CODEX_HOME")
-    return Paths(
-        home=home,
-        sources=_sources_override or home / ".agents" / "sources",
-        claude_config=Path(claude_env) if claude_env else home / ".claude",
-        codex_home=Path(codex_env) if codex_env else home / ".codex",
-    )
-
-
-def set_sources_dir(path: Path | None) -> None:
-    """Override the sources folder (--skills-dir); None restores the default."""
-    global _sources_override
-    _sources_override = path
-
-
-def append_action_log(
-    action: str,
-    skill: str,
-    folder: Path | str,
-    target: Path | str,
-    when: datetime | None = None,
-) -> None:
-    """Append one JSON line per change to the action log (spec R26a).
-
-    Fields: time (UTC, ISO 8601), action, skill, folder (where the change was
-    made), target (what the link points to, or the item acted on). The line is
-    written with one O_APPEND write, so concurrent writers do not interleave.
-    """
-    stamp = (when or datetime.now(timezone.utc)).isoformat(timespec="seconds")
-    record = {
-        "time": stamp,
-        "action": action,
-        "skill": skill,
-        "folder": str(folder),
-        "target": str(target),
-    }
-    line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
-    log_file = get_paths().action_log
-    log_file.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(log_file, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    try:
-        written = os.write(fd, line)
-        if written != len(line):
-            # A short write would glue the next record onto a cut line.
-            raise OSError(
-                f"action log: wrote {written} of {len(line)} bytes to {log_file}"
-            )
-    finally:
-        os.close(fd)
-
-
-def read_action_log() -> list[dict[str, Any]]:
-    """The action log's records, oldest first (R26a).
-
-    A missing log is an empty list and a malformed line is skipped. A log that exists
-    but cannot be read raises OSError, so a caller that needs every record can refuse.
-    """
-    try:
-        text = get_paths().action_log.read_text(encoding="utf-8", errors="replace")
-    except FileNotFoundError:
-        return []
-    records: list[dict[str, Any]] = []
-    # Records end at a line feed only: a name may hold U+2028 or a lone CR, which
-    # `splitlines()` would cut a record at.
-    for line in text.split("\n"):
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(record, dict):
-            records.append(record)
-    return records
-
-
-IGNORED_DIRS = {
-    "_router",
-    "_dev",
-    "_library",
-    ".git",
-    "__pycache__",
-    "node_modules",
-    ".venv",
-    "venv",
-    ".hatch",
-}
-
-HELPER_DIRS = {"scripts", "references", "assets"}
-CHARS_PER_TOKEN = 4  # rough estimate for English text
-ESTIMATE_READ_MAX = 1024 * 1024  # bytes of a SKILL.md a token estimate reads
-
-# Relative paths from a base dir (home for global, project root for local).
-# Used for project-level detection and as fallback for global detection.
-AGENT_CONFIGS: dict[str, Path] = {
-    "claude-code": Path(".claude") / "skills",
-    "codex": Path(".codex") / "skills",
-    "cursor": Path(".cursor") / "skills",
-    "windsurf": Path(".windsurf") / "skills",
-    "gemini-cli": Path(".gemini") / "skills",
-    "kiro": Path(".kiro") / "skills",
-    "opencode": Path(".config") / "opencode" / "skills",
-    "copilot": Path(".copilot") / "skills",
-    "goose": Path(".config") / "goose" / "skills",
-    "roo": Path(".roo") / "skills",
-    "augment": Path(".augment") / "skills",
-}
-
-
-def _agent_global_dir(agent: str) -> Path | None:
-    """Resolve global skills dir for an agent, respecting env var overrides."""
-    paths = get_paths()
-    if agent == "claude-code":
-        return paths.claude_skills
-    if agent == "codex":
-        return paths.codex_home / "skills"
-    if agent == "windsurf":
-        return paths.home / ".codeium" / "windsurf" / "skills"
-    rel = AGENT_CONFIGS.get(agent)
-    if rel:
-        return paths.home / rel
-    return None
-
 
 log = logging.getLogger(__name__)
 
@@ -1153,9 +988,6 @@ def parse_frontmatter(content: str) -> dict[str, str]:
     return fm
 
 
-_WINDOWS_RESERVED = re.compile(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$", re.I)
-
-
 def safe_folder_name(name: str) -> bool:
     """One safe path component, for a skill name and for a folder name alike (F9).
 
@@ -1426,10 +1258,6 @@ def _remove_link(link: Path) -> None:
         shutil.rmtree(link)
     elif link.is_file():
         link.unlink()
-
-
-def home_short(p: Path) -> str:
-    return str(p).replace(str(get_paths().home), "~")
 
 
 # `git@host:owner/repo.git`, the scp-like form of an ssh git URL.
@@ -3671,307 +3499,6 @@ def usage_tokens(skill: Skill, tier: str) -> tuple[int | None, int | None]:
     return None, idle
 
 
-# --- Copies and lock ---
-
-# Safety ceilings for one scanned copy. Nothing is dropped to fit: a skill over a
-# ceiling fails with an error, because the hash covers every file (spec R32b).
-COPY_MAX_FILES = 20_000
-COPY_MAX_BYTES = 512 * 1024 * 1024
-COPY_MAX_ENTRIES = 100_000  # every tree entry, copied or not
-COPY_MAX_PATH = 4096  # bytes in one path inside the clone
-COPY_MAX_DEPTH = 64  # folder levels inside the clone
-GIT_DEADLINE_SECONDS = 300.0  # all git work for one scanned copy
-LOCK_MAX_BYTES = 64 * 1024 * 1024
-SCAN_OUTPUT_MAX_BYTES = 256 * 1024  # stored scanner output per record
-_LINK_HOPS = 40
-_LINK_TEXT_MAX = 64 * 1024
-_CHUNK = 1024 * 1024
-_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
-_O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
-_O_BINARY = getattr(os, "O_BINARY", 0)
-_O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
-LOCK_VERSION = 1
-
-
-class CopyError(Exception):
-    """A scanned or vetted copy could not be made, checked or removed safely."""
-
-
-def _write_all(fd: int, data: bytes) -> None:
-    view = memoryview(data)
-    while view:
-        written = os.write(fd, view)
-        view = view[written:]
-
-
-# Names: one portable path component (R34, R35)
-
-_WINDOWS_RESERVED = re.compile(r"^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$", re.I)
-# Unicode default-ignorable code points: file systems that drop them make `.g‌it`
-# the same name as `.git`.
-_IGNORABLE = (
-    (0xAD, 0xAD),
-    (0x34F, 0x34F),
-    (0x61C, 0x61C),
-    (0x115F, 0x1160),
-    (0x17B4, 0x17B5),
-    (0x180B, 0x180F),
-    (0x200B, 0x200F),
-    (0x202A, 0x202E),
-    (0x2060, 0x206F),
-    (0x3164, 0x3164),
-    (0xFE00, 0xFE0F),
-    (0xFEFF, 0xFEFF),
-    (0xFFA0, 0xFFA0),
-    (0xFFF0, 0xFFF8),
-    (0x1BCA0, 0x1BCA3),
-    (0x1D173, 0x1D17A),
-    (0xE0000, 0xE0FFF),
-)
-
-
-def _drop_ignorable(text: str) -> str:
-    return "".join(c for c in text if not any(a <= ord(c) <= b for a, b in _IGNORABLE))
-
-
-def _is_git_name(part: str) -> bool:
-    """True for every spelling macOS or Windows treats as the folder `.git`.
-
-    Ignorable code points, trailing dots and spaces, case, Unicode compatibility
-    forms (NFKC, which includes NFC) and the 8.3 short name `git~1` are all folded.
-    """
-    text = _drop_ignorable(unicodedata.normalize("NFKC", _drop_ignorable(part)))
-    return text.rstrip(". ").casefold() in (".git", "git~1")
-
-
-def _portable_problem(part: str) -> str | None:
-    """Why `part` is not one portable path component, or None when it is."""
-    if part in ("", ".", ".."):
-        return "empty or a dot name"
-    if any(c in part for c in "/\\:") or any(
-        ord(c) < 32 or ord(c) == 127 for c in part
-    ):
-        return "holds a separator, a colon, NUL or a control character"
-    if part[-1] in ". ":
-        return "ends with a dot or a space"
-    if _WINDOWS_RESERVED.match(part):
-        return "is a reserved Windows name"
-    return None
-
-
-def _check_component(part: str, what: str) -> str:
-    problem = _portable_problem(part)
-    if problem:
-        raise CopyError(f"refusing the {what} {part!r}: it {problem}")
-    return part
-
-
-def _check_name(value: str, what: str) -> str:
-    """A clone or skill name: one portable component, no leading dot, not `.git`."""
-    _check_component(value, f"{what} name")
-    if value[0] == "." or _is_git_name(value):
-        raise CopyError(
-            f"refusing the {what} name {value!r}: it starts with a dot or names git"
-        )
-    return value
-
-
-def _check_relpath(rel: str) -> None:
-    for part in rel.split("/"):
-        _check_component(part, "path component")
-
-
-# Open folders: every step goes through a descriptor, so no link is ever followed
-
-_DIR_FD = all(
-    f in os.supports_dir_fd
-    for f in (os.open, os.stat, os.mkdir, os.unlink, os.rmdir, os.rename, os.readlink)
-)
-_is_junction = getattr(os.path, "isjunction", lambda _p: False)
-
-
-def _writable(mode: int) -> bool:
-    return os.name == "posix" and bool(mode & 0o222)
-
-
-class _Dir:
-    """An open folder. On POSIX each operation is relative to its descriptor with
-    `O_NOFOLLOW`, so a link swapped into a path cannot redirect it; platforms without
-    descriptor-relative calls use checked paths instead (not tested off Linux)."""
-
-    def __init__(self, path: Path, fd: int | None) -> None:
-        self.path = path
-        self.fd = fd
-
-    def __enter__(self) -> "_Dir":
-        return self
-
-    def __exit__(self, *_exc: object) -> None:
-        self.close()
-
-    def close(self) -> None:
-        if self.fd is not None:
-            os.close(self.fd)
-            self.fd = None
-
-    def _t(self, name: str) -> str:
-        return name if self.fd is not None else str(self.path / name)
-
-    def _kw(self) -> dict[str, Any]:
-        return {"dir_fd": self.fd} if self.fd is not None else {}
-
-    @staticmethod
-    def _plain_folder_error(path: Path) -> CopyError:
-        return CopyError(f"{path} must be a plain folder, not a link or a file")
-
-    @classmethod
-    def open_root(cls, path: Path) -> "_Dir":
-        path = Path(path)
-        if not _DIR_FD:
-            st = os.lstat(path)
-            if not stat.S_ISDIR(st.st_mode) or _is_junction(path):
-                raise cls._plain_folder_error(path)
-            return cls(path, None)
-        try:
-            fd = os.open(path, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW)
-        except OSError as exc:
-            if exc.errno in (errno.ELOOP, errno.ENOTDIR, errno.EMLINK):
-                raise cls._plain_folder_error(path) from exc
-            raise
-        return cls(path, fd)
-
-    def sub(self, name: str) -> "_Dir":
-        child = self.path / name
-        if self.fd is None:
-            return _Dir.open_root(child)
-        try:
-            fd = os.open(name, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=self.fd)
-        except OSError as exc:
-            if exc.errno in (errno.ELOOP, errno.ENOTDIR, errno.EMLINK):
-                raise self._plain_folder_error(child) from exc
-            raise
-        return _Dir(child, fd)
-
-    def make_sub(self, name: str, mode: int = 0o700) -> "_Dir":
-        os.mkdir(self._t(name), mode, **self._kw())
-        return self.sub(name)
-
-    def create(self, name: str, mode: int) -> int:
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_BINARY
-        return os.open(self._t(name), flags, mode, **self._kw())
-
-    def open_read(self, name: str) -> int:
-        flags = os.O_RDONLY | _O_NOFOLLOW | _O_NONBLOCK | _O_BINARY
-        fd = os.open(self._t(name), flags, **self._kw())
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            os.close(fd)
-            raise CopyError(f"{self.path / name} is not a regular file")
-        return fd
-
-    def stat(self, name: str) -> os.stat_result:
-        return os.stat(self._t(name), follow_symlinks=False, **self._kw())
-
-    def names(self) -> list[str]:
-        """The folder's entries, listed through a fresh descriptor.
-
-        On Btrfs a descriptor opened before a file was created can keep listing the
-        old (empty) state, so a listing never reuses `self.fd`.
-        """
-        if self.fd is None:
-            return sorted(os.listdir(self.path))
-        fresh = os.open(".", os.O_RDONLY | _O_DIRECTORY, dir_fd=self.fd)
-        try:
-            return sorted(os.listdir(fresh))
-        finally:
-            os.close(fresh)
-
-    def readlink(self, name: str) -> str:
-        return os.readlink(self._t(name), **self._kw())
-
-    def unlink(self, name: str) -> None:
-        os.unlink(self._t(name), **self._kw())
-
-    def rmdir(self, name: str) -> None:
-        os.rmdir(self._t(name), **self._kw())
-
-    def rename(self, name: str, dest: "_Dir", new_name: str) -> None:
-        if self.fd is None or dest.fd is None:
-            os.rename(self.path / name, dest.path / new_name)
-        else:
-            os.rename(name, new_name, src_dir_fd=self.fd, dst_dir_fd=dest.fd)
-
-    def mode(self) -> int:
-        st = os.fstat(self.fd) if self.fd is not None else os.lstat(self.path)
-        return st.st_mode
-
-    def chmod_self(self, mode: int) -> None:
-        if self.fd is not None:
-            os.fchmod(self.fd, mode)
-        else:
-            os.chmod(self.path, mode)
-
-    def chmod_file(self, name: str, mode: int) -> None:
-        fd = self.open_read(name)
-        try:
-            os.fchmod(fd, mode) if hasattr(os, "fchmod") else os.chmod(
-                self.path / name, mode
-            )
-        finally:
-            os.close(fd)
-
-
-def _remove_at(parent: _Dir, name: str, depth: int = 0) -> None:
-    """Remove an entry of an open folder; a link is unlinked, never followed.
-
-    Read-only folders are made writable through their own descriptors, so nothing
-    outside the tree is ever chmod-ed.
-    """
-    if depth > COPY_MAX_DEPTH * 2:
-        raise CopyError(f"{parent.path / name} is nested too deeply to remove")
-    try:
-        st = parent.stat(name)
-    except FileNotFoundError:
-        return
-    if not stat.S_ISDIR(st.st_mode):
-        parent.unlink(name)
-        return
-    with parent.sub(name) as child:
-        child.chmod_self(0o700)
-        for entry in child.names():
-            _remove_at(child, entry, depth + 1)
-    parent.rmdir(name)
-
-
-def _remove_tree(path: Path, ignore_errors: bool = False) -> None:
-    """Remove a folder, link or file at `path` (the parent's own links are trusted)."""
-    parent_path = Path(os.path.realpath(path.parent))
-    try:
-        with _Dir.open_root(parent_path) as parent:
-            _remove_at(parent, path.name)
-    except (OSError, CopyError):
-        if not ignore_errors:
-            raise
-
-
-def _make_read_only_dir(folder: _Dir, depth: int = 0) -> None:
-    """Files 0444 (0555 when executable), folders 0555, each folder after its content."""
-    if depth > COPY_MAX_DEPTH * 2:
-        raise CopyError(f"{folder.path} is nested too deeply")
-    for name in folder.names():
-        st = folder.stat(name)
-        if stat.S_ISDIR(st.st_mode):
-            with folder.sub(name) as child:
-                _make_read_only_dir(child, depth + 1)
-        elif stat.S_ISREG(st.st_mode):
-            folder.chmod_file(name, 0o555 if st.st_mode & 0o100 else 0o444)
-    folder.chmod_self(0o555)
-
-
-def _make_read_only(path: Path) -> None:
-    with _Dir.open_root(path) as folder:
-        _make_read_only_dir(folder)
-
-
 # Folder hash for the vetted copy (R32a); stdlib only, no skilljudge
 
 
@@ -4303,16 +3830,6 @@ class _Deadline:
 
     def cancel(self) -> None:
         self._timer.cancel()
-
-
-def _kill(proc: subprocess.Popen[bytes]) -> None:
-    try:
-        if os.name == "posix":
-            os.killpg(proc.pid, signal.SIGKILL)
-        else:
-            proc.kill()
-    except (ProcessLookupError, PermissionError, OSError):
-        pass
 
 
 def _git_env() -> dict[str, str]:
@@ -4848,84 +4365,6 @@ def make_scanned_copy(
     return copy
 
 
-# Writer lock: one per skillm folder, shared by the lock file and the vetted tree
-
-
-class _FileLock:
-    """An exclusive lock between threads (an RLock) and processes (`flock` on a sidecar
-    file), reentrant in a thread so a caller may hold it around skillm's own calls."""
-
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        self._rlock = threading.RLock()
-        self._depth = 0
-        self._fd: int | None = None
-
-    def __enter__(self) -> "_FileLock":
-        self._rlock.acquire()
-        try:
-            if self._depth == 0:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                fd = os.open(self.path, os.O_RDWR | os.O_CREAT | _O_NOFOLLOW, 0o600)
-                try:
-                    if sys.platform != "win32":
-                        fcntl.flock(fd, fcntl.LOCK_EX)
-                except BaseException:
-                    os.close(fd)
-                    raise
-                self._fd = fd
-            self._depth += 1
-        except BaseException:
-            self._rlock.release()
-            raise
-        return self
-
-    def __exit__(self, *_exc: object) -> None:
-        self._depth -= 1
-        if self._depth == 0 and self._fd is not None:
-            os.close(self._fd)  # closing the file releases the flock
-            self._fd = None
-        self._rlock.release()
-
-
-_FILE_LOCKS: dict[str, _FileLock] = {}
-_FILE_LOCKS_GUARD = threading.Lock()
-
-
-def _file_lock(path: Path) -> _FileLock:
-    with _FILE_LOCKS_GUARD:
-        return _FILE_LOCKS.setdefault(str(path), _FileLock(path))
-
-
-def _lock_sidecar(path: Path) -> Path:
-    return path.with_name(path.name + ".flock")
-
-
-def _writer_lock() -> _FileLock:
-    """The lock that orders every writer of the lock file and the vetted tree."""
-    return _file_lock(_lock_sidecar(get_paths().lock_file))
-
-
-def _fsync_dir(path: Path) -> None:
-    if os.name != "posix":
-        return
-    try:
-        fd = os.open(path, os.O_RDONLY | _O_DIRECTORY)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
-
-
-# Vetted copy (R35, R9a)
-
-_TMP = ".tmp"  # work folders under vetted/; no skill name can start with a dot
-
-
 def vetted_path(clone: str, skill: str) -> Path:
     """`vetted/<clone>/<skill>` in the skillm folder; both names are one folder name."""
     _check_name(clone, "clone")
@@ -5439,11 +4878,6 @@ class Lock:
     skills: dict[str, LockEntry] = field(default_factory=dict)
 
 
-def lock_key(clone: str, skill: str) -> str:
-    """The lock entry key, `<clone>/<skill>`, the same pair as the vetted path."""
-    return f"{_check_name(clone, 'clone')}/{_check_name(skill, 'skill')}"
-
-
 def _bad(where: str, why: str) -> LockFileError:
     return LockFileError(f"the lock file is corrupt: {where}: {why}")
 
@@ -5587,15 +5021,6 @@ def lock_from_json(data: Any) -> Lock:
         if other != key:
             raise _bad(f"skills.{key}", f"names the same vetted folder as {other!r}")
     return lock
-
-
-def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    found: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in found:
-            raise ValueError(f"duplicate key {key!r}")
-        found[key] = value
-    return found
 
 
 def _read_lock_bytes(path: Path) -> bytes | None:
@@ -5831,146 +5256,6 @@ def model_scan_cleared(record: ModelScanRecord | None) -> bool:
     if record.verdict == "pass":
         return True
     return record.verdict in ("warn", "incomplete") and record.confirmed_at is not None
-
-
-# Scanner processes: where they come from, and bounded output (R10i)
-
-
-def find_tool(name: str) -> str | None:
-    """The absolute path of `name` found in the absolute directories of PATH only.
-
-    An empty or relative entry never counts, and the current directory is never
-    searched, on any system: a skill clone the command runs in must not supply the
-    scanner. On Windows the PATHEXT suffixes are tried."""
-    suffixes = [""]
-    if sys.platform == "win32" and not os.path.splitext(name)[1]:
-        suffixes = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").lower().split(";")
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        if not entry or not os.path.isabs(entry):
-            continue
-        for suffix in suffixes:
-            candidate = os.path.join(entry, name + suffix)
-            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-                return candidate
-    return None
-
-
-TOOL_STDOUT_MAX_BYTES = 1024 * 1024
-TOOL_STDERR_MAX_BYTES = 256 * 1024
-_READ_CHUNK = 64 * 1024
-
-
-class ToolRunError(Exception):
-    """A tool did not run to its end within its limits: it could not start, ran past
-    its time, or printed more than its byte caps; the process group was killed."""
-
-
-@dataclass(frozen=True)
-class ToolRun:
-    returncode: int
-    stdout: str
-    stderr: str
-
-
-class _Capture(threading.Thread):
-    """Read one pipe up to `cap` bytes, keeping the head; `over` is set at the first
-    byte past the cap and the reader stops, so the caller can kill the process."""
-
-    def __init__(self, stream: Any, cap: int) -> None:
-        super().__init__(daemon=True)
-        self.stream = stream
-        self.cap = cap
-        self.data = bytearray()
-        self.over = threading.Event()
-
-    def run(self) -> None:
-        try:
-            while chunk := self.stream.read1(_READ_CHUNK):
-                room = self.cap - len(self.data)
-                self.data += chunk[: max(room, 0)]
-                if len(chunk) > room:
-                    self.over.set()
-                    return
-        except (OSError, ValueError):
-            return
-
-
-def _wait_for_tool(
-    proc: "subprocess.Popen[bytes]",
-    readers: Sequence[_Capture],
-    timeout: float,
-    name: str,
-) -> None:
-    """Wait for the process; kill its group on the time limit or a byte cap."""
-    end = time.monotonic() + timeout
-    while True:
-        try:
-            proc.wait(timeout=0.05)
-            for reader in readers:  # a last burst may still be in the pipe
-                reader.join(1)
-            return
-        except subprocess.TimeoutExpired:
-            pass
-        if any(r.over.is_set() for r in readers):
-            _kill(proc)
-            proc.wait()
-            raise ToolRunError(f"{name} printed more than its output limit")
-        if time.monotonic() >= end:
-            _kill(proc)
-            proc.wait()
-            raise ToolRunError(f"{name} did not finish within {timeout:.0f} s")
-
-
-def _end_tool(proc: "subprocess.Popen[bytes]", readers: Sequence[_Capture]) -> None:
-    """Leave no process of the tool behind and wait a bounded time for the pipes.
-
-    The group dies after a byte cap even when the main process already exited (a
-    child may still hold a pipe), and after a pipe that stays open for a second. A
-    pipe whose reader is still blocked is not closed here: closing it would wait for
-    that reader."""
-    if any(r.over.is_set() for r in readers):
-        _kill(proc)
-    for reader in readers:
-        reader.join(1)
-    if any(r.is_alive() for r in readers):
-        _kill(proc)
-        for reader in readers:
-            reader.join(2)
-    for stream, reader in ((proc.stdout, readers[0]), (proc.stderr, readers[1])):
-        if stream is not None and not reader.is_alive():
-            stream.close()
-
-
-def run_tool(command: Sequence[str], timeout: float, name: str) -> ToolRun:
-    """Run a tool with the caller's environment and no input, reading stdout up to 1
-    MiB and stderr up to 256 KiB. A tool that goes past a cap or the time limit is
-    killed with its process group and raises ToolRunError; text is decoded leniently,
-    since it echoes a hostile skill."""
-    try:
-        proc = subprocess.Popen(
-            list(command),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=os.name == "posix",
-        )
-    except OSError as exc:
-        raise ToolRunError(f"cannot run {name}: {exc}") from exc
-    assert proc.stdout is not None and proc.stderr is not None
-    readers = [
-        _Capture(proc.stdout, TOOL_STDOUT_MAX_BYTES),
-        _Capture(proc.stderr, TOOL_STDERR_MAX_BYTES),
-    ]
-    for reader in readers:
-        reader.start()
-    try:
-        _wait_for_tool(proc, readers, timeout, name)
-    finally:
-        _end_tool(proc, readers)
-    if any(r.over.is_set() for r in readers):
-        raise ToolRunError(f"{name} printed more than its output limit")
-    out, err = (bytes(r.data).decode("utf-8", "replace") for r in readers)
-    return ToolRun(proc.returncode, out, err)
 
 
 # skilljudge hash (R32b)
@@ -7332,26 +6617,6 @@ def load_shelf_state() -> ShelfState | CliError:
     return _state_error(path, parsed) if isinstance(parsed, str) else parsed
 
 
-def _atomic_write(path: Path, text: str, mode: int) -> None:
-    """Write `text` to a temp file next to `path`, fsync it, then replace `path`
-    (R18): a reader sees the old file or the new one, never a part of either."""
-    tmp = path.with_name(f".{path.name}.skillm-tmp")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(tmp, flags, mode)
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        raise
-
-
 def save_shelf_state(state: ShelfState) -> None:
     path = get_paths().shelf_state
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -7667,10 +6932,6 @@ def _check_request(req: ShelveRequest) -> CliError | None:
                 hint="Leave out backticks and dollar signs",
             )
     return None
-
-
-def _same_folder(first: str | Path, second: str | Path) -> bool:
-    return os.path.realpath(first) == os.path.realpath(second)
 
 
 def _with_entry(
@@ -8178,14 +7439,6 @@ register_command_meta(
 
 def _is_present(path: Path) -> bool:
     return path.exists() or path.is_symlink()
-
-
-def _below(target: Path, old: Path) -> Path | None:
-    """The part of `target` below the folder `old`, or None when it lies elsewhere."""
-    for root in (old, Path(os.path.realpath(old))):
-        if target.is_relative_to(root):
-            return target.relative_to(root)
-    return None
 
 
 def _swap_link(entry: Path, new_target: Path) -> None:
@@ -10383,10 +9636,6 @@ register_command_meta(
 # skill, a clone or a scanner wrote is shown through `scanner_text` in the text forms.
 
 _PICKED_NOTE = "the shared-name rule (R3) picks one"
-
-
-def _real(path: Path | str) -> str:
-    return os.path.realpath(path)
 
 
 def _inside_managed_copies(real: str) -> bool:
