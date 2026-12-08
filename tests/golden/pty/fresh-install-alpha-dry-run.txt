@@ -1,0 +1,3 @@
+alpha: ~/.claude/skills would install
+alpha: ~/.agents/skills would install
+Would install 2 link(s) in the global scope

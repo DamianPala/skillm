@@ -1,0 +1,344 @@
+{
+  "args": [
+    {
+      "description": "skill name",
+      "name": "skill",
+      "required": true,
+      "type": "string"
+    }
+  ],
+  "confirm": false,
+  "description": "show skill details",
+  "effects": "read_only",
+  "exit_codes": {
+    "1": "failure: no skill of that name (or none in --from)"
+  },
+  "flags": [
+    {
+      "description": "show specific library repo version",
+      "name": "from",
+      "required": false,
+      "type": "string"
+    }
+  ],
+  "interactive": false,
+  "name": "info",
+  "output": {
+    "properties": {
+      "also": {
+        "items": {
+          "properties": {
+            "active_tokens": {
+              "type": "integer"
+            },
+            "folder": {
+              "type": "string"
+            },
+            "from": {
+              "type": "string"
+            },
+            "origin": {
+              "type": "string"
+            },
+            "shadowed": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "from",
+            "origin",
+            "folder",
+            "active_tokens",
+            "shadowed"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "name": {
+        "type": "string"
+      },
+      "skill": {
+        "properties": {
+          "active_tokens": {
+            "type": "integer"
+          },
+          "broken": {
+            "type": "boolean"
+          },
+          "clone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "frontmatter": {
+            "items": {
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "key",
+                "value"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "helpers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "idle_tokens": {
+            "type": "integer"
+          },
+          "install_folders": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "skill",
+              "shelf"
+            ],
+            "type": "string"
+          },
+          "link": {
+            "enum": [
+              "clone",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "listing_tokens": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "origin": {
+            "enum": [
+              "own",
+              "third-party",
+              "project"
+            ],
+            "type": "string"
+          },
+          "real_folder": {
+            "type": "boolean"
+          },
+          "repo_origin": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repo_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rule_scan": {
+            "properties": {
+              "passed": {
+                "type": "boolean"
+              },
+              "time": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "passed",
+              "version",
+              "time"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "scan": {
+            "properties": {
+              "commit": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "confirmed_at": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "findings": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "incomplete_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "notes": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "result_id": {
+                "type": "string"
+              },
+              "time": {
+                "type": "string"
+              },
+              "verdict": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "verdict",
+              "time",
+              "confirmed_at",
+              "result_id",
+              "commit",
+              "findings",
+              "notes",
+              "incomplete_reason"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "scope": {
+            "enum": [
+              "global",
+              "project"
+            ],
+            "type": "string"
+          },
+          "shadowed": {
+            "type": "boolean"
+          },
+          "shelf": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "tier": {
+            "enum": [
+              "installed",
+              "shelved",
+              "library",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tokens_approximate": {
+            "type": "boolean"
+          },
+          "vetted": {
+            "properties": {
+              "commit": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "folder": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "enum": [
+                  "ok",
+                  "changed",
+                  "missing",
+                  "none"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "commit",
+              "folder"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "origin",
+          "folder",
+          "tier",
+          "shelf",
+          "install_folders",
+          "link",
+          "description",
+          "idle_tokens",
+          "active_tokens"
+        ],
+        "type": "object"
+      },
+      "warnings": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "name",
+      "skill",
+      "also",
+      "warnings"
+    ],
+    "type": "object"
+  },
+  "output_description": "The skill the shared-name rule picks, with the fields of a `list` row plus its helpers, extra frontmatter and repository; `also` lists the others of that name."
+}

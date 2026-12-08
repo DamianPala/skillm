@@ -1,0 +1,68 @@
+{
+  "args": [
+    {
+      "description": "library skill name",
+      "name": "skill",
+      "required": true,
+      "type": "string"
+    },
+    {
+      "description": "the result id a refusal printed: confirm only that result",
+      "name": "id",
+      "required": false,
+      "type": "string"
+    }
+  ],
+  "confirm": true,
+  "description": "confirm the last stored warn or incomplete scan of a skill",
+  "effects": "idempotent",
+  "exit_codes": {
+    "1": "failure: no stored result to confirm, a pass or a block, or no --yes"
+  },
+  "flags": [
+    {
+      "description": "pick skill from specific library repo",
+      "name": "from",
+      "required": false,
+      "type": "string"
+    }
+  ],
+  "interactive": false,
+  "name": "confirm",
+  "output": {
+    "properties": {
+      "changed": {
+        "type": "boolean"
+      },
+      "confirmed_at": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "dry_run": {
+        "type": "boolean"
+      },
+      "skill": {
+        "type": "string"
+      },
+      "verdict": {
+        "enum": [
+          "pass",
+          "warn",
+          "block",
+          "incomplete"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "skill",
+      "verdict",
+      "changed",
+      "dry_run"
+    ],
+    "type": "object"
+  },
+  "output_description": "The confirmation of the skill's last stored warn or incomplete scan result; `changed` is false when it was already confirmed or under --dry-run."
+}

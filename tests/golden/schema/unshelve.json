@@ -1,0 +1,150 @@
+{
+  "args": [
+    {
+      "description": "skill name",
+      "name": "skill",
+      "required": true,
+      "type": "string"
+    }
+  ],
+  "confirm": false,
+  "description": "take a skill off its shelf",
+  "effects": "idempotent",
+  "exit_codes": {
+    "1": "failure: the skill is not on a shelf, or a write stopped"
+  },
+  "flags": [],
+  "interactive": false,
+  "name": "unshelve",
+  "output": {
+    "properties": {
+      "action": {
+        "enum": [
+          "shelved",
+          "moved",
+          "updated",
+          "already_shelved",
+          "unshelved"
+        ],
+        "type": "string"
+      },
+      "dry_run": {
+        "type": "boolean"
+      },
+      "folder": {
+        "type": "string"
+      },
+      "notes": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "previous_topic": {
+        "type": "string"
+      },
+      "shelf_link": {
+        "properties": {
+          "folder": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "folder",
+          "path",
+          "status"
+        ],
+        "type": "object"
+      },
+      "shelves": {
+        "items": {
+          "properties": {
+            "description_length": {
+              "type": "integer"
+            },
+            "form": {
+              "enum": [
+                "shared",
+                "claude"
+              ],
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "status": {
+              "enum": [
+                "written",
+                "removed"
+              ],
+              "type": "string"
+            },
+            "topic": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "topic",
+            "form",
+            "path",
+            "description_length",
+            "status"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "skill": {
+        "type": "string"
+      },
+      "topic": {
+        "type": "string"
+      },
+      "uninstalled": {
+        "items": {
+          "properties": {
+            "folder": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "folder",
+            "path",
+            "status"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "dry_run",
+      "skill",
+      "action",
+      "topic",
+      "folder",
+      "uninstalled",
+      "shelves"
+    ],
+    "type": "object"
+  },
+  "output_description": "As `shelve`, with `action` unshelved."
+}

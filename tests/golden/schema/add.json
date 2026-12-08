@@ -1,0 +1,29 @@
+{
+  "args": [
+    {
+      "description": "git URL, owner/repo, local path, or .md URL (single skill)",
+      "name": "source",
+      "required": true,
+      "type": "string"
+    }
+  ],
+  "confirm": false,
+  "conforming": false,
+  "description": "add skill repo or single skill to library. Retained, outside the conformance claim: text output only until its slice rewrites it to the standard",
+  "effects": "non_idempotent",
+  "flags": [
+    {
+      "default": false,
+      "description": "overwrite existing",
+      "name": "force",
+      "required": false,
+      "type": "boolean"
+    }
+  ],
+  "format_defaults": {
+    "non_tty": "text",
+    "tty": "text"
+  },
+  "interactive": false,
+  "name": "add"
+}

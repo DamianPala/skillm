@@ -1,0 +1,10 @@
+
+Name: alpha
+
+  Tier:        installed
+  Installed:   ~/.agents/skills, ~/.claude/skills
+  Source:      own (own)
+  Description: Own skill alpha
+  Tokens:      ~5 idle / ~14 active
+  Path:        ~/.agents/sources/own/alpha
+

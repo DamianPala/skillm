@@ -1,0 +1,150 @@
+{
+  "args": [
+    {
+      "description": "specific clone (default: every git clone)",
+      "name": "repo",
+      "required": false,
+      "type": "string"
+    }
+  ],
+  "confirm": true,
+  "description": "fetch library clones and re-scan the skills that changed",
+  "effects": "idempotent",
+  "exit_codes": {
+    "1": "failure: a fetch failed, a changed skill did not pass the scans, or the scans need the owner's yes (R46)"
+  },
+  "flags": [
+    {
+      "default": false,
+      "description": "skip both scans: changed skills are taken in as they are",
+      "name": "force",
+      "required": false,
+      "type": "boolean"
+    },
+    {
+      "default": false,
+      "description": "send the model scan to OpenRouter's EU endpoint",
+      "name": "eu",
+      "required": false,
+      "type": "boolean"
+    }
+  ],
+  "interactive": false,
+  "name": "update",
+  "output": {
+    "properties": {
+      "clones": {
+        "items": {
+          "properties": {
+            "clone": {
+              "type": "string"
+            },
+            "error": {
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "message"
+              ],
+              "type": "object"
+            },
+            "from": {
+              "type": "string"
+            },
+            "skills": {
+              "items": {
+                "properties": {
+                  "changed_files": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "error": {
+                    "properties": {
+                      "kind": {
+                        "type": "string"
+                      },
+                      "message": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "message"
+                    ],
+                    "type": "object"
+                  },
+                  "notes": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "skill": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "enum": [
+                      "unchanged",
+                      "changed",
+                      "unknown",
+                      "replaced",
+                      "kept",
+                      "gone",
+                      "failed"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "skill",
+                  "status",
+                  "changed_files"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "status": {
+              "enum": [
+                "up_to_date",
+                "moved",
+                "would_move",
+                "failed"
+              ],
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "clone",
+            "status",
+            "from",
+            "to",
+            "skills"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "dry_run": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "dry_run",
+      "clones"
+    ],
+    "type": "object"
+  },
+  "output_description": "One entry per library clone: where it was and where it went, and per installed or shelved skill whether its files changed (`changed_files`), were taken in (`replaced`) or stayed on the old vetted copy (`kept`)."
+}

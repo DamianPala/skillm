@@ -1,0 +1,11 @@
+
+No project root found (run from a git repo to see local installs).
+
+Global:
+
+  SKILL  TIER       IDLE_TK  ACTIVE_TK  FOLDER
+  alpha  installed        5         14  ~/.agents/sources/own/alpha
+         in: ~/.claude/skills, ~/.agents/skills
+
+  1 skills, ~5 idle / ~14 active tokens, ~5 in the listing
+

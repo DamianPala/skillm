@@ -1,0 +1,55 @@
+{
+  "args": [
+    {
+      "description": "skill name",
+      "name": "skill",
+      "required": true,
+      "type": "string"
+    }
+  ],
+  "confirm": false,
+  "description": "print the folder of a skill (never scans; a library skill only when installed or shelved)",
+  "effects": "read_only",
+  "exit_codes": {
+    "1": "failure: the error `kind` gives the cause"
+  },
+  "flags": [
+    {
+      "description": "pick skill from specific library repo",
+      "name": "from",
+      "required": false,
+      "type": "string"
+    }
+  ],
+  "format_defaults": {
+    "non_tty": "text",
+    "tty": "text"
+  },
+  "interactive": false,
+  "name": "path",
+  "output": {
+    "properties": {
+      "name": {
+        "type": "string"
+      },
+      "origin": {
+        "enum": [
+          "own",
+          "third-party",
+          "project"
+        ],
+        "type": "string"
+      },
+      "path": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "name",
+      "path",
+      "origin"
+    ],
+    "type": "object"
+  },
+  "output_description": "The folder that holds the skill's SKILL.md. Its result is one line of text, so it prints that line also when stdout is not a terminal (O2c); --json prints this object instead. A failure writes the error object on stderr and nothing on stdout; its `kind` is not_found (unknown name), not_installed (a library skill with no vetted copy), scan_blocked, scan_flagged (a stored warn or incomplete result the owner has not confirmed), vetted_changed (the vetted copy fails its hash check), vetted_missing (the recorded vetted copy is gone) or operation_failed (the lock file cannot be read). It never runs a scan."
+}

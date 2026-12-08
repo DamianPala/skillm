@@ -1,0 +1,183 @@
+{
+  "args": [
+    {
+      "description": "skill name(s)",
+      "name": "skills",
+      "required": true,
+      "type": "string",
+      "variadic": true
+    }
+  ],
+  "confirm": true,
+  "description": "install skills",
+  "effects": "idempotent",
+  "exit_codes": {
+    "1": "failure: at least one named skill failed (R10a), or a library skill was named without --yes (R46)"
+  },
+  "flags": [
+    {
+      "default": false,
+      "description": "write the project root's install folders instead of the global ones",
+      "name": "project",
+      "required": false,
+      "type": "boolean"
+    },
+    {
+      "description": "also write this harness's skills folder",
+      "enum": [
+        "augment",
+        "copilot",
+        "cursor",
+        "gemini-cli",
+        "goose",
+        "kiro",
+        "opencode",
+        "roo",
+        "windsurf"
+      ],
+      "name": "agent",
+      "required": false,
+      "type": "string"
+    },
+    {
+      "default": false,
+      "description": "skip both scans for library skills (the files are still copied)",
+      "name": "force",
+      "required": false,
+      "type": "boolean"
+    },
+    {
+      "default": false,
+      "description": "confirm a stored warn or incomplete result this run reuses, then go on; write --confirm=ID to confirm only the result with that id",
+      "name": "confirm",
+      "required": false,
+      "type": "boolean"
+    },
+    {
+      "description": "==SUPPRESS==",
+      "name": "confirm-result",
+      "required": false,
+      "type": "string"
+    },
+    {
+      "default": false,
+      "description": "send the model scan to OpenRouter's EU endpoint",
+      "name": "eu",
+      "required": false,
+      "type": "boolean"
+    },
+    {
+      "description": "pick skill from specific library repo",
+      "name": "from",
+      "required": false,
+      "type": "string"
+    }
+  ],
+  "interactive": false,
+  "name": "install",
+  "output": {
+    "properties": {
+      "dry_run": {
+        "type": "boolean"
+      },
+      "failed": {
+        "type": "integer"
+      },
+      "scope": {
+        "enum": [
+          "global",
+          "project"
+        ],
+        "type": "string"
+      },
+      "skills": {
+        "items": {
+          "properties": {
+            "error": {
+              "properties": {
+                "hint": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "message"
+              ],
+              "type": "object"
+            },
+            "kept_links": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "links": {
+              "items": {
+                "properties": {
+                  "folder": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "folder",
+                  "path",
+                  "status"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "notes": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "skill": {
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            },
+            "unshelved_from": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "skill",
+            "ok",
+            "links"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "scope",
+      "dry_run",
+      "skills",
+      "failed"
+    ],
+    "type": "object"
+  },
+  "output_description": "One entry per named skill, each with one link result per install folder (`status`: installed, copied, already_installed, would_install, replaced, would_replace, not_a_link, failed; `not_a_link` is a warning, not a failure); also written when a skill failed."
+}

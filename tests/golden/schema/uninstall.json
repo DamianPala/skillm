@@ -1,0 +1,150 @@
+{
+  "args": [
+    {
+      "description": "skill name(s)",
+      "name": "skills",
+      "required": true,
+      "type": "string",
+      "variadic": true
+    }
+  ],
+  "confirm": false,
+  "description": "uninstall skills",
+  "effects": "idempotent",
+  "exit_codes": {
+    "1": "failure: the scope has no install folder, or a removal failed"
+  },
+  "flags": [
+    {
+      "default": false,
+      "description": "remove from the project root's install folders instead of the global ones",
+      "name": "project",
+      "required": false,
+      "type": "boolean"
+    },
+    {
+      "description": "also remove from this harness's skills folder",
+      "enum": [
+        "augment",
+        "copilot",
+        "cursor",
+        "gemini-cli",
+        "goose",
+        "kiro",
+        "opencode",
+        "roo",
+        "windsurf"
+      ],
+      "name": "agent",
+      "required": false,
+      "type": "string"
+    }
+  ],
+  "interactive": false,
+  "name": "uninstall",
+  "output": {
+    "properties": {
+      "dry_run": {
+        "type": "boolean"
+      },
+      "failed": {
+        "type": "integer"
+      },
+      "scope": {
+        "enum": [
+          "global",
+          "project"
+        ],
+        "type": "string"
+      },
+      "skills": {
+        "items": {
+          "properties": {
+            "error": {
+              "properties": {
+                "hint": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "message"
+              ],
+              "type": "object"
+            },
+            "kept_links": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "links": {
+              "items": {
+                "properties": {
+                  "folder": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "folder",
+                  "path",
+                  "status"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "notes": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "skill": {
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            },
+            "unshelved_from": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "skill",
+            "ok",
+            "links"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "scope",
+      "dry_run",
+      "skills",
+      "failed"
+    ],
+    "type": "object"
+  },
+  "output_description": "One entry per named skill, each with one link result per install folder (`status`: removed, would_remove, absent, not_a_link, failed)."
+}

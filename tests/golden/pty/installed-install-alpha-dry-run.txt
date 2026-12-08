@@ -1,0 +1,2 @@
+alpha: ~/.claude/skills already installed
+alpha: ~/.agents/skills already installed

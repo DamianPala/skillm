@@ -1,0 +1,200 @@
+{
+  "args": [
+    {
+      "description": "the decisions file (JSON)",
+      "name": "file",
+      "required": true,
+      "type": "string"
+    }
+  ],
+  "confirm": true,
+  "description": "show, or with --go make, the tier changes of a decisions file",
+  "effects": "idempotent",
+  "exit_codes": {
+    "1": "failure: a change failed, no trash command, or a library skill needs the owner's yes (R46)",
+    "2": "usage error: the decisions file or one of its entries is refused (R27d); nothing was changed"
+  },
+  "flags": [
+    {
+      "default": false,
+      "description": "make the changes instead of printing them",
+      "name": "go",
+      "required": false,
+      "type": "boolean"
+    },
+    {
+      "default": false,
+      "description": "confirm stored warn or incomplete results this run reuses",
+      "name": "confirm",
+      "required": false,
+      "type": "boolean"
+    },
+    {
+      "default": false,
+      "description": "send the model scan to OpenRouter's EU endpoint",
+      "name": "eu",
+      "required": false,
+      "type": "boolean"
+    }
+  ],
+  "interactive": false,
+  "name": "apply",
+  "output": {
+    "properties": {
+      "dry_run": {
+        "type": "boolean"
+      },
+      "failed": {
+        "type": "integer"
+      },
+      "go": {
+        "type": "boolean"
+      },
+      "plan": {
+        "items": {
+          "properties": {
+            "changes": {
+              "items": {
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  },
+                  "folder": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "action",
+                  "folder",
+                  "text"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "decision": {
+              "enum": [
+                "installed",
+                "shelved",
+                "library"
+              ],
+              "type": "string"
+            },
+            "notes": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "shelf": {
+              "type": "string"
+            },
+            "skill": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "skill",
+            "decision",
+            "changes",
+            "notes"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "results": {
+        "items": {
+          "properties": {
+            "error": {
+              "properties": {
+                "hint": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "message"
+              ],
+              "type": "object"
+            },
+            "kept_links": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "links": {
+              "items": {
+                "properties": {
+                  "folder": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "folder",
+                  "path",
+                  "status"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "notes": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "skill": {
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            },
+            "unshelved_from": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "skill",
+            "ok",
+            "links"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "go",
+      "dry_run",
+      "plan",
+      "results",
+      "failed"
+    ],
+    "type": "object"
+  },
+  "output_description": "The plan, one entry per decision that has changes left (R27c), and with --go the result per skill as `install` gives it. Written also when a skill failed."
+}

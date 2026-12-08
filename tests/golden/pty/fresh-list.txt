@@ -1,0 +1,14 @@
+
+SKILL    ORIGIN       TIER       IDLE_TK  ACTIVE_TK  DESCRIPTION
+---------------------------------------------------  ------------------------
+alpha    own          library          5         14  Own skill alpha
+beta     own          library          5         13  Own skill beta
+  ↳ --from own
+beta     third-party  library          6         14  Library skill beta
+  ↳ --from lib (shadowed)
+delta    third-party  library          6         15  Library skill delta
+epsilon  third-party  library          7         17  Library skill epsilon
+gamma    own          library          6         15  Single skill gamma
+
+Total: 6 skill(s)
+  Install: skillm install <skill>    Info: skillm info <skill>

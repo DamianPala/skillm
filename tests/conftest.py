@@ -304,6 +304,10 @@ class HomeEnv:
             return []
         return [json.loads(line) for line in self.trash_log.read_text().splitlines()]
 
+    def argv(self, *args: str) -> list[str]:
+        """The command line of the code under test, never the skillm on PATH."""
+        return [sys.executable, str(SKILLM), *args]
+
     def run(
         self,
         *args: str,
@@ -312,7 +316,7 @@ class HomeEnv:
     ) -> subprocess.CompletedProcess[str]:
         """Run `python <this worktree>/skillm.py ARGS`, never the skillm on PATH."""
         return subprocess.run(
-            [sys.executable, str(SKILLM), *args],
+            self.argv(*args),
             env=self.env,
             cwd=cwd or self.home,
             input=input_text,

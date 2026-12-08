@@ -1,0 +1,16 @@
+{
+  "bounce": {
+    "bytes": 466,
+    "content_type": "text/html; charset=utf-8",
+    "csp": "default-src 'none'; script-src 'nonce-<nonce>'; frame-ancestors 'none'",
+    "sha256": "54a2eb75ea51c119a8237519103f62acc3288da8994d890cd20075597197efc5",
+    "status": 403
+  },
+  "page": {
+    "bytes": 75985,
+    "content_type": "text/html; charset=utf-8",
+    "csp": "default-src 'none'; script-src 'nonce-<nonce>'; style-src 'nonce-<nonce>'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "sha256": "d225ba61b7f2c43b5d3e9c62a796e9f66b19c9077a6d458ea3e0e84487bc8c08",
+    "status": 200
+  }
+}

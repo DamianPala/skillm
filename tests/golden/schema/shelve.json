@@ -1,0 +1,202 @@
+{
+  "args": [
+    {
+      "description": "skill name",
+      "name": "skill",
+      "required": true,
+      "type": "string"
+    }
+  ],
+  "confirm": false,
+  "description": "put a skill on a topic shelf",
+  "effects": "idempotent",
+  "exit_codes": {
+    "1": "failure: name clash, a shelf over 1024 characters, a skill from another folder, or a write that stopped (run it again)"
+  },
+  "flags": [
+    {
+      "description": "topic shelf, e.g. web",
+      "name": "shelf",
+      "required": true,
+      "type": "string"
+    },
+    {
+      "description": "pick skill from specific library repo",
+      "name": "from",
+      "required": false,
+      "type": "string"
+    },
+    {
+      "description": "short note after the name on the shelf; empty clears",
+      "name": "hint",
+      "required": false,
+      "type": "string"
+    },
+    {
+      "description": "lead sentence of the topic's shelf; empty restores the default",
+      "name": "about",
+      "required": false,
+      "type": "string"
+    },
+    {
+      "default": false,
+      "description": "skip security scan for library skills",
+      "name": "force",
+      "required": false,
+      "type": "boolean"
+    },
+    {
+      "default": false,
+      "description": "confirm a stored warn or incomplete result this run reuses, then go on; write --confirm=ID to confirm only the result with that id",
+      "name": "confirm",
+      "required": false,
+      "type": "boolean"
+    },
+    {
+      "description": "==SUPPRESS==",
+      "name": "confirm-result",
+      "required": false,
+      "type": "string"
+    },
+    {
+      "default": false,
+      "description": "send the model scan to OpenRouter's EU endpoint",
+      "name": "eu",
+      "required": false,
+      "type": "boolean"
+    }
+  ],
+  "interactive": false,
+  "name": "shelve",
+  "output": {
+    "properties": {
+      "action": {
+        "enum": [
+          "shelved",
+          "moved",
+          "updated",
+          "already_shelved",
+          "unshelved"
+        ],
+        "type": "string"
+      },
+      "dry_run": {
+        "type": "boolean"
+      },
+      "folder": {
+        "type": "string"
+      },
+      "notes": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "previous_topic": {
+        "type": "string"
+      },
+      "shelf_link": {
+        "properties": {
+          "folder": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "folder",
+          "path",
+          "status"
+        ],
+        "type": "object"
+      },
+      "shelves": {
+        "items": {
+          "properties": {
+            "description_length": {
+              "type": "integer"
+            },
+            "form": {
+              "enum": [
+                "shared",
+                "claude"
+              ],
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "status": {
+              "enum": [
+                "written",
+                "removed"
+              ],
+              "type": "string"
+            },
+            "topic": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "topic",
+            "form",
+            "path",
+            "description_length",
+            "status"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "skill": {
+        "type": "string"
+      },
+      "topic": {
+        "type": "string"
+      },
+      "uninstalled": {
+        "items": {
+          "properties": {
+            "folder": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "folder",
+            "path",
+            "status"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "dry_run",
+      "skill",
+      "action",
+      "topic",
+      "folder",
+      "uninstalled",
+      "shelves"
+    ],
+    "type": "object"
+  },
+  "output_description": "The skill, its topic and what happened (`action`), the shelf link, the global install links removed, and each shelf file written or removed with its description length."
+}

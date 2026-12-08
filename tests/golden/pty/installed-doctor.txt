@@ -1,0 +1,7 @@
+
+No problems found.
+
+Notes (1, they do not change the exit code):
+
+  [duplicates] shared name: beta in own, lib; the shared-name rule (R3) picks one
+

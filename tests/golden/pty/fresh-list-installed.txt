@@ -1,0 +1,6 @@
+
+No project root found (run from a git repo to see local installs).
+
+Global:
+  No skills installed globally.
+

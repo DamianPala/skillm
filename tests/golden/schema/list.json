@@ -1,0 +1,280 @@
+{
+  "args": [
+    {
+      "description": "filter by name or description",
+      "name": "query",
+      "required": false,
+      "type": "string"
+    }
+  ],
+  "confirm": false,
+  "description": "list available skills",
+  "effects": "read_only",
+  "flags": [
+    {
+      "default": false,
+      "description": "show only installed skills",
+      "name": "installed",
+      "required": false,
+      "type": "boolean"
+    }
+  ],
+  "interactive": false,
+  "name": "list",
+  "output": {
+    "properties": {
+      "project_root": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "skills": {
+        "items": {
+          "properties": {
+            "active_tokens": {
+              "type": "integer"
+            },
+            "broken": {
+              "type": "boolean"
+            },
+            "clone": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "folder": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "idle_tokens": {
+              "type": "integer"
+            },
+            "install_folders": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "enum": [
+                "skill",
+                "shelf"
+              ],
+              "type": "string"
+            },
+            "link": {
+              "enum": [
+                "clone",
+                null
+              ],
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "listing_tokens": {
+              "type": "integer"
+            },
+            "name": {
+              "type": "string"
+            },
+            "origin": {
+              "enum": [
+                "own",
+                "third-party",
+                "project"
+              ],
+              "type": "string"
+            },
+            "real_folder": {
+              "type": "boolean"
+            },
+            "rule_scan": {
+              "properties": {
+                "passed": {
+                  "type": "boolean"
+                },
+                "time": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "passed",
+                "version",
+                "time"
+              ],
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "scan": {
+              "properties": {
+                "commit": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "confirmed_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "findings": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "incomplete_reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "notes": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "result_id": {
+                  "type": "string"
+                },
+                "time": {
+                  "type": "string"
+                },
+                "verdict": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "verdict",
+                "time",
+                "confirmed_at",
+                "result_id",
+                "commit",
+                "findings",
+                "notes",
+                "incomplete_reason"
+              ],
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "scope": {
+              "enum": [
+                "global",
+                "project"
+              ],
+              "type": "string"
+            },
+            "shadowed": {
+              "type": "boolean"
+            },
+            "shelf": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "type": "string"
+            },
+            "tier": {
+              "enum": [
+                "installed",
+                "shelved",
+                "library",
+                null
+              ],
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tokens_approximate": {
+              "type": "boolean"
+            },
+            "vetted": {
+              "properties": {
+                "commit": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "folder": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "state": {
+                  "enum": [
+                    "ok",
+                    "changed",
+                    "missing",
+                    "none"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "state",
+                "commit",
+                "folder"
+              ],
+              "type": [
+                "object",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "name",
+            "origin",
+            "folder",
+            "tier",
+            "shelf",
+            "install_folders",
+            "link",
+            "description",
+            "idle_tokens",
+            "active_tokens"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "warnings": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "skills",
+      "warnings"
+    ],
+    "type": "object"
+  },
+  "output_description": "Every skill with its tier, shelf, install folders, cost and, for a library skill, its clone, vetted copy state and last scan result with findings, notes and incomplete_reason; a shadowed skill is marked. With --installed the rows are the entries of the install folders per `scope`, the shelved skills and one row of kind `shelf` per shelf; a link whose target is missing has `broken` true and cost 0. idle_tokens is the idle cost of every row; with --installed `listing_tokens` is the cost at the current tier: the idle cost when installed, the name's cost when shelved."
+}

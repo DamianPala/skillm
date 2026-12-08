@@ -1,0 +1,2113 @@
+{
+  "abbreviated-flag": {
+    "json": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "{\"project_root\": null, \"skills\": [], \"warnings\": []}\n"
+    },
+    "pipes": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "{\"project_root\": null, \"skills\": [], \"warnings\": []}\n"
+    },
+    "pty": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "{\"project_root\": null, \"skills\": [], \"warnings\": []}\n"
+    }
+  },
+  "abbreviated-flags-two": {
+    "json": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "{\"project_root\": null, \"skills\": [], \"warnings\": []}\n"
+    },
+    "pipes": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "{\"project_root\": null, \"skills\": [], \"warnings\": []}\n"
+    },
+    "pty": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "{\"project_root\": null, \"skills\": [], \"warnings\": []}\n"
+    }
+  },
+  "add-dry-run": {
+    "json": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Nothing was changed; this command has no preview yet",
+          "kind": "invalid_input",
+          "message": "skillm add: --dry-run is not supported by this command yet"
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Nothing was changed; this command has no preview yet",
+          "kind": "invalid_input",
+          "message": "skillm add: --dry-run is not supported by this command yet"
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Nothing was changed; this command has no preview yet",
+          "message": "skillm add: --dry-run is not supported by this command yet"
+        },
+        "form": "human",
+        "lines": 2
+      },
+      "stdout": ""
+    }
+  },
+  "add-not-a-folder": {
+    "json": {
+      "exit": 1,
+      "stderr": {
+        "form": "text",
+        "lines": 1,
+        "text": [
+          "ERROR: '<home>/nowhere' is not a directory"
+        ]
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 1,
+      "stderr": {
+        "form": "text",
+        "lines": 1,
+        "text": [
+          "ERROR: '<home>/nowhere' is not a directory"
+        ]
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 1,
+      "stderr": {
+        "form": "text",
+        "lines": 1,
+        "text": [
+          "ERROR: '<home>/nowhere' is not a directory"
+        ]
+      },
+      "stdout": ""
+    }
+  },
+  "apply-missing-file": {
+    "json": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "It is a JSON object: {\"skills\": {\"<name>\": {\"decision\": \"installed\"}}}",
+          "kind": "invalid_input",
+          "message": "the decisions file ~/nowhere.json does not exist; nothing was changed"
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "It is a JSON object: {\"skills\": {\"<name>\": {\"decision\": \"installed\"}}}",
+          "kind": "invalid_input",
+          "message": "the decisions file ~/nowhere.json does not exist; nothing was changed"
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "It is a JSON object: {\"skills\": {\"<name>\": {\"decision\": \"installed\"}}}",
+          "message": "the decisions file ~/nowhere.json does not exist; nothing was changed"
+        },
+        "form": "human",
+        "lines": 2
+      },
+      "stdout": ""
+    }
+  },
+  "bad-agent": {
+    "json": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm install --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "install",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm install --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "install",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm install --help` for the accepted form",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "install",
+            "--help"
+          ]
+        },
+        "form": "human",
+        "lines": 3
+      },
+      "stdout": ""
+    }
+  },
+  "bad-confirm-id": {
+    "json": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm install --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "install",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm install --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "install",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm install --help` for the accepted form",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "install",
+            "--help"
+          ]
+        },
+        "form": "human",
+        "lines": 3
+      },
+      "stdout": ""
+    }
+  },
+  "bare": {
+    "json": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "<help:root>"
+    },
+    "pipes": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "<help:root>"
+    },
+    "pty": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "<help:root>"
+    }
+  },
+  "confirm-own-skill": {
+    "json": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "kind": "precondition_failed",
+          "message": "'alpha' is not a library skill: only a third-party skill has a scan result to confirm"
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "kind": "precondition_failed",
+          "message": "'alpha' is not a library skill: only a third-party skill has a scan result to confirm"
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "message": "'alpha' is not a library skill: only a third-party skill has a scan result to confirm"
+        },
+        "form": "human",
+        "lines": 1
+      },
+      "stdout": ""
+    }
+  },
+  "doctor-clean": {
+    "json": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "{\"checks\": [{\"severity\": \"note\", \"group\": \"duplicates\", \"code\": \"shared_name\", \"message\": \"shared name: beta in own, lib; the shared-name rule (R3) picks one\", \"skill\": \"beta\", \"folder\": null, \"fix\": null}], \"problems\": 0, \"notes\": 1}\n"
+    },
+    "pipes": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "{\"checks\": [{\"severity\": \"note\", \"group\": \"duplicates\", \"code\": \"shared_name\", \"message\": \"shared name: beta in own, lib; the shared-name rule (R3) picks one\", \"skill\": \"beta\", \"folder\": null, \"fix\": null}], \"problems\": 0, \"notes\": 1}\n"
+    },
+    "pty": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "{\"checks\": [{\"severity\": \"note\", \"group\": \"duplicates\", \"code\": \"shared_name\", \"message\": \"shared name: beta in own, lib; the shared-name rule (R3) picks one\", \"skill\": \"beta\", \"folder\": null, \"fix\": null}], \"problems\": 0, \"notes\": 1}\n"
+    }
+  },
+  "doctor-problem": {
+    "json": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "context": {
+            "notes": 1,
+            "problems": 1
+          },
+          "hint": "Each problem with a fix names it; run it, then repeat `skillm doctor`",
+          "kind": "issues_found",
+          "message": "doctor found 1 problem(s)"
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": "{\"checks\": [{\"severity\": \"problem\", \"group\": \"links\", \"code\": \"broken_link\", \"message\": \"broken link: global: ~/.claude/skills/ghost\", \"skill\": \"ghost\", \"folder\": \"<home>/.claude/skills/ghost\", \"fix\": [\"skillm\", \"uninstall\", \"ghost\"]}, {\"severity\": \"note\", \"group\": \"duplicates\", \"code\": \"shared_name\", \"message\": \"shared name: beta in own, lib; the shared-name rule (R3) picks one\", \"skill\": \"beta\", \"folder\": null, \"fix\": null}], \"problems\": 1, \"notes\": 1}\n"
+    },
+    "pipes": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "context": {
+            "notes": 1,
+            "problems": 1
+          },
+          "hint": "Each problem with a fix names it; run it, then repeat `skillm doctor`",
+          "kind": "issues_found",
+          "message": "doctor found 1 problem(s)"
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": "{\"checks\": [{\"severity\": \"problem\", \"group\": \"links\", \"code\": \"broken_link\", \"message\": \"broken link: global: ~/.claude/skills/ghost\", \"skill\": \"ghost\", \"folder\": \"<home>/.claude/skills/ghost\", \"fix\": [\"skillm\", \"uninstall\", \"ghost\"]}, {\"severity\": \"note\", \"group\": \"duplicates\", \"code\": \"shared_name\", \"message\": \"shared name: beta in own, lib; the shared-name rule (R3) picks one\", \"skill\": \"beta\", \"folder\": null, \"fix\": null}], \"problems\": 1, \"notes\": 1}\n"
+    },
+    "pty": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Each problem with a fix names it; run it, then repeat `skillm doctor`",
+          "message": "doctor found 1 problem(s)"
+        },
+        "form": "human",
+        "lines": 2
+      },
+      "stdout": "{\"checks\": [{\"severity\": \"problem\", \"group\": \"links\", \"code\": \"broken_link\", \"message\": \"broken link: global: ~/.claude/skills/ghost\", \"skill\": \"ghost\", \"folder\": \"<home>/.claude/skills/ghost\", \"fix\": [\"skillm\", \"uninstall\", \"ghost\"]}, {\"severity\": \"note\", \"group\": \"duplicates\", \"code\": \"shared_name\", \"message\": \"shared name: beta in own, lib; the shared-name rule (R3) picks one\", \"skill\": \"beta\", \"folder\": null, \"fix\": null}], \"problems\": 1, \"notes\": 1}\n"
+    }
+  },
+  "flag-of-another-command": {
+    "json": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm --help` for the accepted form",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "--help"
+          ]
+        },
+        "form": "human",
+        "lines": 3
+      },
+      "stdout": ""
+    }
+  },
+  "help": {
+    "json": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "<help:root>"
+    },
+    "pipes": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "<help:root>"
+    },
+    "pty": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "<help:root>"
+    }
+  },
+  "info-unknown": {
+    "json": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "kind": "not_found",
+          "message": "'nosuch' not found. Run 'skillm list' to see available.",
+          "next": [
+            "skillm",
+            "list"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "kind": "not_found",
+          "message": "'nosuch' not found. Run 'skillm list' to see available.",
+          "next": [
+            "skillm",
+            "list"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "message": "'nosuch' not found. Run 'skillm list' to see available.",
+          "next": [
+            "skillm",
+            "list"
+          ]
+        },
+        "form": "human",
+        "lines": 2
+      },
+      "stdout": ""
+    }
+  },
+  "install-dry-run": {
+    "json": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "{\"scope\": \"global\", \"dry_run\": true, \"skills\": [{\"skill\": \"alpha\", \"ok\": true, \"links\": [{\"folder\": \"<home>/.claude/skills\", \"path\": \"<home>/.claude/skills/alpha\", \"status\": \"would_install\"}, {\"folder\": \"<home>/.agents/skills\", \"path\": \"<home>/.agents/skills/alpha\", \"status\": \"would_install\"}], \"target\": \"<home>/.agents/sources/own/alpha\"}], \"failed\": 0}\n"
+    },
+    "pipes": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "{\"scope\": \"global\", \"dry_run\": true, \"skills\": [{\"skill\": \"alpha\", \"ok\": true, \"links\": [{\"folder\": \"<home>/.claude/skills\", \"path\": \"<home>/.claude/skills/alpha\", \"status\": \"would_install\"}, {\"folder\": \"<home>/.agents/skills\", \"path\": \"<home>/.agents/skills/alpha\", \"status\": \"would_install\"}], \"target\": \"<home>/.agents/sources/own/alpha\"}], \"failed\": 0}\n"
+    },
+    "pty": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "{\"scope\": \"global\", \"dry_run\": true, \"skills\": [{\"skill\": \"alpha\", \"ok\": true, \"links\": [{\"folder\": \"<home>/.claude/skills\", \"path\": \"<home>/.claude/skills/alpha\", \"status\": \"would_install\"}, {\"folder\": \"<home>/.agents/skills\", \"path\": \"<home>/.agents/skills/alpha\", \"status\": \"would_install\"}], \"target\": \"<home>/.agents/sources/own/alpha\"}], \"failed\": 0}\n"
+    }
+  },
+  "install-library-without-yes": {
+    "json": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "action": "user",
+          "context": {
+            "cost": "1 of 1 skill(s) need a paid model scan (OpenRouter, the owner's key)",
+            "would_change": [
+              "delta (from lib): needs a paid model scan"
+            ]
+          },
+          "hint": "ask the owner in this conversation before re-running with `--yes`",
+          "kind": "confirmation_required",
+          "message": "install needs the owner's yes: 1 of 1 skill(s) need a paid model scan (OpenRouter, the owner's key) (would change: delta (from lib): needs a paid model scan)"
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "action": "user",
+          "context": {
+            "cost": "1 of 1 skill(s) need a paid model scan (OpenRouter, the owner's key)",
+            "would_change": [
+              "delta (from lib): needs a paid model scan"
+            ]
+          },
+          "hint": "ask the owner in this conversation before re-running with `--yes`",
+          "kind": "confirmation_required",
+          "message": "install needs the owner's yes: 1 of 1 skill(s) need a paid model scan (OpenRouter, the owner's key) (would change: delta (from lib): needs a paid model scan)"
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "ask the owner in this conversation before re-running with `--yes`",
+          "message": "install needs the owner's yes: 1 of 1 skill(s) need a paid model scan (OpenRouter, the owner's key) (would change: delta (from lib): needs a paid model scan)"
+        },
+        "form": "human",
+        "lines": 2
+      },
+      "stdout": ""
+    }
+  },
+  "install-unknown": {
+    "json": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "kind": "not_found",
+          "message": "'nosuch' not found. Run 'skillm list' to see available.",
+          "next": [
+            "skillm",
+            "list"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": "{\"scope\": \"global\", \"dry_run\": false, \"skills\": [{\"skill\": \"nosuch\", \"ok\": false, \"links\": [], \"error\": {\"kind\": \"not_found\", \"message\": \"'nosuch' not found. Run 'skillm list' to see available.\"}}], \"failed\": 1}\n"
+    },
+    "pipes": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "kind": "not_found",
+          "message": "'nosuch' not found. Run 'skillm list' to see available.",
+          "next": [
+            "skillm",
+            "list"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": "{\"scope\": \"global\", \"dry_run\": false, \"skills\": [{\"skill\": \"nosuch\", \"ok\": false, \"links\": [], \"error\": {\"kind\": \"not_found\", \"message\": \"'nosuch' not found. Run 'skillm list' to see available.\"}}], \"failed\": 1}\n"
+    },
+    "pty": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "message": "'nosuch' not found. Run 'skillm list' to see available.",
+          "next": [
+            "skillm",
+            "list"
+          ]
+        },
+        "form": "human",
+        "lines": 2
+      },
+      "stdout": "{\"scope\": \"global\", \"dry_run\": false, \"skills\": [{\"skill\": \"nosuch\", \"ok\": false, \"links\": [], \"error\": {\"kind\": \"not_found\", \"message\": \"'nosuch' not found. Run 'skillm list' to see available.\"}}], \"failed\": 1}\n"
+    }
+  },
+  "missing-agent-value": {
+    "json": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm install --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "install",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm install --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "install",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm install --help` for the accepted form",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "install",
+            "--help"
+          ]
+        },
+        "form": "human",
+        "lines": 3
+      },
+      "stdout": ""
+    }
+  },
+  "missing-argument": {
+    "json": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm install --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "install",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm install --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "install",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm install --help` for the accepted form",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "install",
+            "--help"
+          ]
+        },
+        "form": "human",
+        "lines": 3
+      },
+      "stdout": ""
+    }
+  },
+  "missing-argument-add": {
+    "json": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm add --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "add",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm add --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "add",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm add --help` for the accepted form",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "add",
+            "--help"
+          ]
+        },
+        "form": "human",
+        "lines": 3
+      },
+      "stdout": ""
+    }
+  },
+  "missing-argument-apply": {
+    "json": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm apply --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "apply",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm apply --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "apply",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm apply --help` for the accepted form",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "apply",
+            "--help"
+          ]
+        },
+        "form": "human",
+        "lines": 3
+      },
+      "stdout": ""
+    }
+  },
+  "missing-argument-info": {
+    "json": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm info --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "info",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm info --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "info",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm info --help` for the accepted form",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "info",
+            "--help"
+          ]
+        },
+        "form": "human",
+        "lines": 3
+      },
+      "stdout": ""
+    }
+  },
+  "missing-argument-path": {
+    "json": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm path --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "path",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm path --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "path",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm path --help` for the accepted form",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "path",
+            "--help"
+          ]
+        },
+        "form": "human",
+        "lines": 3
+      },
+      "stdout": ""
+    }
+  },
+  "missing-flag-value": {
+    "json": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm list --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "list",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm list --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "list",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm list --help` for the accepted form",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "list",
+            "--help"
+          ]
+        },
+        "form": "human",
+        "lines": 3
+      },
+      "stdout": ""
+    }
+  },
+  "missing-required-flag": {
+    "json": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm shelve --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "shelve",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm shelve --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "shelve",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm shelve --help` for the accepted form",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "shelve",
+            "--help"
+          ]
+        },
+        "form": "human",
+        "lines": 3
+      },
+      "stdout": ""
+    }
+  },
+  "path-library-not-installed": {
+    "json": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "action": "user",
+          "context": {
+            "skill": "delta"
+          },
+          "hint": "It scans the skill first and needs the owner's yes (never pass --yes before the owner says yes)",
+          "kind": "not_installed",
+          "message": "'delta' is a library skill that is neither installed nor shelved, so it has no vetted copy: run `skillm install delta`",
+          "next": [
+            "skillm",
+            "install",
+            "delta"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "action": "user",
+          "context": {
+            "skill": "delta"
+          },
+          "hint": "It scans the skill first and needs the owner's yes (never pass --yes before the owner says yes)",
+          "kind": "not_installed",
+          "message": "'delta' is a library skill that is neither installed nor shelved, so it has no vetted copy: run `skillm install delta`",
+          "next": [
+            "skillm",
+            "install",
+            "delta"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "It scans the skill first and needs the owner's yes (never pass --yes before the owner says yes)",
+          "message": "'delta' is a library skill that is neither installed nor shelved, so it has no vetted copy: run `skillm install delta`",
+          "next": [
+            "skillm",
+            "install",
+            "delta"
+          ]
+        },
+        "form": "human",
+        "lines": 3
+      },
+      "stdout": ""
+    }
+  },
+  "path-ok": {
+    "json": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "{\"name\": \"alpha\", \"path\": \"<home>/.agents/sources/own/alpha\", \"origin\": \"own\"}\n"
+    },
+    "pipes": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "<home>/.agents/sources/own/alpha\n"
+    },
+    "pty": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "<home>/.agents/sources/own/alpha\n"
+    }
+  },
+  "path-unknown": {
+    "json": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "kind": "not_found",
+          "message": "'nope' not found. Run 'skillm list' to see available.",
+          "next": [
+            "skillm",
+            "list"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "kind": "not_found",
+          "message": "'nope' not found. Run 'skillm list' to see available.",
+          "next": [
+            "skillm",
+            "list"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "message": "'nope' not found. Run 'skillm list' to see available.",
+          "next": [
+            "skillm",
+            "list"
+          ]
+        },
+        "form": "human",
+        "lines": 2
+      },
+      "stdout": ""
+    }
+  },
+  "path-unknown-repo": {
+    "json": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "kind": "not_found",
+          "message": "'alpha' not found in 'nosuch'. Available in: own"
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "kind": "not_found",
+          "message": "'alpha' not found in 'nosuch'. Available in: own"
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "message": "'alpha' not found in 'nosuch'. Available in: own"
+        },
+        "form": "human",
+        "lines": 1
+      },
+      "stdout": ""
+    }
+  },
+  "query-after-double-dash": {
+    "json": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "{\"skills\": [], \"warnings\": []}\n"
+    },
+    "pipes": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "{\"skills\": [], \"warnings\": []}\n"
+    },
+    "pty": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "{\"skills\": [], \"warnings\": []}\n"
+    }
+  },
+  "remove-dry-run": {
+    "json": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Nothing was changed; this command has no preview yet",
+          "kind": "invalid_input",
+          "message": "skillm remove: --dry-run is not supported by this command yet"
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Nothing was changed; this command has no preview yet",
+          "kind": "invalid_input",
+          "message": "skillm remove: --dry-run is not supported by this command yet"
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Nothing was changed; this command has no preview yet",
+          "message": "skillm remove: --dry-run is not supported by this command yet"
+        },
+        "form": "human",
+        "lines": 2
+      },
+      "stdout": ""
+    }
+  },
+  "remove-unknown": {
+    "json": {
+      "exit": 1,
+      "stderr": {
+        "form": "text",
+        "lines": 1,
+        "text": [
+          "ERROR: 'nosuch' not found in the sources folder or the library"
+        ]
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 1,
+      "stderr": {
+        "form": "text",
+        "lines": 1,
+        "text": [
+          "ERROR: 'nosuch' not found in the sources folder or the library"
+        ]
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 1,
+      "stderr": {
+        "form": "text",
+        "lines": 1,
+        "text": [
+          "ERROR: 'nosuch' not found in the sources folder or the library"
+        ]
+      },
+      "stdout": ""
+    }
+  },
+  "schema-of-schema": {
+    "json": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm schema` to list the command paths",
+          "kind": "invalid_input",
+          "message": "schema: unknown command path 'schema'",
+          "next": [
+            "skillm",
+            "schema"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm schema` to list the command paths",
+          "kind": "invalid_input",
+          "message": "schema: unknown command path 'schema'",
+          "next": [
+            "skillm",
+            "schema"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm schema` to list the command paths",
+          "message": "schema: unknown command path 'schema'",
+          "next": [
+            "skillm",
+            "schema"
+          ]
+        },
+        "form": "human",
+        "lines": 3
+      },
+      "stdout": ""
+    }
+  },
+  "schema-two-words": {
+    "json": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm schema` to list the command paths",
+          "kind": "invalid_input",
+          "message": "schema: unknown command path 'list extra'",
+          "next": [
+            "skillm",
+            "schema"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm schema` to list the command paths",
+          "kind": "invalid_input",
+          "message": "schema: unknown command path 'list extra'",
+          "next": [
+            "skillm",
+            "schema"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm schema` to list the command paths",
+          "message": "schema: unknown command path 'list extra'",
+          "next": [
+            "skillm",
+            "schema"
+          ]
+        },
+        "form": "human",
+        "lines": 3
+      },
+      "stdout": ""
+    }
+  },
+  "schema-unknown": {
+    "json": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm schema` to list the command paths",
+          "kind": "invalid_input",
+          "message": "schema: unknown command path 'nope'",
+          "next": [
+            "skillm",
+            "schema"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm schema` to list the command paths",
+          "kind": "invalid_input",
+          "message": "schema: unknown command path 'nope'",
+          "next": [
+            "skillm",
+            "schema"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm schema` to list the command paths",
+          "message": "schema: unknown command path 'nope'",
+          "next": [
+            "skillm",
+            "schema"
+          ]
+        },
+        "form": "human",
+        "lines": 3
+      },
+      "stdout": ""
+    }
+  },
+  "shelve-unknown": {
+    "json": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "kind": "not_found",
+          "message": "'nosuch' not found. Run 'skillm list' to see available.",
+          "next": [
+            "skillm",
+            "list"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "kind": "not_found",
+          "message": "'nosuch' not found. Run 'skillm list' to see available.",
+          "next": [
+            "skillm",
+            "list"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "message": "'nosuch' not found. Run 'skillm list' to see available.",
+          "next": [
+            "skillm",
+            "list"
+          ]
+        },
+        "form": "human",
+        "lines": 2
+      },
+      "stdout": ""
+    }
+  },
+  "skills-dir-missing-folder": {
+    "json": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "kind": "not_found",
+          "message": "'alpha' not found. Run 'skillm list' to see available.",
+          "next": [
+            "skillm",
+            "list"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "kind": "not_found",
+          "message": "'alpha' not found. Run 'skillm list' to see available.",
+          "next": [
+            "skillm",
+            "list"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "message": "'alpha' not found. Run 'skillm list' to see available.",
+          "next": [
+            "skillm",
+            "list"
+          ]
+        },
+        "form": "human",
+        "lines": 2
+      },
+      "stdout": ""
+    }
+  },
+  "uninstall-not-installed": {
+    "json": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "{\"scope\": \"global\", \"dry_run\": false, \"skills\": [{\"skill\": \"alpha\", \"ok\": true, \"links\": [{\"folder\": \"<home>/.claude/skills\", \"path\": \"<home>/.claude/skills/alpha\", \"status\": \"absent\"}, {\"folder\": \"<home>/.agents/skills\", \"path\": \"<home>/.agents/skills/alpha\", \"status\": \"absent\"}]}], \"failed\": 0}\n"
+    },
+    "pipes": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "{\"scope\": \"global\", \"dry_run\": false, \"skills\": [{\"skill\": \"alpha\", \"ok\": true, \"links\": [{\"folder\": \"<home>/.claude/skills\", \"path\": \"<home>/.claude/skills/alpha\", \"status\": \"absent\"}, {\"folder\": \"<home>/.agents/skills\", \"path\": \"<home>/.agents/skills/alpha\", \"status\": \"absent\"}]}], \"failed\": 0}\n"
+    },
+    "pty": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "{\"scope\": \"global\", \"dry_run\": false, \"skills\": [{\"skill\": \"alpha\", \"ok\": true, \"links\": [{\"folder\": \"<home>/.claude/skills\", \"path\": \"<home>/.claude/skills/alpha\", \"status\": \"absent\"}, {\"folder\": \"<home>/.agents/skills\", \"path\": \"<home>/.agents/skills/alpha\", \"status\": \"absent\"}]}], \"failed\": 0}\n"
+    }
+  },
+  "unknown-command": {
+    "json": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm --help` for the accepted form",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "--help"
+          ]
+        },
+        "form": "human",
+        "lines": 3
+      },
+      "stdout": ""
+    }
+  },
+  "unknown-dashboard-flag": {
+    "json": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm --help` for the accepted form",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "--help"
+          ]
+        },
+        "form": "human",
+        "lines": 3
+      },
+      "stdout": ""
+    }
+  },
+  "unknown-flag": {
+    "json": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 2,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Run `skillm --help` for the accepted form",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "--help"
+          ]
+        },
+        "form": "human",
+        "lines": 3
+      },
+      "stdout": ""
+    }
+  },
+  "unshelve-unknown": {
+    "json": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Shelved skills show in `skillm list --installed`",
+          "kind": "not_found",
+          "message": "'nosuch' is not on a shelf"
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Shelved skills show in `skillm list --installed`",
+          "kind": "not_found",
+          "message": "'nosuch' is not on a shelf"
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "Shelved skills show in `skillm list --installed`",
+          "message": "'nosuch' is not on a shelf"
+        },
+        "form": "human",
+        "lines": 2
+      },
+      "stdout": ""
+    }
+  },
+  "update-unknown": {
+    "json": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "`skillm list` shows the skills and their clones",
+          "kind": "not_found",
+          "message": "'nosuch' not found in the library"
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pipes": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "`skillm list` shows the skills and their clones",
+          "kind": "not_found",
+          "message": "'nosuch' not found in the library"
+        },
+        "form": "object",
+        "lines": 1
+      },
+      "stdout": ""
+    },
+    "pty": {
+      "exit": 1,
+      "stderr": {
+        "before": [],
+        "error": {
+          "hint": "`skillm list` shows the skills and their clones",
+          "message": "'nosuch' not found in the library"
+        },
+        "form": "human",
+        "lines": 2
+      },
+      "stdout": ""
+    }
+  },
+  "verbose-list": {
+    "json": {
+      "exit": 0,
+      "stderr": {
+        "form": "text",
+        "lines": 1,
+        "text": [
+          "DEBUG: Duplicate 'beta' at <home>/.agents/_skillm/library/lib/beta, shadowed by <home>/.agents/sources/own/beta"
+        ]
+      },
+      "stdout": "{\"skills\": [{\"name\": \"alpha\", \"origin\": \"own\", \"source\": \"own\", \"folder\": \"<home>/.agents/sources/own/alpha\", \"tier\": \"library\", \"shelf\": null, \"install_folders\": [], \"description\": \"Own skill alpha\", \"idle_tokens\": 5, \"active_tokens\": 14, \"tokens_approximate\": false, \"shadowed\": false, \"link\": null, \"clone\": null, \"vetted\": null, \"scan\": null, \"rule_scan\": null}], \"warnings\": []}\n"
+    },
+    "pipes": {
+      "exit": 0,
+      "stderr": {
+        "form": "text",
+        "lines": 1,
+        "text": [
+          "DEBUG: Duplicate 'beta' at <home>/.agents/_skillm/library/lib/beta, shadowed by <home>/.agents/sources/own/beta"
+        ]
+      },
+      "stdout": "{\"skills\": [{\"name\": \"alpha\", \"origin\": \"own\", \"source\": \"own\", \"folder\": \"<home>/.agents/sources/own/alpha\", \"tier\": \"library\", \"shelf\": null, \"install_folders\": [], \"description\": \"Own skill alpha\", \"idle_tokens\": 5, \"active_tokens\": 14, \"tokens_approximate\": false, \"shadowed\": false, \"link\": null, \"clone\": null, \"vetted\": null, \"scan\": null, \"rule_scan\": null}], \"warnings\": []}\n"
+    },
+    "pty": {
+      "exit": 0,
+      "stderr": {
+        "form": "text",
+        "lines": 1,
+        "text": [
+          "DEBUG: Duplicate 'beta' at <home>/.agents/_skillm/library/lib/beta, shadowed by <home>/.agents/sources/own/beta"
+        ]
+      },
+      "stdout": "{\"skills\": [{\"name\": \"alpha\", \"origin\": \"own\", \"source\": \"own\", \"folder\": \"<home>/.agents/sources/own/alpha\", \"tier\": \"library\", \"shelf\": null, \"install_folders\": [], \"description\": \"Own skill alpha\", \"idle_tokens\": 5, \"active_tokens\": 14, \"tokens_approximate\": false, \"shadowed\": false, \"link\": null, \"clone\": null, \"vetted\": null, \"scan\": null, \"rule_scan\": null}], \"warnings\": []}\n"
+    }
+  },
+  "version": {
+    "json": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "skillm 0.1.0\n"
+    },
+    "pipes": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "skillm 0.1.0\n"
+    },
+    "pty": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "skillm 0.1.0\n"
+    }
+  },
+  "version-short": {
+    "json": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "skillm 0.1.0\n"
+    },
+    "pipes": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "skillm 0.1.0\n"
+    },
+    "pty": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "skillm 0.1.0\n"
+    }
+  },
+  "yes-on-a-read-only-command": {
+    "json": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "{\"name\": \"alpha\", \"skill\": {\"name\": \"alpha\", \"origin\": \"own\", \"source\": \"own\", \"folder\": \"<home>/.agents/sources/own/alpha\", \"tier\": \"library\", \"shelf\": null, \"install_folders\": [], \"description\": \"Own skill alpha\", \"idle_tokens\": 5, \"active_tokens\": 14, \"tokens_approximate\": false, \"shadowed\": false, \"link\": null, \"clone\": null, \"vetted\": null, \"scan\": null, \"rule_scan\": null, \"helpers\": [], \"frontmatter\": [], \"repo_url\": null, \"repo_origin\": null}, \"also\": [], \"warnings\": []}\n"
+    },
+    "pipes": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "{\"name\": \"alpha\", \"skill\": {\"name\": \"alpha\", \"origin\": \"own\", \"source\": \"own\", \"folder\": \"<home>/.agents/sources/own/alpha\", \"tier\": \"library\", \"shelf\": null, \"install_folders\": [], \"description\": \"Own skill alpha\", \"idle_tokens\": 5, \"active_tokens\": 14, \"tokens_approximate\": false, \"shadowed\": false, \"link\": null, \"clone\": null, \"vetted\": null, \"scan\": null, \"rule_scan\": null, \"helpers\": [], \"frontmatter\": [], \"repo_url\": null, \"repo_origin\": null}, \"also\": [], \"warnings\": []}\n"
+    },
+    "pty": {
+      "exit": 0,
+      "stderr": {
+        "form": "empty",
+        "lines": 0
+      },
+      "stdout": "{\"name\": \"alpha\", \"skill\": {\"name\": \"alpha\", \"origin\": \"own\", \"source\": \"own\", \"folder\": \"<home>/.agents/sources/own/alpha\", \"tier\": \"library\", \"shelf\": null, \"install_folders\": [], \"description\": \"Own skill alpha\", \"idle_tokens\": 5, \"active_tokens\": 14, \"tokens_approximate\": false, \"shadowed\": false, \"link\": null, \"clone\": null, \"vetted\": null, \"scan\": null, \"rule_scan\": null, \"helpers\": [], \"frontmatter\": [], \"repo_url\": null, \"repo_origin\": null}, \"also\": [], \"warnings\": []}\n"
+    }
+  }
+}

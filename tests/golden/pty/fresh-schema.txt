@@ -1,0 +1,131 @@
+{
+  "schema_version": "1",
+  "tool_version": "0.1.0",
+  "conformance": {
+    "name": "cli-design-standard",
+    "standard": "0.2.0-draft.12",
+    "extensions": []
+  },
+  "global_flags": [
+    {
+      "name": "json",
+      "description": "Print the result as one JSON document on stdout and errors as one JSON object on the last stderr line",
+      "type": "boolean",
+      "required": false,
+      "default": false
+    },
+    {
+      "name": "yes",
+      "description": "Confirm a command that needs the owner's yes; an agent asks the owner in the conversation before passing it",
+      "type": "boolean",
+      "required": false,
+      "default": false
+    },
+    {
+      "name": "dry-run",
+      "description": "Say what the command would do and change nothing; read-only commands ignore it",
+      "type": "boolean",
+      "required": false,
+      "default": false
+    },
+    {
+      "name": "verbose",
+      "aliases": [
+        "v"
+      ],
+      "description": "Print debug diagnostics on stderr",
+      "type": "boolean",
+      "required": false,
+      "default": false
+    },
+    {
+      "name": "skills-dir",
+      "description": "Override the sources folder (default: ~/.agents/sources)",
+      "type": "string",
+      "required": false
+    }
+  ],
+  "format_defaults": {
+    "tty": "text",
+    "non_tty": "json"
+  },
+  "exit_codes": {
+    "0": "success",
+    "1": "failure",
+    "2": "usage error"
+  },
+  "commands": [
+    {
+      "name": "add",
+      "description": "add skill repo or single skill to library. Retained, outside the conformance claim: text output only until its slice rewrites it to the standard",
+      "effects": "non_idempotent",
+      "conforming": false
+    },
+    {
+      "name": "apply",
+      "description": "show, or with --go make, the tier changes of a decisions file",
+      "effects": "idempotent"
+    },
+    {
+      "name": "confirm",
+      "description": "confirm the last stored warn or incomplete scan of a skill",
+      "effects": "idempotent"
+    },
+    {
+      "name": "dashboard",
+      "description": "serve the dashboard page on this machine (--json prints the Review rows)",
+      "effects": "read_only"
+    },
+    {
+      "name": "doctor",
+      "description": "report problems and notes about skills and folders",
+      "effects": "read_only"
+    },
+    {
+      "name": "info",
+      "description": "show skill details",
+      "effects": "read_only"
+    },
+    {
+      "name": "install",
+      "description": "install skills",
+      "effects": "idempotent"
+    },
+    {
+      "name": "list",
+      "description": "list available skills",
+      "effects": "read_only"
+    },
+    {
+      "name": "path",
+      "description": "print the folder of a skill (never scans; a library skill only when installed or shelved)",
+      "effects": "read_only"
+    },
+    {
+      "name": "remove",
+      "description": "remove from library. Retained, outside the conformance claim: text output only until its slice rewrites it to the standard",
+      "effects": "non_idempotent",
+      "conforming": false
+    },
+    {
+      "name": "shelve",
+      "description": "put a skill on a topic shelf",
+      "effects": "idempotent"
+    },
+    {
+      "name": "uninstall",
+      "description": "uninstall skills",
+      "effects": "idempotent"
+    },
+    {
+      "name": "unshelve",
+      "description": "take a skill off its shelf",
+      "effects": "idempotent"
+    },
+    {
+      "name": "update",
+      "description": "fetch library clones and re-scan the skills that changed",
+      "effects": "idempotent"
+    }
+  ]
+}

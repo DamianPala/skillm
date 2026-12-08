@@ -1,0 +1,222 @@
+{
+  "args": [],
+  "confirm": false,
+  "description": "serve the dashboard page on this machine (--json prints the Review rows)",
+  "effects": "read_only",
+  "exit_codes": {
+    "1": "failure: the skillm folder or the library is a link, or Ctrl+C was pressed three times after 30 s of waiting for a change that is running"
+  },
+  "flags": [
+    {
+      "default": false,
+      "description": "send the model scans the page starts to OpenRouter's EU endpoint",
+      "name": "eu",
+      "required": false,
+      "type": "boolean"
+    },
+    {
+      "default": false,
+      "description": "read every session file again instead of using the usage cache",
+      "name": "no-cache",
+      "required": false,
+      "type": "boolean"
+    }
+  ],
+  "format_defaults": {
+    "non_tty": "text",
+    "tty": "text"
+  },
+  "interactive": false,
+  "name": "dashboard",
+  "output": {
+    "properties": {
+      "generated_at": {
+        "type": "string"
+      },
+      "rows": {
+        "items": {
+          "properties": {
+            "broken": {
+              "type": "boolean"
+            },
+            "conflict": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "folder": {
+              "type": "string"
+            },
+            "idle_tokens": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "install_folders": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "installed_at": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "installer": {
+              "properties": {
+                "evidence": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "evidence"
+              ],
+              "type": "object"
+            },
+            "last_used": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "leftover": {
+              "type": "boolean"
+            },
+            "leftover_folders": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "name": {
+              "type": "string"
+            },
+            "note": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "origin": {
+              "enum": [
+                "own",
+                "third-party",
+                "project"
+              ],
+              "type": "string"
+            },
+            "real_folder": {
+              "type": "boolean"
+            },
+            "shared_with": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "shelf": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "state": {
+              "enum": [
+                "new",
+                "active",
+                "dormant",
+                "unused"
+              ],
+              "type": "string"
+            },
+            "suggestion": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tier": {
+              "enum": [
+                "installed",
+                "shelved",
+                "library",
+                "leftover"
+              ],
+              "type": "string"
+            },
+            "tokens": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "uses": {
+              "properties": {
+                "claude": {
+                  "type": "integer"
+                },
+                "codex": {
+                  "type": "integer"
+                },
+                "total": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "claude",
+                "codex",
+                "total"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "name",
+            "tier",
+            "state",
+            "uses",
+            "tokens",
+            "installer",
+            "note"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "usage": {
+        "type": "object"
+      },
+      "warnings": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "generated_at",
+      "usage",
+      "rows",
+      "warnings"
+    ],
+    "type": "object"
+  },
+  "output_description": "With --json: the Review tab's rows (R24) and the page header's usage figures (R25b), as one document; nothing is served. Without --json the command serves the page on 127.0.0.1 at a free port, prints its address with a secret token as one line, and runs until the page's Done control or Ctrl+C, then exits 0; the tier changes the owner clicks are made and logged by the page, not by this call. --eu sends the model scans the page starts to OpenRouter's EU endpoint (R10e). Every value from a skill or a log is plain text."
+}

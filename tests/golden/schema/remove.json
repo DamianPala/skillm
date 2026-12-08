@@ -1,0 +1,21 @@
+{
+  "args": [
+    {
+      "description": "repo/folder name in library/",
+      "name": "name",
+      "required": true,
+      "type": "string"
+    }
+  ],
+  "confirm": false,
+  "conforming": false,
+  "description": "remove from library. Retained, outside the conformance claim: text output only until its slice rewrites it to the standard",
+  "effects": "non_idempotent",
+  "flags": [],
+  "format_defaults": {
+    "non_tty": "text",
+    "tty": "text"
+  },
+  "interactive": false,
+  "name": "remove"
+}

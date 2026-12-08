@@ -1,0 +1,19 @@
+usage: skillm remove [-h] [--json] [--yes] [--dry-run] [--verbose]
+                     [--skills-dir SKILLS_DIR]
+                     name
+
+positional arguments:
+  name                  repo/folder name in library/
+
+options:
+  -h, --help            show this help message and exit
+  --json                Print the result as one JSON document on stdout and
+                        errors as one JSON object on the last stderr line
+  --yes                 Confirm a command that needs the owner's yes; an agent
+                        asks the owner in the conversation before passing it
+  --dry-run             Say what the command would do and change nothing;
+                        read-only commands ignore it
+  --verbose, -v         Print debug diagnostics on stderr
+  --skills-dir SKILLS_DIR
+                        Override the sources folder (default:
+                        ~/.agents/sources)

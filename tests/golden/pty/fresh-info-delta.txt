@@ -1,0 +1,11 @@
+
+Name: delta
+
+  Tier:        library
+  Installed:   no
+  Source:      third-party (lib)
+  Description: Library skill delta
+  Tokens:      ~6 idle / ~15 active
+  Path:        ~/.agents/_skillm/library/lib/delta
+  Vetted copy: none
+

@@ -1,0 +1,102 @@
+usage: skillm [-h] [-V] [--json] [--yes] [--dry-run] [--verbose]
+              [--skills-dir SKILLS_DIR]
+              {path,list,info,install,confirm,uninstall,shelve,unshelve,add,remove,update,apply,doctor,schema,dashboard} ...
+
+Skill manager for AI coding agents.
+
+positional arguments:
+  {path,list,info,install,confirm,uninstall,shelve,unshelve,add,remove,update,apply,doctor,schema,dashboard}
+    path                print the folder of a skill (never scans; a library
+                        skill only when installed or shelved)
+    list                list available skills
+    info                show skill details
+    install             install skills
+    confirm             confirm the last stored warn or incomplete scan of a
+                        skill
+    uninstall           uninstall skills
+    shelve              put a skill on a topic shelf
+    unshelve            take a skill off its shelf
+    add                 add skill repo or single skill to library
+    remove              remove from library
+    update              fetch library clones and re-scan the skills that
+                        changed
+    apply               show, or with --go make, the tier changes of a
+                        decisions file
+    doctor              report problems and notes about skills and folders
+    schema              print the command index or one command's contract as
+                        JSON
+    dashboard           serve the dashboard page on this machine (--json
+                        prints the Review rows)
+
+options:
+  -h, --help            show this help message and exit
+  -V, --version         show program's version number and exit
+  --json                Print the result as one JSON document on stdout and
+                        errors as one JSON object on the last stderr line
+  --yes                 Confirm a command that needs the owner's yes; an agent
+                        asks the owner in the conversation before passing it
+  --dry-run             Say what the command would do and change nothing;
+                        read-only commands ignore it
+  --verbose, -v         Print debug diagnostics on stderr
+  --skills-dir SKILLS_DIR
+                        Override the sources folder (default:
+                        ~/.agents/sources)
+
+Library warning:
+  The library holds untrusted third-party skills. An agent must not open their
+  files: it reaches them only through skillm (list, info, path). install,
+  shelve and confirm need the owner's yes before --yes. Without --yes they only
+  say what they would do, and an agent must ask the owner in this conversation
+  before re-running with --yes.
+
+Discovery:
+  path SKILL                Print the skill's folder (one line; never scans)
+  list [QUERY]              List available skills, optionally filter
+  list --installed          Show installed skills (global, and the project's)
+  info SKILL                Show skill details, with a library skill's scan result
+
+Install (default: global; --project for the project root):
+  install SKILL [...]       Install skills (library skills pass both scans first
+                            and need --yes)
+  install --from REPO SKILL Disambiguate when skill exists in multiple repos
+  install --confirm --yes   Also confirm the stored warn or incomplete result
+  confirm SKILL             Confirm a skill's last stored warn or incomplete scan
+  install --agent NAME ...  Also write one more harness's skills folder
+  uninstall SKILL [...]     Uninstall skills (same scope rule)
+
+Shelves (global only; a shelf lists skills by name, one generated skill per topic):
+  shelve SKILL --shelf TOPIC [--hint TEXT] [--about TEXT] [--from REPO]
+                            Put a skill on the topic's shelf (uninstalls it)
+  unshelve SKILL            Take a skill off its shelf
+
+Decisions:
+  apply FILE [--go]         Show, or with --go make, the tier changes of a decisions file
+
+Library:
+  add SOURCE                Add skill repo to library (git URL, owner/repo, local path)
+  remove NAME               Remove repo from library
+  update [NAME]             Update git-based library repos
+
+Dashboard:
+  dashboard                 Serve the page on this machine (prints its address with a
+                            secret token; Done in the page or Ctrl+C stops it)
+  dashboard --eu            Send the model scans the page starts to the EU endpoint
+  dashboard --json          Print the Review tab's rows and usage header as JSON
+  dashboard --no-cache      Read every session file again, not the usage cache
+
+Infrastructure:
+  doctor                    Diagnose issues (--json prints its result as JSON)
+  schema [COMMAND]          Print the command index or one command's contract as JSON
+
+Output:
+  Text at a terminal; every command with a JSON result prints it when stdout is not a
+  terminal (`path` still prints its one line), and --json asks for it at a terminal.
+  An error is one JSON object on the last stderr line when --json is set or
+  stderr is not a terminal. Commands outside the standard's conformance claim
+  (see `skillm schema`) still print text under --json.
+  Exit codes: 0 success, 1 failure, 2 usage error.
+
+Introspection:
+  skillm schema             JSON index of every command, with the conformance claim
+  skillm schema COMMAND     JSON contract of one command
+  skillm COMMAND --help     Help of one command

@@ -1,0 +1,80 @@
+{
+  "args": [],
+  "confirm": false,
+  "description": "report problems and notes about skills and folders",
+  "effects": "read_only",
+  "exit_codes": {
+    "1": "failure: at least one problem found"
+  },
+  "flags": [],
+  "interactive": false,
+  "name": "doctor",
+  "output": {
+    "properties": {
+      "checks": {
+        "items": {
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "fix": {
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "folder": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "group": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "severity": {
+              "enum": [
+                "problem",
+                "note"
+              ],
+              "type": "string"
+            },
+            "skill": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "severity",
+            "group",
+            "code",
+            "message"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "notes": {
+        "type": "integer"
+      },
+      "problems": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "checks",
+      "problems",
+      "notes"
+    ],
+    "type": "object"
+  },
+  "output_description": "Written also when problems are found: the call then exits 1 with the error kind issues_found. Notes do not change the exit code; `fix` is the command that repairs an item, when one exists."
+}

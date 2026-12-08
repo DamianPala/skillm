@@ -1,0 +1,72 @@
+{
+  "bad-agent": {
+    "json": "skillm install: argument --agent: invalid choice: 'zzz' (choose from augment, copilot, cursor, gemini-cli, goose, kiro, opencode, roo, windsurf)",
+    "pipes": "skillm install: argument --agent: invalid choice: 'zzz' (choose from augment, copilot, cursor, gemini-cli, goose, kiro, opencode, roo, windsurf)",
+    "pty": "skillm install: argument --agent: invalid choice: 'zzz' (choose from augment, copilot, cursor, gemini-cli, goose, kiro, opencode, roo, windsurf)"
+  },
+  "bad-confirm-id": {
+    "json": "skillm install: argument --confirm-result: 'nosuch' is not a result id (12 lowercase hex digits); write it as --confirm=ID",
+    "pipes": "skillm install: argument --confirm-result: 'nosuch' is not a result id (12 lowercase hex digits); write it as --confirm=ID",
+    "pty": "skillm install: argument --confirm-result: 'nosuch' is not a result id (12 lowercase hex digits); write it as --confirm=ID"
+  },
+  "flag-of-another-command": {
+    "json": "skillm: unrecognized arguments: --project",
+    "pipes": "skillm: unrecognized arguments: --project",
+    "pty": "skillm: unrecognized arguments: --project"
+  },
+  "missing-agent-value": {
+    "json": "skillm install: argument --agent: expected one argument",
+    "pipes": "skillm install: argument --agent: expected one argument",
+    "pty": "skillm install: argument --agent: expected one argument"
+  },
+  "missing-argument": {
+    "json": "skillm install: the following arguments are required: skills",
+    "pipes": "skillm install: the following arguments are required: skills",
+    "pty": "skillm install: the following arguments are required: skills"
+  },
+  "missing-argument-add": {
+    "json": "skillm add: the following arguments are required: source",
+    "pipes": "skillm add: the following arguments are required: source",
+    "pty": "skillm add: the following arguments are required: source"
+  },
+  "missing-argument-apply": {
+    "json": "skillm apply: the following arguments are required: file",
+    "pipes": "skillm apply: the following arguments are required: file",
+    "pty": "skillm apply: the following arguments are required: file"
+  },
+  "missing-argument-info": {
+    "json": "skillm info: the following arguments are required: skill",
+    "pipes": "skillm info: the following arguments are required: skill",
+    "pty": "skillm info: the following arguments are required: skill"
+  },
+  "missing-argument-path": {
+    "json": "skillm path: the following arguments are required: skill",
+    "pipes": "skillm path: the following arguments are required: skill",
+    "pty": "skillm path: the following arguments are required: skill"
+  },
+  "missing-flag-value": {
+    "json": "skillm list: argument --skills-dir: expected one argument",
+    "pipes": "skillm list: argument --skills-dir: expected one argument",
+    "pty": "skillm list: argument --skills-dir: expected one argument"
+  },
+  "missing-required-flag": {
+    "json": "skillm shelve: the following arguments are required: --shelf",
+    "pipes": "skillm shelve: the following arguments are required: --shelf",
+    "pty": "skillm shelve: the following arguments are required: --shelf"
+  },
+  "unknown-command": {
+    "json": "skillm: argument command: invalid choice: 'nope' (choose from path, list, info, install, confirm, uninstall, shelve, unshelve, add, remove, update, apply, doctor, schema, dashboard)",
+    "pipes": "skillm: argument command: invalid choice: 'nope' (choose from path, list, info, install, confirm, uninstall, shelve, unshelve, add, remove, update, apply, doctor, schema, dashboard)",
+    "pty": "skillm: argument command: invalid choice: 'nope' (choose from path, list, info, install, confirm, uninstall, shelve, unshelve, add, remove, update, apply, doctor, schema, dashboard)"
+  },
+  "unknown-dashboard-flag": {
+    "json": "skillm: unrecognized arguments: --bogus",
+    "pipes": "skillm: unrecognized arguments: --bogus",
+    "pty": "skillm: unrecognized arguments: --bogus"
+  },
+  "unknown-flag": {
+    "json": "skillm: unrecognized arguments: --bogus",
+    "pipes": "skillm: unrecognized arguments: --bogus",
+    "pty": "skillm: unrecognized arguments: --bogus"
+  }
+}
