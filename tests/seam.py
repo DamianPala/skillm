@@ -114,6 +114,9 @@ class _Seam:
         return _Names()
 
     def __getattr__(self, name: str) -> Any:
+        # S21 has two frontends. Legacy callers still exercise the public dispatcher.
+        if name == "main":
+            return import_module("skillm.__main__").main
         if name in _METADATA:
             raise AttributeError(
                 f"skillm.{name} differs per module: use seam.source_text() or seam.CLI"

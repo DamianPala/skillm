@@ -84,7 +84,6 @@ from skillm.core.output import fail
 from skillm.core.output import log
 from skillm.core.output import require_yes
 from skillm.core.output import scanner_text
-from skillm.dashboard.server import serve_dashboard
 
 
 def cmd_install(
@@ -433,4 +432,6 @@ def cmd_dashboard(*, no_cache: bool, eu: bool) -> int:
                 next_argv=["skillm", "dashboard", "--json"],
             )
         )
+    from skillm.dashboard.server import serve_dashboard
+
     return serve_dashboard(eu=eu, use_cache=not no_cache)
