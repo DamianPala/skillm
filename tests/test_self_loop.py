@@ -1,8 +1,8 @@
 """Slice 19: a self-looping link in an install folder is skipped by the scans.
 
 Python 3.12 raises on `Path.resolve()` of such a link and 3.14 does not, so one test runs
-the dashboard under 3.12 when an interpreter is at hand (`python3.12` on PATH, or the one
-named by SKILLM_TEST_PYTHON312). No test touches the real home.
+the installed CLI in a Python 3.12 environment prepared by uv. Set
+SKILLM_TEST_PYTHON312 to select the interpreter explicitly.
 """
 
 import json
@@ -17,7 +17,38 @@ import seam
 from conftest import HomeEnv
 from test_dashboard import Client, cli, running
 
-PYTHON_312 = os.environ.get("SKILLM_TEST_PYTHON312") or shutil.which("python3.12")
+
+@pytest.fixture(scope="session")
+def python_312(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    uv = shutil.which("uv")
+    assert uv is not None, "uv is required to prepare the Python 3.12 environment"
+    offline_uv = [uv, "--offline", "--no-config", "--no-python-downloads"]
+    interpreter = os.environ.get("SKILLM_TEST_PYTHON312")
+    if interpreter is None:
+        found = subprocess.run(
+            [*offline_uv, "python", "find", "--no-project", "3.12"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if found.returncode and "No interpreter found" in found.stderr:
+            pytest.skip("no Python 3.12 interpreter available offline")
+        assert found.returncode == 0, found.stderr
+        interpreter = found.stdout.strip()
+
+    venv = tmp_path_factory.mktemp("python312") / "venv"
+    subprocess.run(
+        [*offline_uv, "venv", "--python", interpreter, str(venv)],
+        check=True,
+        capture_output=True,
+    )
+    python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    subprocess.run(
+        [*offline_uv, "pip", "install", "--python", str(python), str(seam.ROOT)],
+        check=True,
+        capture_output=True,
+    )
+    return python
 
 
 @pytest.fixture
@@ -60,14 +91,13 @@ class TestSelfLoopingLink:
         assert done.returncode != 0
         assert "spin" in done.stdout + done.stderr
 
-    @pytest.mark.skipif(PYTHON_312 is None, reason="no Python 3.12 to run it under")
     def test_the_dashboard_json_runs_under_python_3_12(
-        self, spec_home: HomeEnv
+        self, python_312: Path, spec_home: HomeEnv
     ) -> None:
         # 3.12 raises on `Path.resolve()` of such a link; 3.14 does not
         loop_link(spec_home.home / ".claude" / "skills", "spin")
         done = subprocess.run(
-            [str(PYTHON_312), *seam.CLI[1:], "dashboard", "--json"],
+            [str(python_312), "-I", "-m", "skillm", "dashboard", "--json"],
             env=spec_home.env,
             cwd=spec_home.home,
             capture_output=True,
@@ -76,3 +106,5 @@ class TestSelfLoopingLink:
         )
         assert done.returncode == 0, done.stderr
         assert json.loads(done.stdout)["rows"] == []
+        version = subprocess.check_output([str(python_312), "--version"], text=True)
+        assert version.startswith("Python 3.12.")

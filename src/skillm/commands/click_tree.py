@@ -52,6 +52,13 @@ def _confirm_options() -> list[click.Option]:
     ]
 
 
+def _json_by_default(command: str) -> bool:
+    """O2c: respect the command's declared output format for piped stdout."""
+    meta = COMMAND_META.get(command, _FALLBACK_META)
+    declared = (meta.format_defaults or TOOL_FORMAT_DEFAULTS)["non_tty"]
+    return declared == "json" and not sys.stdout.isatty()
+
+
 def _run_body(
     body: Callable[..., int],
     *,
@@ -60,12 +67,10 @@ def _run_body(
     values: dict[str, Any],
 ) -> int:
     command = ctx.command.name or ""
-    meta = COMMAND_META.get(command, _FALLBACK_META)
-    declared = (meta.format_defaults or TOOL_FORMAT_DEFAULTS)["non_tty"]
     set_run_context(
         RunContext(
             json_output=values.pop("json_output"),
-            json_default=declared == "json" and not sys.stdout.isatty(),
+            json_default=_json_by_default(command),
             yes=values.pop("yes"),
             dry_run=values.pop("dry_run"),
             argv=run_context().argv,
@@ -81,7 +86,6 @@ def _run_body(
     if code:
         return code
 
-    # argparse hands variadic positionals to these bodies as lists.
     for param in ctx.command.params:
         if isinstance(param, click.Argument) and param.nargs == -1:
             values[param.name] = list(values[param.name])

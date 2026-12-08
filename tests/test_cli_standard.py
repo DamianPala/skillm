@@ -10,6 +10,7 @@ import pytest
 
 import seam
 from seam import skillm
+from skillm.core.entry import Root
 
 CLAIM = {
     "name": "cli-design-standard",
@@ -290,10 +291,10 @@ class TestErrorEnvelope:
         )
 
     def test_interrupt_is_an_interrupted_error(self, monkeypatch, capsys):
-        def boom(_argv):
+        def boom(_root, _ctx):
             raise KeyboardInterrupt
 
-        monkeypatch.setattr(skillm, "_run", boom)
+        monkeypatch.setattr(Root, "invoke", boom)
         assert skillm.main(["doctor"]) == 1
         error = last_stderr_object(capsys.readouterr().err)["error"]
         assert error["kind"] == "interrupted"

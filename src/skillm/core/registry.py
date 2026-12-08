@@ -15,7 +15,7 @@ class GlobalOption(click.Option):
 def reject_dash_prefixed_option_values(
     ctx: click.Context, args: Sequence[str], params: Sequence[click.Parameter]
 ) -> None:
-    """Keep argparse's rule that option values cannot begin with a dash."""
+    """Require the equals form for dash-prefixed option values."""
     options = {
         name: param
         for param in params
@@ -77,7 +77,7 @@ def global_options() -> list[GlobalOption]:
         ),
         GlobalOption(
             ["--skills-dir"],
-            type=click.Path(path_type=Path),
+            type=click.Path(path_type=Path, readable=False),
             help="Override the sources folder (default: ~/.agents/sources)",
         ),
     ]

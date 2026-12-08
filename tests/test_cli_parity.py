@@ -1,4 +1,4 @@
-"""S21: compare both frontends while the public dispatcher is still argparse."""
+"""Pin the Click command contracts and the values forwarded to command bodies."""
 
 import ast
 import json
@@ -8,44 +8,209 @@ import sys
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
 from conftest import HomeEnv
-from skillm import __version__, app, cli_argparse
+from skillm import __version__, app
 from skillm.commands import actions, click_tree
-from skillm.core.errors import run_context
+from skillm.core.errors import RunContext, run_context
+from test_port_golden import GOLDEN, HELP_EPILOG
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT_FILE = ROOT / "pyproject.toml"
 
-COMMANDS = [
-    ("path", "alpha"),
-    ("list",),
-    ("info", "alpha"),
-    ("install", "alpha", "beta"),
-    ("confirm", "alpha"),
-    ("uninstall", "alpha", "beta"),
-    ("shelve", "alpha", "--shelf", "web"),
-    ("unshelve", "alpha"),
-    ("add", "owner/repo"),
-    ("remove", "repo"),
-    ("update",),
-    ("apply", "decisions.json"),
-    ("doctor",),
-    ("schema",),
-    ("dashboard",),
-]
+COMMANDS = {
+    "path": (("alpha",), False, False, dict(skill="alpha", from_repo=None)),
+    "list": ((), True, False, dict(query=None, installed=False)),
+    "info": (("alpha",), True, False, dict(skill="alpha", from_repo=None)),
+    "install": (
+        ("alpha", "beta"),
+        True,
+        True,
+        dict(
+            skills=["alpha", "beta"],
+            project=False,
+            agent=None,
+            force=False,
+            confirm=False,
+            confirm_id=None,
+            eu=False,
+            from_repo=None,
+        ),
+    ),
+    "confirm": (("alpha",), True, True, dict(skill="alpha", id=None, from_repo=None)),
+    "uninstall": (
+        ("alpha", "beta"),
+        True,
+        True,
+        dict(skills=["alpha", "beta"], project=False, agent=None),
+    ),
+    "shelve": (
+        ("alpha", "--shelf", "web"),
+        True,
+        True,
+        dict(
+            shelf="web",
+            skill="alpha",
+            from_repo=None,
+            hint=None,
+            about=None,
+            force=False,
+            confirm=False,
+            confirm_id=None,
+            eu=False,
+        ),
+    ),
+    "unshelve": (("alpha",), True, True, dict(skill="alpha")),
+    "add": (("owner/repo",), False, True, dict(source="owner/repo", force=False)),
+    "remove": (("repo",), False, True, dict(name="repo")),
+    "update": ((), True, True, dict(repo=None, force=False, eu=False)),
+    "apply": (
+        ("decisions.json",),
+        True,
+        True,
+        dict(file="decisions.json", go=False, confirm=False, eu=False),
+    ),
+    "doctor": ((), True, False, {}),
+    "schema": ((), False, False, dict(path=[])),
+    "dashboard": ((), False, False, dict(eu=False, no_cache=False)),
+}
+
+
+class GlobalForm(NamedTuple):
+    before: list[str]
+    after: list[str]
+    json_output: bool
+    yes: bool
+    dry_run: bool
+    verbose: bool
+    skills_dir: Path | None
+
+
 GLOBAL_FORMS = [
-    ([], []),
-    (["--json", "--yes", "--dry-run", "-v", "--skills-dir", "one"], []),
-    ([], ["--json", "--yes", "--dry-run", "--verbose", "--skills-dir=two"]),
-    (["--skills-dir", "one", "--json"], ["--skills-dir", "two", "--yes"]),
-    (["--yes", "--verbose"], ["--dry-run", "--json"]),
-    (["--json", "--dry-run"], ["-v"]),
+    GlobalForm([], [], False, False, False, False, None),
+    GlobalForm(
+        ["--json", "--yes", "--dry-run", "-v", "--skills-dir", "one"],
+        [],
+        True,
+        True,
+        True,
+        True,
+        Path("one"),
+    ),
+    GlobalForm(
+        [],
+        ["--json", "--yes", "--dry-run", "--verbose", "--skills-dir=two"],
+        True,
+        True,
+        True,
+        True,
+        Path("two"),
+    ),
+    GlobalForm(
+        ["--skills-dir", "one", "--json"],
+        ["--skills-dir", "two", "--yes"],
+        True,
+        True,
+        False,
+        False,
+        Path("two"),
+    ),
+    GlobalForm(
+        ["--yes", "--verbose"], ["--dry-run", "--json"], True, True, True, True, None
+    ),
+    GlobalForm(["--json", "--dry-run"], ["-v"], True, False, True, True, None),
 ]
-EDGE_FORMS = [
+
+# Each entry gives the exact changes from the command's base keyword values.
+DISPATCH_EDGES = [
+    (("list", "--", "--json"), dict(query="--json")),
+    (("list", "--installed", "query"), dict(installed=True, query="query")),
+    (("list", "query", "--installed"), dict(installed=True, query="query")),
+    (("path", "--from", "repo", "alpha"), dict(from_repo="repo")),
+    (("path", "alpha", "--from=repo"), dict(from_repo="repo")),
+    (("path", "--from", "-", "alpha"), dict(from_repo="-")),
+    (("path", "--", "-alpha"), dict(skill="-alpha")),
+    (("info", "alpha", "--from", "repo"), dict(from_repo="repo")),
+    (
+        ("install", "alpha", "--from=repo", "--force", "--eu", "--project"),
+        dict(from_repo="repo", force=True, eu=True, project=True, skills=["alpha"]),
+    ),
+    (("install", "--confirm", "alpha"), dict(confirm=True, skills=["alpha"])),
+    (
+        ("install", "--confirm=0123456789ab", "alpha", "beta"),
+        dict(confirm_id="0123456789ab"),
+    ),
+    (
+        ("install", "--confirm-result", "0123456789ab", "alpha"),
+        dict(confirm_id="0123456789ab", skills=["alpha"]),
+    ),
+    (
+        ("install", "--", "--confirm=0123456789ab", "--json"),
+        dict(skills=["--confirm=0123456789ab", "--json"]),
+    ),
+    (
+        ("confirm", "alpha", "0123456789ab", "--from", "repo"),
+        dict(from_repo="repo", id="0123456789ab"),
+    ),
+    (("uninstall", "--", "alpha", "beta"), {}),
+    (("uninstall", "--agent=copilot", "alpha", "beta"), dict(agent="copilot")),
+    (
+        ("shelve", "--shelf=web", "alpha", "--confirm=0123456789ab"),
+        dict(confirm_id="0123456789ab"),
+    ),
+    (
+        ("shelve", "alpha", "--shelf", "web", "--hint=", "--about=", "--confirm"),
+        dict(hint="", about="", confirm=True),
+    ),
+    (("update", "repo", "--force", "--eu"), dict(force=True, eu=True, repo="repo")),
+    (
+        ("apply", "decisions.json", "--go", "--eu", "--confirm"),
+        dict(go=True, eu=True, confirm=True),
+    ),
+    (("schema", "one", "two"), dict(path=["one", "two"])),
+    (("dashboard", "--no-cache", "--eu"), dict(no_cache=True, eu=True)),
+    # Variadic skill names may follow an option.
+    (("uninstall", "alpha", "--project", "beta"), dict(project=True)),
+    # Variadic skill names may follow an option.
+    (
+        ("install", "alpha", "--force", "beta", "--eu", "gamma"),
+        dict(force=True, eu=True, skills=["alpha", "beta", "gamma"]),
+    ),
+    (("path", "--", "-1"), dict(skill="-1")),
+]
+
+USAGE_EDGES = [
+    (("does-not-exist",), ()),
+    (("--bogus",), ()),
+    (("list", "--bogus"), ("list",)),
+    (("dashboard", "--bogus"), ("dashboard",)),
+    (("list", "--installed", "--project"), ("list",)),
+    (("path", "alpha", "extra"), ("path",)),
+    (("list", "--version"), ("list",)),
+    (("--skills-dir", "--json", "path", "alpha"), ()),
+    (("path",), ("path",)),
+    (("path", "--from", "--json", "alpha"), ("path",)),
+    (("shelve", "alpha", "--shelf", "-x"), ("shelve",)),
+    (("info", "--from"), ("info",)),
+    (("install",), ("install",)),
+    (("install", "--agent", "invalid", "alpha"), ("install",)),
+    (("install", "--confirm=not-an-id", "alpha"), ("install",)),
+    (("install", "--confirm=", "alpha"), ("install",)),
+    (("confirm", "alpha", "invalid"), ("confirm",)),
+    (("shelve", "alpha"), ("shelve",)),
+    (("apply", "decisions.json", "--confirm=0123456789ab"), ("apply",)),
+    # Dash-led skill names need the explicit separator.
+    (("path", "-1"), ("path",)),
+    (("path", "--from", "repo", "-1"), ("path",)),
+    # R51a, D114: only full flag names are accepted.
+    (("list", "--inst"), ("list",)),
+    (("list", "--inst", "--js"), ("list",)),
+]
+
+NO_DISPATCH = [
     (),
     ("-h",),
     ("--help",),
@@ -53,101 +218,23 @@ EDGE_FORMS = [
     ("--version",),
     ("list", "--help"),
     ("apply", "-h"),
-    ("does-not-exist",),
-    ("--bogus",),
-    ("list", "--bogus"),
-    ("dashboard", "--bogus"),
-    ("list", "--installed", "--project"),
-    ("path", "alpha", "extra"),
-    ("list", "--version"),
-    ("--skills-dir", "--json", "path", "alpha"),
-    ("list", "--", "--json"),
-    ("list", "--installed", "query"),
-    ("list", "query", "--installed"),
-    ("path",),
-    ("path", "--from", "repo", "alpha"),
-    ("path", "alpha", "--from=repo"),
-    ("path", "--from", "--json", "alpha"),
-    ("path", "--from", "-", "alpha"),
-    ("shelve", "alpha", "--shelf", "-x"),
-    ("path", "--", "-alpha"),
-    ("info", "--from"),
-    ("info", "alpha", "--from", "repo"),
-    ("install",),
-    ("install", "--agent", "invalid", "alpha"),
-    ("install", "alpha", "--from=repo", "--force", "--eu", "--project"),
-    ("install", "--confirm", "alpha"),
-    ("install", "--confirm=0123456789ab", "alpha", "beta"),
-    ("install", "--confirm=not-an-id", "alpha"),
-    ("install", "--confirm=", "alpha"),
-    ("install", "--confirm-result", "0123456789ab", "alpha"),
-    ("install", "--", "--confirm=0123456789ab", "--json"),
-    ("confirm", "alpha", "0123456789ab", "--from", "repo"),
-    ("confirm", "alpha", "invalid"),
-    ("uninstall", "--", "alpha", "beta"),
-    ("uninstall", "--agent=copilot", "alpha", "beta"),
-    ("shelve", "alpha"),
-    ("shelve", "--shelf=web", "alpha", "--confirm=0123456789ab"),
-    ("shelve", "alpha", "--shelf", "web", "--hint=", "--about=", "--confirm"),
-    ("update", "repo", "--force", "--eu"),
-    ("apply", "decisions.json", "--go", "--eu", "--confirm"),
-    ("apply", "decisions.json", "--confirm=0123456789ab"),
-    ("schema", "one", "two"),
-    ("dashboard", "--no-cache", "--eu"),
 ]
-ARGV = [
-    (*before, *command, *after)
-    for command in COMMANDS
-    for before, after in GLOBAL_FORMS
-] + EDGE_FORMS
-
-ACCEPTED_DIFFERENCES: dict[str, tuple[tuple[tuple[str, ...], ...], str]] = {
-    "variadic-positionals-after-options": (
-        (
-            ("uninstall", "alpha", "--project", "beta"),
-            ("install", "alpha", "--force", "beta", "--eu", "gamma"),
-        ),
-        "Click accepts later positionals for variadic commands; argparse rejects them.",
-    ),
-    "negative-positionals": (
-        (("path", "-1"), ("path", "--from", "repo", "-1")),
-        "Click treats dash-prefixed positionals as options; argparse accepts them.",
-    ),
-    "usage-error-help-location": (
-        (
-            ("list", "--bogus"),
-            ("dashboard", "--bogus"),
-            ("list", "--installed", "--project"),
-            ("path", "alpha", "extra"),
-            ("list", "--version"),
-            ("apply", "decisions.json", "--confirm=0123456789ab"),
-        ),
-        "Click points usage errors at command help; argparse points them at root help.",
-    ),
-}
-OPTION_DASH_VALUE_FORMS = {
-    ("path", "--from", "--json", "alpha"),
-    ("--skills-dir", "--json", "path", "alpha"),
-    ("shelve", "alpha", "--shelf", "-x"),
-}
 
 
 @pytest.mark.parametrize(
-    "path",
-    [(), *((name,) for name, *_ in COMMANDS)],
-    ids=["index", *(name for name, *_ in COMMANDS)],
+    "name",
+    ["index", *COMMANDS],
 )
-def test_schema_parity(
-    path: tuple[str, ...], capsys: pytest.CaptureFixture[str]
-) -> None:
-    # D5 reserves schema for introspection. Both parsers refuse details for schema itself.
-    expected = 2 if path == ("schema",) else 0
-    outputs = []
-    for main in (cli_argparse.main, app.main):
-        assert main(["schema", *path]) == expected
-        captured = capsys.readouterr()
-        outputs.append(json.loads(captured.err if expected else captured.out))
-    assert outputs[0] == outputs[1]
+def test_schema_matches_golden(name: str, capsys: pytest.CaptureFixture[str]) -> None:
+    if name == "schema":
+        assert app.main(["schema", name]) == 2
+        assert _last_error(capsys.readouterr().err)["kind"] == "invalid_input"
+        return
+    argv = ["schema"] if name == "index" else ["schema", name]
+    assert app.main(argv) == 0
+    assert json.loads(capsys.readouterr().out) == json.loads(
+        (GOLDEN / "schema" / f"{name}.json").read_text()
+    )
 
 
 @pytest.fixture
@@ -165,93 +252,101 @@ def record_dispatch(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, ...]]
 
         return body
 
-    for name, *_ in COMMANDS:
+    for name in COMMANDS:
         if name != "schema":
             monkeypatch.setattr(actions, f"cmd_{name}", record(name))
-        monkeypatch.setattr(cli_argparse, f"cmd_{name}", record(name))
     monkeypatch.setattr(click_tree, "_show_schema", record("schema"))
     monkeypatch.setattr(click_tree, "prepare_command", prepare)
-    monkeypatch.setattr(cli_argparse, "prepare_command", prepare)
     return observed
 
 
-@pytest.mark.parametrize("argv", ARGV, ids=[" ".join(argv) or "bare" for argv in ARGV])
-def test_argv_parity(
+@pytest.mark.parametrize("command", COMMANDS)
+@pytest.mark.parametrize("form", GLOBAL_FORMS)
+def test_global_flag_dispatch(
+    command: str,
+    form: GlobalForm,
+    record_dispatch: list[tuple[object, ...]],
+) -> None:
+    args, json_default, writes, values = COMMANDS[command]
+    argv = (*form.before, command, *args, *form.after)
+    context = RunContext(form.json_output, json_default, form.yes, form.dry_run, argv)
+    assert app.main(argv) == 0
+    assert record_dispatch == [
+        (
+            "prepare",
+            context,
+            dict(
+                command=command,
+                skills_dir=form.skills_dir,
+                verbose=form.verbose,
+                writes=writes,
+                go=False,
+            ),
+        ),
+        (command, values),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("argv", "overrides"),
+    DISPATCH_EDGES,
+    ids=[" ".join(argv) for argv, _ in DISPATCH_EDGES],
+)
+def test_edge_dispatch(
     argv: tuple[str, ...],
+    overrides: dict[str, Any],
+    record_dispatch: list[tuple[object, ...]],
+) -> None:
+    command = argv[0]
+    _, json_default, writes, defaults = COMMANDS[command]
+    values = defaults | overrides
+    assert app.main(argv) == 0
+    assert record_dispatch == [
+        (
+            "prepare",
+            RunContext(json_default=json_default, argv=argv),
+            dict(
+                command=command,
+                skills_dir=None,
+                verbose=False,
+                writes=writes,
+                go=values.get("go", False),
+            ),
+        ),
+        (command, values),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("argv", "help_path"), USAGE_EDGES, ids=[" ".join(argv) for argv, _ in USAGE_EDGES]
+)
+def test_usage_error_dispatch(
+    argv: tuple[str, ...],
+    help_path: tuple[str, ...],
     record_dispatch: list[tuple[object, ...]],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    outcomes = []
-    errors: list[dict[str, Any] | None] = []
-    for main in (cli_argparse.main, app.main):
-        record_dispatch.clear()
-        try:
-            code = main(argv)
-        except SystemExit as request:
-            # argparse exits directly for help and version.
-            code = request.code
-        outcomes.append((code, record_dispatch.copy()))
-        captured = capsys.readouterr()
-        errors.append(_last_error(captured.err) if code == 2 else None)
-    assert outcomes[0] == outcomes[1]
-    if argv in OPTION_DASH_VALUE_FORMS:
-        assert outcomes[0][0] == outcomes[1][0] == 2
-    if outcomes[0][0] == outcomes[1][0] == 2:
-        assert errors[0] is not None and errors[1] is not None
-        assert errors[0]["kind"] == errors[1]["kind"]
-        location_samples = ACCEPTED_DIFFERENCES["usage-error-help-location"][0]
-        if argv in location_samples:
-            assert errors[0]["hint"] != errors[1]["hint"]
-            assert errors[0]["next"] != errors[1]["next"]
-        else:
-            assert errors[0]["hint"] == errors[1]["hint"]
-            assert errors[0]["next"] == errors[1]["next"]
+    assert app.main(argv) == 2
+    assert not record_dispatch
+    error = _last_error(capsys.readouterr().err)
+    path = " ".join(("skillm", *help_path))
+    assert error["kind"] == "invalid_input"
+    assert error["hint"] == f"Run `{path} --help` for the accepted form"
+    assert error["next"] == ["skillm", *help_path, "--help"]
+
+
+@pytest.mark.parametrize(
+    "argv", NO_DISPATCH, ids=[" ".join(a) or "bare" for a in NO_DISPATCH]
+)
+def test_eager_output_does_not_dispatch(
+    argv: tuple[str, ...], record_dispatch: list[tuple[object, ...]]
+) -> None:
+    assert app.main(argv) == 0
+    assert not record_dispatch
 
 
 def _last_error(stderr: str) -> dict[str, Any]:
     return json.loads(stderr.splitlines()[-1])["error"]
-
-
-@pytest.mark.parametrize(
-    "argv",
-    ACCEPTED_DIFFERENCES["variadic-positionals-after-options"][0],
-    ids=["uninstall", "install"],
-)
-def test_click_accepts_variadic_positionals_after_options(
-    argv: tuple[str, ...], record_dispatch: list[tuple[object, ...]]
-) -> None:
-    # Click consumes later positionals for variadic commands; argparse rejects them.
-    assert cli_argparse.main(argv) == 2
-    assert not record_dispatch
-    assert app.main(argv) == 0
-    assert record_dispatch[-1][0] == argv[0]
-
-
-@pytest.mark.parametrize(
-    "argv",
-    ACCEPTED_DIFFERENCES["negative-positionals"][0],
-    ids=["path", "path-after-option"],
-)
-def test_argparse_accepts_negative_positionals(
-    argv: tuple[str, ...], record_dispatch: list[tuple[object, ...]]
-) -> None:
-    # argparse treats negative-looking path names as positionals; click sees an option.
-    assert cli_argparse.main(argv) == 0
-    assert record_dispatch[-1][0] == "path"
-    record_dispatch.clear()
-    assert app.main(argv) == 2
-    assert not record_dispatch
-
-
-def test_flag_prefix_is_rejected_by_click(
-    record_dispatch: list[tuple[object, ...]],
-) -> None:
-    # R51a, D114: argparse's unique-prefix behavior goes away on the S22 flip.
-    assert cli_argparse.main(["list", "--inst"]) == 0
-    assert record_dispatch[-1] == ("list", {"query": None, "installed": True})
-    record_dispatch.clear()
-    assert app.main(["list", "--inst"]) == 2
-    assert not record_dispatch
 
 
 @pytest.mark.parametrize("argv", [("list", "--skills-dir"), ("list", "--installed=1")])
@@ -267,7 +362,7 @@ def test_option_value_errors_name_the_command(
 def test_click_help_and_version(capsys: pytest.CaptureFixture[str]) -> None:
     for argv in ([], ["-h"], ["--help"]):
         assert app.main(argv) == 0
-        assert capsys.readouterr().out.endswith(cli_argparse._EPILOG + "\n")
+        assert capsys.readouterr().out.endswith(HELP_EPILOG)
     for option in ("-V", "--version"):
         assert app.main([option]) == 0
         assert capsys.readouterr().out == f"skillm {__version__}\n"

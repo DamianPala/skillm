@@ -1,54 +1,118 @@
 {
   "abbreviated-flag": {
     "json": {
-      "exit": 0,
+      "exit": 2,
       "stderr": {
-        "form": "empty",
-        "lines": 0
+        "before": [],
+        "error": {
+          "hint": "Run `skillm list --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "list",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
       },
-      "stdout": "{\"project_root\": null, \"skills\": [], \"warnings\": []}\n"
+      "stdout": ""
     },
     "pipes": {
-      "exit": 0,
+      "exit": 2,
       "stderr": {
-        "form": "empty",
-        "lines": 0
+        "before": [],
+        "error": {
+          "hint": "Run `skillm list --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "list",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
       },
-      "stdout": "{\"project_root\": null, \"skills\": [], \"warnings\": []}\n"
+      "stdout": ""
     },
     "pty": {
-      "exit": 0,
+      "exit": 2,
       "stderr": {
-        "form": "empty",
-        "lines": 0
+        "before": [],
+        "error": {
+          "hint": "Run `skillm list --help` for the accepted form",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "list",
+            "--help"
+          ]
+        },
+        "form": "human",
+        "lines": 3
       },
-      "stdout": "{\"project_root\": null, \"skills\": [], \"warnings\": []}\n"
+      "stdout": ""
     }
   },
   "abbreviated-flags-two": {
     "json": {
-      "exit": 0,
+      "exit": 2,
       "stderr": {
-        "form": "empty",
-        "lines": 0
+        "before": [],
+        "error": {
+          "hint": "Run `skillm list --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "list",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
       },
-      "stdout": "{\"project_root\": null, \"skills\": [], \"warnings\": []}\n"
+      "stdout": ""
     },
     "pipes": {
-      "exit": 0,
+      "exit": 2,
       "stderr": {
-        "form": "empty",
-        "lines": 0
+        "before": [],
+        "error": {
+          "hint": "Run `skillm list --help` for the accepted form",
+          "kind": "invalid_input",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "list",
+            "--help"
+          ]
+        },
+        "form": "object",
+        "lines": 1
       },
-      "stdout": "{\"project_root\": null, \"skills\": [], \"warnings\": []}\n"
+      "stdout": ""
     },
     "pty": {
-      "exit": 0,
+      "exit": 2,
       "stderr": {
-        "form": "empty",
-        "lines": 0
+        "before": [],
+        "error": {
+          "hint": "Run `skillm list --help` for the accepted form",
+          "message": "<usage-message>",
+          "next": [
+            "skillm",
+            "list",
+            "--help"
+          ]
+        },
+        "form": "human",
+        "lines": 3
       },
-      "stdout": "{\"project_root\": null, \"skills\": [], \"warnings\": []}\n"
+      "stdout": ""
     }
   },
   "add-dry-run": {
@@ -437,11 +501,12 @@
       "stderr": {
         "before": [],
         "error": {
-          "hint": "Run `skillm --help` for the accepted form",
+          "hint": "Run `skillm list --help` for the accepted form",
           "kind": "invalid_input",
           "message": "<usage-message>",
           "next": [
             "skillm",
+            "list",
             "--help"
           ]
         },
@@ -455,11 +520,12 @@
       "stderr": {
         "before": [],
         "error": {
-          "hint": "Run `skillm --help` for the accepted form",
+          "hint": "Run `skillm list --help` for the accepted form",
           "kind": "invalid_input",
           "message": "<usage-message>",
           "next": [
             "skillm",
+            "list",
             "--help"
           ]
         },
@@ -473,10 +539,11 @@
       "stderr": {
         "before": [],
         "error": {
-          "hint": "Run `skillm --help` for the accepted form",
+          "hint": "Run `skillm list --help` for the accepted form",
           "message": "<usage-message>",
           "next": [
             "skillm",
+            "list",
             "--help"
           ]
         },
@@ -1807,11 +1874,12 @@
       "stderr": {
         "before": [],
         "error": {
-          "hint": "Run `skillm --help` for the accepted form",
+          "hint": "Run `skillm dashboard --help` for the accepted form",
           "kind": "invalid_input",
           "message": "<usage-message>",
           "next": [
             "skillm",
+            "dashboard",
             "--help"
           ]
         },
@@ -1825,11 +1893,12 @@
       "stderr": {
         "before": [],
         "error": {
-          "hint": "Run `skillm --help` for the accepted form",
+          "hint": "Run `skillm dashboard --help` for the accepted form",
           "kind": "invalid_input",
           "message": "<usage-message>",
           "next": [
             "skillm",
+            "dashboard",
             "--help"
           ]
         },
@@ -1843,10 +1912,11 @@
       "stderr": {
         "before": [],
         "error": {
-          "hint": "Run `skillm --help` for the accepted form",
+          "hint": "Run `skillm dashboard --help` for the accepted form",
           "message": "<usage-message>",
           "next": [
             "skillm",
+            "dashboard",
             "--help"
           ]
         },
@@ -1862,11 +1932,12 @@
       "stderr": {
         "before": [],
         "error": {
-          "hint": "Run `skillm --help` for the accepted form",
+          "hint": "Run `skillm list --help` for the accepted form",
           "kind": "invalid_input",
           "message": "<usage-message>",
           "next": [
             "skillm",
+            "list",
             "--help"
           ]
         },
@@ -1880,11 +1951,12 @@
       "stderr": {
         "before": [],
         "error": {
-          "hint": "Run `skillm --help` for the accepted form",
+          "hint": "Run `skillm list --help` for the accepted form",
           "kind": "invalid_input",
           "message": "<usage-message>",
           "next": [
             "skillm",
+            "list",
             "--help"
           ]
         },
@@ -1898,10 +1970,11 @@
       "stderr": {
         "before": [],
         "error": {
-          "hint": "Run `skillm --help` for the accepted form",
+          "hint": "Run `skillm list --help` for the accepted form",
           "message": "<usage-message>",
           "next": [
             "skillm",
+            "list",
             "--help"
           ]
         },

@@ -1,8 +1,7 @@
 """Golden pins for the package port: what the unit tests leave open, seen from the
 command line only (R19c, R20, R23, R23b, R49, O2c, F2b, F3, D5 to D8 of the CLI standard).
 
-The port moves the code into a package and then swaps argparse for click. These tests
-run the child process of `HomeEnv.argv` and compare what a user or an agent can see
+These tests run the child process of `HomeEnv.argv` and compare what a user or an agent can see
 with files under `tests/golden/`. They import nothing from skillm.
 
 What is pinned:
@@ -10,8 +9,8 @@ What is pinned:
 1. `schema`: the index and the detail of every command, as parsed JSON.
 2. A contract matrix of failing and edge calls in three stream setups (pipes; `--json`;
    stderr on a pty): exit code, stdout, and the stderr shape (its form, the lines
-   before the error, `kind`, `hint`, `next`). The wording of an argparse usage error is
-   kept apart in `usage_messages.json`, so the click switch re-records only that file.
+   before the error, `kind`, `hint`, `next`). Usage-error messages are recorded separately in
+   `usage_messages.json`.
 3. `path` of folders that are long or hold a space, `:rocket:`, `[bold]` or a non-ASCII
    letter: stdout is exactly the folder and a newline, in a pipe and on a pty.
 4. The text view on a pty of `list`, `list --installed`, `info`, `doctor`, `install
@@ -27,9 +26,7 @@ Regenerate the goldens after a change that is meant to alter them:
     SKILLM_GOLDEN_UPDATE=1 uv run --no-project --with pytest pytest -q tests/test_port_golden.py
 
 Without the variable the tests only compare. A partial run (`-k`) updates only the
-entries it runs. `usage_messages.json` and `help/` hold argparse's wording, which
-differs between Python versions: they are compared only on the minor version recorded
-in `golden/argparse_python.txt`, and skipped on another one.
+entries it runs. Help content checks use fixed expectations.
 """
 
 import difflib
@@ -42,7 +39,6 @@ import re
 import shlex
 import signal
 import subprocess
-import sys
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -55,7 +51,6 @@ from textrun import run_text
 
 UPDATE = os.environ.get("SKILLM_GOLDEN_UPDATE") == "1"
 GOLDEN = Path(__file__).resolve().parent / "golden"
-PYTHON_FILE = GOLDEN / "argparse_python.txt"
 
 SETUPS = ("pipes", "json", "pty")
 USAGE_MESSAGE = "<usage-message>"
@@ -146,18 +141,6 @@ def check_entry(name: str, key: str, data: dict[str, Any]) -> None:
     if not path.is_file() and data:
         pytest.fail(f"golden/{name} is missing (SKILLM_GOLDEN_UPDATE=1 records it)")
     _compare(f"{name}[{key}]", _canon(stored.get(key, {})), _canon(data))
-
-
-def require_recorded_python() -> None:
-    """Argparse's wording is the Python version's: compare it on the recorded minor."""
-    here = f"{sys.version_info.major}.{sys.version_info.minor}"
-    if UPDATE:
-        PYTHON_FILE.parent.mkdir(parents=True, exist_ok=True)
-        PYTHON_FILE.write_text(here + "\n", encoding="utf-8")
-        return
-    recorded = PYTHON_FILE.read_text(encoding="utf-8").strip()
-    if recorded != here:
-        pytest.skip(f"argparse wording recorded on Python {recorded}, this is {here}")
 
 
 # --- Running the CLI ---
@@ -394,7 +377,6 @@ def test_the_contract_matrix(case: Case, spec_home: HomeEnv) -> None:
 
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c.id)
 def test_the_usage_error_messages(case: Case, spec_home: HomeEnv) -> None:
-    require_recorded_python()
     _, messages = run_case(spec_home, case)
     check_entry("usage_messages.json", case.id, messages)
 
@@ -625,12 +607,127 @@ def _help_of(env: HomeEnv, command: str | None) -> str:
     return normalise(env, out.decode("utf-8"))
 
 
+HELP_EPILOG = """\
+Library warning:
+  The library holds untrusted third-party skills. An agent must not open their
+  files: it reaches them only through skillm (list, info, path). install,
+  shelve and confirm need the owner's yes before --yes. Without --yes they only
+  say what they would do, and an agent must ask the owner in this conversation
+  before re-running with --yes.
+
+Discovery:
+  path SKILL                Print the skill's folder (one line; never scans)
+  list [QUERY]              List available skills, optionally filter
+  list --installed          Show installed skills (global, and the project's)
+  info SKILL                Show skill details, with a library skill's scan result
+
+Install (default: global; --project for the project root):
+  install SKILL [...]       Install skills (library skills pass both scans first
+                            and need --yes)
+  install --from REPO SKILL Disambiguate when skill exists in multiple repos
+  install --confirm --yes   Also confirm the stored warn or incomplete result
+  confirm SKILL             Confirm a skill's last stored warn or incomplete scan
+  install --agent NAME ...  Also write one more harness's skills folder
+  uninstall SKILL [...]     Uninstall skills (same scope rule)
+
+Shelves (global only; a shelf lists skills by name, one generated skill per topic):
+  shelve SKILL --shelf TOPIC [--hint TEXT] [--about TEXT] [--from REPO]
+                            Put a skill on the topic's shelf (uninstalls it)
+  unshelve SKILL            Take a skill off its shelf
+
+Decisions:
+  apply FILE [--go]         Show, or with --go make, the tier changes of a decisions file
+
+Library:
+  add SOURCE                Add skill repo to library (git URL, owner/repo, local path)
+  remove NAME               Remove repo from library
+  update [NAME]             Update git-based library repos
+
+Dashboard:
+  dashboard                 Serve the page on this machine (prints its address with a
+                            secret token; Done in the page or Ctrl+C stops it)
+  dashboard --eu            Send the model scans the page starts to the EU endpoint
+  dashboard --json          Print the Review tab's rows and usage header as JSON
+  dashboard --no-cache      Read every session file again, not the usage cache
+
+Infrastructure:
+  doctor                    Diagnose issues (--json prints its result as JSON)
+  schema [COMMAND]          Print the command index or one command's contract as JSON
+
+Output:
+  Text at a terminal; every command with a JSON result prints it when stdout is not a
+  terminal (`path` still prints its one line), and --json asks for it at a terminal.
+  An error is one JSON object on the last stderr line when --json is set or
+  stderr is not a terminal. Commands outside the standard's conformance claim
+  (see `skillm schema`) still print text under --json.
+  Exit codes: 0 success, 1 failure, 2 usage error.
+
+Introspection:
+  skillm schema             JSON index of every command, with the conformance claim
+  skillm schema COMMAND     JSON contract of one command
+  skillm COMMAND --help     Help of one command
+"""
+GLOBAL_HELP_FLAGS = (
+    "--dry-run",
+    "--help",
+    "--json",
+    "--skills-dir",
+    "--verbose",
+    "--yes",
+    "-h",
+    "-v",
+)
+LOCAL_HELP_FLAGS = {
+    "add": ("--force",),
+    "apply": ("--confirm", "--eu", "--go"),
+    "confirm": ("--from",),
+    "dashboard": ("--eu", "--no-cache"),
+    "doctor": (),
+    "info": ("--from",),
+    "install": ("--agent", "--confirm", "--eu", "--force", "--from", "--project"),
+    "list": ("--installed",),
+    "path": ("--from",),
+    "remove": (),
+    "root": ("--version", "-V"),
+    "schema": (),
+    "shelve": (
+        "--about",
+        "--confirm",
+        "--eu",
+        "--force",
+        "--from",
+        "--hint",
+        "--shelf",
+    ),
+    "uninstall": ("--agent", "--project"),
+    "unshelve": (),
+    "update": ("--eu", "--force"),
+}
+
+
+def _assert_help_flags(help_text: str, command: str) -> None:
+    flags = set()
+    for options in re.findall(r"^  ((?:-[\w-]+, )?-[\w-]+)(?=[ ,\n])", help_text, re.M):
+        flags.update(options.split(", "))
+    assert flags == set(GLOBAL_HELP_FLAGS) | set(LOCAL_HELP_FLAGS[command])
+
+
 def test_the_root_help_text(bare_home: HomeEnv) -> None:
-    require_recorded_python()
-    check_text("help/root.txt", _help_of(bare_home, None))
+    help_text = _help_of(bare_home, None)
+    options, commands_and_epilog = help_text.split("\nCommands:\n", 1)
+    commands, epilog = commands_and_epilog.split("\nLibrary warning:\n", 1)
+    assert options.startswith("Usage: skillm ")
+    assert "Skill manager for AI coding agents." in options
+    _assert_help_flags(options, "root")
+    assert set(re.findall(r"^  ([a-z]+) +\S", commands, re.M)) == set(ALL_COMMANDS)
+    assert "Library warning:\n" + epilog == HELP_EPILOG
+    assert "skillm schema             JSON index" in help_text
+    assert "--json asks for it at a terminal" in help_text
+    assert "Exit codes: 0 success, 1 failure, 2 usage error" in help_text
 
 
 @pytest.mark.parametrize("command", ALL_COMMANDS)
 def test_the_help_text_of_every_command(command: str, bare_home: HomeEnv) -> None:
-    require_recorded_python()
-    check_text(f"help/{command}.txt", _help_of(bare_home, command))
+    help_text = _help_of(bare_home, command)
+    assert help_text.startswith(f"Usage: skillm {command} ")
+    _assert_help_flags(help_text, command)

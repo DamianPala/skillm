@@ -147,7 +147,7 @@ class TestRunner:
     def test_no_command_prints_help(self, spec_home):
         result = spec_home.run()
         assert result.returncode == 0
-        assert "usage:" in result.stdout
+        assert "Usage:" in result.stdout
 
 
 class TestParserRegistry:
@@ -183,7 +183,7 @@ class TestRouterRemoved:
     def test_router_is_not_a_command(self, spec_home):
         result = spec_home.run("router")
         assert result.returncode == 2
-        assert "invalid choice" in result.stderr
+        assert "No such command 'router'" in result.stderr
 
     def test_help_does_not_mention_router(self, spec_home):
         assert "router" not in spec_home.run("--help").stdout.lower()
@@ -204,4 +204,27 @@ class TestDroppedCommands:
     def test_dropped_name_is_a_usage_error(self, spec_home, name):
         result = spec_home.run(name)
         assert result.returncode == 2
-        assert "invalid choice" in result.stderr
+        assert f"No such command {name!r}" in result.stderr
+
+
+def test_D112_bash_completion(bare_home):
+    env = dict(bare_home.env, COMP_WORDS="skillm li", COMP_CWORD="1")
+    completed = subprocess.run(
+        bare_home.argv(),
+        env=dict(env, _SKILLM_COMPLETE="bash_complete"),
+        cwd=bare_home.home,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "list" in completed.stdout
+    source = subprocess.run(
+        bare_home.argv(),
+        env=dict(env, _SKILLM_COMPLETE="bash_source"),
+        cwd=bare_home.home,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "_SKILLM_COMPLETE=bash_complete" in source.stdout
+    assert "complete " in source.stdout

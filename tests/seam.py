@@ -23,6 +23,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
 sys.path.insert(0, str(SRC))
@@ -114,9 +115,6 @@ class _Seam:
         return _Names()
 
     def __getattr__(self, name: str) -> Any:
-        # S21 has two frontends. Legacy callers still exercise the public dispatcher.
-        if name == "main":
-            return import_module("skillm.__main__").main
         if name in _METADATA:
             raise AttributeError(
                 f"skillm.{name} differs per module: use seam.source_text() or seam.CLI"
@@ -162,10 +160,19 @@ def extra_command(
 ) -> None:
     """Register an in-process command for a test, restored by monkeypatch."""
 
-    def add(sub: Any) -> None:
-        parser = sub.add_parser(name, help=help_text)
-        if handler is not None:
-            callback = handler
-            parser.set_defaults(func=lambda _: callback())
+    from skillm import app
+    from skillm.commands.click_tree import _adapt
+    from skillm.core.registry import RegisteredCommand
 
-    monkeypatch.setattr(skillm, "_PARSER_BUILDERS", [*skillm._PARSER_BUILDERS, add])
+    original = app.click_commands
+
+    def commands() -> list[RegisteredCommand]:
+        command = RegisteredCommand(
+            name,
+            help=help_text,
+            params=[],
+            callback=_adapt(handler or (lambda: 0), writes=False),
+        )
+        return [*original(), command]
+
+    monkeypatch.setattr(app, "click_commands", commands)

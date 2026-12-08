@@ -193,7 +193,7 @@ def audit(event, args):
 
 sys.addaudithook(audit)
 import skillm.dashboard.page
-from skillm.cli_argparse import main
+from skillm.app import main
 
 status = main(["dashboard", "--json"])
 if status != 0:

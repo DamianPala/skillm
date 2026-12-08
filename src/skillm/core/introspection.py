@@ -46,20 +46,20 @@ def _describe_parameter(
         )
 
     # D5b compatibility with the existing index: the hidden confirmation
-    # value option is exposed there with argparse's suppression marker.
+    # value option retains the index's existing suppression marker.
     help_text = (
         "==SUPPRESS=="
         if isinstance(param, click.Option) and param.hidden
         else param.help
     )
-    descriptor: dict[str, object] = {
-        "name": name,
-        "description": " ".join((help_text or f"Value of {name}").split()),
-        "type": _parameter_type(param),
-        "required": param.required,
-    }
+    descriptor: dict[str, object] = {"name": name}
     if aliases:
         descriptor["aliases"] = aliases
+    descriptor.update(
+        description=" ".join((help_text or f"Value of {name}").split()),
+        type=_parameter_type(param),
+        required=param.required,
+    )
     default = param.get_default(ctx, call=False)
     if isinstance(default, (str, int, float)):
         descriptor["default"] = default
