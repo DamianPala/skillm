@@ -1,8 +1,5 @@
-import argparse
 import os
-import re
 import stat
-from collections.abc import Sequence
 from pathlib import Path
 
 from skillm.backend.frontmatter import Skill
@@ -36,30 +33,6 @@ from skillm.core.errors import run_context
 from skillm.core.output import emit_result
 from skillm.core.output import fail
 from skillm.core.output import log
-
-
-def _confirm_ids_apart(argv: Sequence[str]) -> list[str]:
-    """`--confirm=ID` as the option that takes the id; nothing after `--` is touched."""
-    out: list[str] = []
-    for i, arg in enumerate(argv):
-        if arg == "--":
-            return [*out, *argv[i:]]
-        out.append(
-            "--confirm-result=" + arg.removeprefix("--confirm=")
-            if arg.startswith("--confirm=")
-            else arg
-        )
-    return out
-
-
-def _result_id_arg(text: str) -> str:
-    """A result id as typed: 12 lowercase hex digits."""
-    if not re.fullmatch(r"[0-9a-f]{12}", text):
-        raise argparse.ArgumentTypeError(
-            f"{text!r} is not a result id (12 lowercase hex digits); "
-            "write it as --confirm=ID"
-        )
-    return text
 
 
 def _confirm_problem(skill: Skill, record: ModelScanRecord | None) -> CliError | None:

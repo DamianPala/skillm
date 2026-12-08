@@ -156,24 +156,25 @@ class TestParserRegistry:
         "remove", "update", "apply", "doctor", "schema", "dashboard",
     }  # fmt: skip
 
-    def test_every_command_is_registered(self):
-        parser = skillm.build_parser()
-        sub = next(
-            a
-            for a in parser._actions
-            if a.dest == "command"  # noqa: SLF001
-        )
-        assert set(sub.choices or ()) == self.EXPECTED
+    def test_every_command_is_registered(self, spec_home):
+        result = spec_home.run("schema")
+        assert result.returncode == 0
+        assert {
+            c["name"] for c in json.loads(result.stdout)["commands"]
+        } == self.EXPECTED - {"schema"}
+        for name in self.EXPECTED:
+            assert spec_home.run(name, "--help").returncode == 0
 
-    def test_one_builder_per_command(self):
-        names = [fn.__name__ for fn in skillm._PARSER_BUILDERS]  # noqa: SLF001
-        assert all(n.startswith("_add_") and n.endswith("_parser") for n in names)
-        assert len(names) == len(set(names)) == 15
+    def test_each_command_is_listed_once(self, spec_home):
+        result = spec_home.run("schema")
+        assert result.returncode == 0
+        names = [c["name"] for c in json.loads(result.stdout)["commands"]]
+        assert len(names) == len(set(names)) == 14  # schema is advertised separately
+        assert spec_home.run("schema", "--help").returncode == 0
 
-    def test_each_command_has_a_handler(self):
-        parser = skillm.build_parser()
-        parsed = parser.parse_args(["doctor"])
-        assert parsed.func is skillm.cmd_doctor
+    def test_each_command_has_a_handler(self, monkeypatch):
+        monkeypatch.setattr(skillm, "cmd_doctor", lambda: 37)
+        assert skillm.main(["doctor"]) == 37
 
 
 class TestRouterRemoved:

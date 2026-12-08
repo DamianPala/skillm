@@ -1,6 +1,5 @@
 """Integration of slices 3 and 5: `.git` spellings in discovery, one action log reader."""
 
-import argparse
 import json
 
 import pytest
@@ -47,7 +46,7 @@ class TestGitNamesInDiscovery:
     @pytest.mark.parametrize("spelling", ["git~1", "GIT~1", "g\u200bit~1"])
     def test_remove_does_not_take_a_git_name(self, bare_home: HomeEnv, spelling: str):
         write_skill(bare_home.library / spelling / "delta", "delta", "d")
-        assert skillm.cmd_remove(argparse.Namespace(name=spelling)) == 1
+        assert skillm.cmd_remove(name=spelling) == 1
         assert (bare_home.library / spelling / "delta").is_dir()
 
 

@@ -1,4 +1,3 @@
-import argparse
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -203,10 +202,3 @@ def refuse_unsupported_dry_run(command: str) -> None:
             f"skillm {command}: --dry-run is not supported by this command yet",
             hint="Nothing was changed; this command has no preview yet",
         )
-
-
-@dataclass(frozen=True)
-class _Command:
-    name: str
-    parser: argparse.ArgumentParser
-    help: str

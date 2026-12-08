@@ -55,7 +55,7 @@ from skillm.core.errors import KIND_OPERATION_FAILED
 from skillm.core.errors import KIND_PRECONDITION_FAILED
 
 # --- Apply (R27 to R27d) ---
-# `build_apply_plan` and `run_apply` take no argparse namespace, so the page's undo and
+# `build_apply_plan` and `run_apply` take plain values, so the page's undo and
 # scripts can call them. The plan comes from the install folders and the shelf state
 # as they are now, never from the action log (R27c): a rerun after success plans
 # nothing, and a rerun after a stop plans what is left.

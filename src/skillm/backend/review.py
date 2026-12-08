@@ -35,7 +35,7 @@ from skillm.core.errors import CliError
 
 # --- Review data ---
 # The rows and the header of the dashboard's Review tab (R23a, R24, R25b, R26) and the
-# leftovers rule (R22a), as functions that take no argparse namespace: `dashboard
+# leftovers rule (R22a), as functions that take plain values: `dashboard
 # --json` calls them now, the page server (slice 11) and `doctor` (slice 8) later.
 # Every value from a skill, a log or another tool's record stays a plain string; the
 # page escapes it (R24d), nothing here builds markup. Nothing here writes.

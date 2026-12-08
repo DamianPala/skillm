@@ -1317,8 +1317,14 @@ class TestOldPrototypeIsGone:
         for dead in ("run_security_scan", "SCANNER_PKG", "SCANNER_BIN"):
             assert dead not in source
 
-    def test_force_stays_on_install_only(self):
-        parser = skillm.build_parser()
-        assert parser.parse_args(["install", "--force", "x"]).force is True
-        with pytest.raises(skillm.CliError):
-            parser.parse_args(["confirm", "--force", "x"])
+    def test_force_stays_on_install_only(self, spec_home, monkeypatch, capsys):
+        def install(*, force, **kwargs):
+            assert force is True
+            return 0
+
+        monkeypatch.setattr(skillm, "cmd_install", install)
+        assert skillm.main(["install", "--force", "x"]) == 0
+        assert skillm.main(["confirm", "--force", "x", "--json"]) == 2
+        error = json.loads(capsys.readouterr().err)["error"]
+        assert error["kind"] == "invalid_input"
+        assert "--force" in error["message"]

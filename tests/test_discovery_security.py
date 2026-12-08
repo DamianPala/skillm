@@ -1,6 +1,5 @@
 """Slice 3 security fixes: migration paths, remove checks, downloads, git, names."""
 
-import argparse
 import json
 import logging
 import os
@@ -30,7 +29,7 @@ def _link(link: Path, target: Path | str) -> None:
 
 
 def _remove(name: str) -> int:
-    return skillm.cmd_remove(argparse.Namespace(name=name))
+    return skillm.cmd_remove(name=name)
 
 
 def _readonly_vetted(env: HomeEnv, clone: str, skill: str) -> Path:
@@ -526,7 +525,7 @@ class TestGitUrls:
         self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch, url: str
     ):
         monkeypatch.setattr(skillm, "fetch_git_clone", lambda u, t: pytest.fail("ran"))
-        rc = skillm.cmd_add(argparse.Namespace(source=url, force=False))
+        rc = skillm.cmd_add(source=url, force=False)
         assert rc == 2
         assert not bare_home.library.exists()
 
@@ -552,8 +551,7 @@ class TestGitUrls:
             return True, ""
 
         monkeypatch.setattr(skillm, "fetch_git_clone", fake)
-        args = argparse.Namespace(source="git@github.com:o/r.git", force=False)
-        assert skillm.cmd_add(args) == 0
+        assert skillm.cmd_add(source="git@github.com:o/r.git", force=False) == 0
         assert seen == ["git@github.com:o/r.git"]
 
     def test_clone_command_line_and_environment(

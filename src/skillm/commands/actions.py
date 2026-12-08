@@ -1,4 +1,4 @@
-import argparse
+from collections.abc import Sequence
 from pathlib import Path
 
 from skillm.backend.apply import ApplyItem
@@ -87,20 +87,30 @@ from skillm.core.output import scanner_text
 from skillm.dashboard.server import serve_dashboard
 
 
-def cmd_install(args: argparse.Namespace) -> int:
-    scope = resolve_scope(project=args.project, agent=args.agent)
+def cmd_install(
+    *,
+    project: bool,
+    agent: str | None,
+    force: bool,
+    confirm: bool,
+    confirm_id: str | None,
+    eu: bool,
+    skills: Sequence[str],
+    from_repo: str | None,
+) -> int:
+    scope = resolve_scope(project=project, agent=agent)
     if isinstance(scope, CliError):
         return fail(scope)
     opts = TargetOptions(
-        force=args.force,
-        confirm=args.confirm or args.confirm_id is not None,
-        confirm_id=args.confirm_id,
-        eu=args.eu,
-        repeat_flags=_repeat_flags(args),
+        force=force,
+        confirm=confirm or confirm_id is not None,
+        confirm_id=confirm_id,
+        eu=eu,
+        repeat_flags=_repeat_flags(project=project, agent=agent, eu=eu),
     )
     dry_run = run_context().dry_run
-    names = list(dict.fromkeys(args.skills))
-    resolved = [resolve_skill(name, args.from_repo) for name in names]
+    names = list(dict.fromkeys(skills))
+    resolved = [resolve_skill(name, from_repo) for name in names]
     library = [s for s in resolved if isinstance(s, Skill) and s.source == "library"]
     if library:
         require_library_yes("install", library, opts)  # R46, before any change
@@ -124,8 +134,8 @@ def cmd_install(args: argparse.Namespace) -> int:
     )
 
 
-def cmd_uninstall(args: argparse.Namespace) -> int:
-    names = list(dict.fromkeys(args.skills))
+def cmd_uninstall(*, skills: Sequence[str], project: bool, agent: str | None) -> int:
+    names = list(dict.fromkeys(skills))
     unsafe = [n for n in names if not safe_folder_name(n)]
     if unsafe:
         return fail(
@@ -135,7 +145,7 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
                 hint="A name is one folder name: no path separator, no leading dot",
             )
         )
-    scope = resolve_scope(project=args.project, agent=args.agent, for_install=False)
+    scope = resolve_scope(project=project, agent=agent, for_install=False)
     if isinstance(scope, CliError):
         return fail(scope)
     dry_run = run_context().dry_run
@@ -151,18 +161,17 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
 # --- Commands: Library ---
 
 
-def cmd_add(args: argparse.Namespace) -> int:
-    source_type, url = classify_source(args.source)
+def cmd_add(*, source: str, force: bool) -> int:
+    source_type, url = classify_source(source)
     if source_type == "url":
-        return _add_url(url, args.force)
+        return _add_url(url, force)
     if source_type in ("git", "github"):
-        return _add_git(url, args.force)
-    return _add_local(args.source, args.force)
+        return _add_git(url, force)
+    return _add_local(source, force)
 
 
-def cmd_remove(args: argparse.Namespace) -> int:
+def cmd_remove(*, name: str) -> int:
     """Remove a source link or a library clone, refusing while it is in use (R50)."""
-    name = args.name
     found = None
     if safe_folder_name(name) and not _is_git_name(name):
         found = _find_removable(name)
@@ -200,67 +209,80 @@ def cmd_remove(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_confirm(args: argparse.Namespace) -> int:
+def cmd_confirm(*, skill: str, from_repo: str | None, id: str | None) -> int:
     """Store the owner's confirmation of a library skill's last stored `warn` or
     confirmable `incomplete` result (R10j); it needs `--yes` (R46)."""
-    skill = resolve_skill(args.skill, args.from_repo)
-    if isinstance(skill, CliError):
-        return fail(skill)
-    clone = library_repo_name(skill) if skill.source == "library" else None
+    resolved = resolve_skill(skill, from_repo)
+    if isinstance(resolved, CliError):
+        return fail(resolved)
+    clone = library_repo_name(resolved) if resolved.source == "library" else None
     if clone is None:
         return fail(
             CliError(
                 KIND_PRECONDITION_FAILED,
-                f"'{skill.name}' is not a library skill: only a third-party skill "
+                f"'{resolved.name}' is not a library skill: only a third-party skill "
                 "has a scan result to confirm",
             )
         )
     try:
-        key = lock_key(clone, skill.name)
+        key = lock_key(clone, resolved.name)
         entry = load_lock().skills.get(key)
     except (CopyError, LockFileError) as exc:
-        return fail(CliError(KIND_OPERATION_FAILED, f"'{skill.name}': {exc}"))
+        return fail(CliError(KIND_OPERATION_FAILED, f"'{resolved.name}': {exc}"))
     record = entry.model_scan if entry else None
-    problem = _confirm_problem(skill, record)
+    problem = _confirm_problem(resolved, record)
     if problem:
         return fail(problem)
     assert record is not None
-    if args.id is not None and args.id != result_id(record):
-        return fail(_other_stored_result(skill, record, args.id))
+    if id is not None and id != result_id(record):
+        return fail(_other_stored_result(resolved, record, id))
     if record.confirmed_at:
-        return _confirm_report(skill, record, changed=False)
-    item = f"{skill.name} (from {clone}): confirm the stored {record.verdict} result"
+        return _confirm_report(resolved, record, changed=False)
+    item = f"{resolved.name} (from {clone}): confirm the stored {record.verdict} result"
     if not require_yes(
         "confirm", "no paid scan; it stores the owner's confirmation", [item]
     ):
-        return _confirm_report(skill, record, changed=False)
-    return _confirm_store(skill, clone, record)
+        return _confirm_report(resolved, record, changed=False)
+    return _confirm_store(resolved, clone, record)
 
 
-def _shelve_repeat_flags(args: argparse.Namespace) -> tuple[str, ...]:
+def _shelve_repeat_flags(
+    *, shelf: str, hint: str | None, about: str | None, eu: bool
+) -> tuple[str, ...]:
     """The flags of this run that the printed confirm command repeats."""
-    flags = [f"--shelf={args.shelf}"]
-    if args.hint is not None:
-        flags.append(f"--hint={args.hint}")
-    if args.about is not None:
-        flags.append(f"--about={args.about}")
-    if args.eu:
+    flags = [f"--shelf={shelf}"]
+    if hint is not None:
+        flags.append(f"--hint={hint}")
+    if about is not None:
+        flags.append(f"--about={about}")
+    if eu:
         flags.append("--eu")
     return tuple(flags)
 
 
-def cmd_shelve(args: argparse.Namespace) -> int:
+def cmd_shelve(
+    *,
+    skill: str,
+    shelf: str,
+    from_repo: str | None,
+    hint: str | None,
+    about: str | None,
+    force: bool,
+    confirm: bool,
+    confirm_id: str | None,
+    eu: bool,
+) -> int:
     req = ShelveRequest(
-        args.skill,
-        args.shelf,
-        args.from_repo,
-        args.hint,
-        args.about,
-        args.force,
-        confirm=args.confirm or args.confirm_id is not None,
-        confirm_id=args.confirm_id,
-        eu=args.eu,
-        repeat_flags=_shelve_repeat_flags(args),
+        name=skill,
+        topic=shelf,
+        from_repo=from_repo,
+        hint=hint,
+        about=about,
+        force=force,
+        confirm=confirm or confirm_id is not None,
+        confirm_id=confirm_id,
+        eu=eu,
+        repeat_flags=_shelve_repeat_flags(shelf=shelf, hint=hint, about=about, eu=eu),
     )
     dry_run = run_context().dry_run
     result = shelve_skill(req, dry_run=dry_run)
@@ -270,21 +292,21 @@ def cmd_shelve(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def cmd_unshelve(args: argparse.Namespace) -> int:
+def cmd_unshelve(*, skill: str) -> int:
     dry_run = run_context().dry_run
-    result = unshelve_skill(args.skill, dry_run=dry_run)
+    result = unshelve_skill(skill, dry_run=dry_run)
     if isinstance(result, CliError):
         return fail(result)
     emit_result(result.as_dict(dry_run), result.text(dry_run))
     return EXIT_OK
 
 
-def cmd_update(args: argparse.Namespace) -> int:
+def cmd_update(*, repo: str | None, force: bool, eu: bool) -> int:
     """`update [repo]`: fetch, compare, and re-scan only what changed (R31 to R31c)."""
-    targets = update_targets(args.repo)
+    targets = update_targets(repo)
     if isinstance(targets, CliError):
         return fail(targets)
-    opts = TargetOptions(force=args.force, eu=args.eu, command="update")
+    opts = TargetOptions(force=force, eu=eu, command="update")
     dry_run = run_context().dry_run
     clones = update_libraries(targets, opts, dry_run=dry_run)
     lines = [line for clone in clones for line in _clone_lines(clone)]
@@ -320,12 +342,12 @@ def _result_text(results: list[SkillResult]) -> str:
     return "\n".join(lines)
 
 
-def cmd_apply(args: argparse.Namespace) -> int:
+def cmd_apply(*, file: str, go: bool, eu: bool, confirm: bool) -> int:
     """`apply <file> [--go]`: print the plan, and with `--go` make it (R27)."""
-    items = build_apply_plan(Path(args.file))
+    items = build_apply_plan(Path(file))
     if isinstance(items, CliError):
         return fail(items)
-    go = args.go and not run_context().dry_run
+    go = go and not run_context().dry_run
     data: dict[str, object] = {
         "go": go,
         "dry_run": run_context().dry_run,
@@ -339,7 +361,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
             text += "\nNothing was changed; run again with --go to make these changes"
         emit_result(data, text)
         return EXIT_OK
-    results = run_apply(items, ApplyOptions(eu=args.eu, confirm=args.confirm))
+    results = run_apply(items, ApplyOptions(eu=eu, confirm=confirm))
     if isinstance(results, CliError):
         return fail(results)
     data["results"] = [r.as_dict() for r in results]
@@ -349,19 +371,18 @@ def cmd_apply(args: argparse.Namespace) -> int:
     return fail(failure) if failure else EXIT_OK
 
 
-def cmd_path(args: argparse.Namespace) -> int:
-    found = lookup_path(args.skill, args.from_repo)
+def cmd_path(*, skill: str, from_repo: str | None) -> int:
+    found = lookup_path(skill, from_repo)
     if isinstance(found, CliError):
         return fail(found)
-    skill, folder = found
-    data = {"name": skill.name, "path": str(folder), "origin": skill.origin}
+    resolved, folder = found
+    data = {"name": resolved.name, "path": str(folder), "origin": resolved.origin}
     emit_result(data, scanner_text(str(folder)))  # one line, whatever the folder (R20)
     return EXIT_OK
 
 
-def cmd_list(args: argparse.Namespace) -> int:
-    query = getattr(args, "query", None)
-    if getattr(args, "installed", False):
+def cmd_list(*, query: str | None, installed: bool) -> int:
+    if installed:
         doc = installed_document(query)
         emit_result(doc, _installed_text(doc))
     else:
@@ -370,15 +391,15 @@ def cmd_list(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def cmd_info(args: argparse.Namespace) -> int:
-    doc = skill_info(args.skill, args.from_repo)
+def cmd_info(*, skill: str, from_repo: str | None) -> int:
+    doc = skill_info(skill, from_repo)
     if isinstance(doc, CliError):
         return fail(doc)
     emit_result(doc, _info_text(doc))
     return EXIT_OK
 
 
-def cmd_doctor(_args: argparse.Namespace) -> int:
+def cmd_doctor() -> int:
     doc = doctor_document(doctor_items())
     emit_result(doc, _doctor_text(doc))
     problems = int(doc["problems"])  # type: ignore[call-overload]
@@ -394,12 +415,12 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
     )
 
 
-def cmd_dashboard(args: argparse.Namespace) -> int:
+def cmd_dashboard(*, no_cache: bool, eu: bool) -> int:
     """`dashboard --json` prints the rows and the header (R23a); without it the page
     is served until Done or Ctrl+C (R23)."""
     if run_context().json_output:
         progress = Progress(stderr_progress_sink())
-        document = dashboard_document(use_cache=not args.no_cache, progress=progress)
+        document = dashboard_document(use_cache=not no_cache, progress=progress)
         progress.finish()
         emit_result(document)
         return EXIT_OK
@@ -412,4 +433,4 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
                 next_argv=["skillm", "dashboard", "--json"],
             )
         )
-    return serve_dashboard(eu=args.eu, use_cache=not args.no_cache)
+    return serve_dashboard(eu=eu, use_cache=not no_cache)

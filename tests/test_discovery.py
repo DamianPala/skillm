@@ -1,6 +1,5 @@
 """Slice 3: frontmatter blocks, roots and origin, add, remove, layout migration."""
 
-import argparse
 import json
 import logging
 import os
@@ -182,10 +181,6 @@ class TestRootsAndOrigin:
 # --- R4: add ---
 
 
-def _args(**kw: object) -> argparse.Namespace:
-    return argparse.Namespace(**kw)
-
-
 def _local_repo(tmp: Path) -> Path:
     repo = tmp / "origin-repo"
     write_skill(repo / "skills" / "one", "one", "first")
@@ -202,7 +197,7 @@ def _local_repo(tmp: Path) -> Path:
 class TestAddLocal:
     def test_links_a_folder_into_sources(self, bare_home: HomeEnv, tmp_path: Path):
         repo = write_skill(tmp_path / "mine" / "sk", "sk", "d").parent
-        rc = skillm.cmd_add(_args(source=str(repo), force=False))
+        rc = skillm.cmd_add(source=str(repo), force=False)
         assert rc == 0
         link = bare_home.sources / "mine"
         assert link.is_symlink()
@@ -212,15 +207,15 @@ class TestAddLocal:
         self, bare_home: HomeEnv, tmp_path: Path
     ):
         repo = write_skill(tmp_path / "mine" / "sk", "sk", "d").parent
-        assert skillm.cmd_add(_args(source=str(repo), force=False)) == 0
-        assert skillm.cmd_add(_args(source=str(repo), force=False)) == 1
+        assert skillm.cmd_add(source=str(repo), force=False) == 0
+        assert skillm.cmd_add(source=str(repo), force=False) == 1
         assert bare_home.trash_calls() == []
 
     def test_force_replaces_through_the_trash(self, bare_home: HomeEnv, tmp_path: Path):
         old = write_skill(tmp_path / "a" / "mine" / "sk", "sk", "d").parent
         new = write_skill(tmp_path / "b" / "mine" / "sk", "sk", "d").parent
-        assert skillm.cmd_add(_args(source=str(old), force=False)) == 0
-        assert skillm.cmd_add(_args(source=str(new), force=True)) == 0
+        assert skillm.cmd_add(source=str(old), force=False) == 0
+        assert skillm.cmd_add(source=str(new), force=True) == 0
         link = bare_home.sources / "mine"
         assert link.resolve() == new.resolve()
         assert bare_home.trash_calls() == [["--", str(link)]]
@@ -230,7 +225,7 @@ class TestAddLocal:
     ):
         write_skill(bare_home.sources / "mine" / "sk", "sk", "real")
         repo = write_skill(tmp_path / "mine" / "sk", "sk", "d").parent
-        assert skillm.cmd_add(_args(source=str(repo), force=True)) == 0
+        assert skillm.cmd_add(source=str(repo), force=True) == 0
         assert (bare_home.trash / "mine" / "sk" / "SKILL.md").is_file()
 
     def test_force_without_trash_command_changes_nothing(
@@ -240,11 +235,11 @@ class TestAddLocal:
         (bare_home.bin_dir / "trash-put").unlink()
         os.environ["PATH"] = str(bare_home.bin_dir)
         repo = write_skill(tmp_path / "mine" / "sk", "sk", "d").parent
-        assert skillm.cmd_add(_args(source=str(repo), force=True)) == 1
+        assert skillm.cmd_add(source=str(repo), force=True) == 1
         assert (bare_home.sources / "mine" / "sk" / "SKILL.md").is_file()
 
     def test_not_a_directory(self, bare_home: HomeEnv, tmp_path: Path):
-        assert skillm.cmd_add(_args(source=str(tmp_path / "nope"), force=False)) == 1
+        assert skillm.cmd_add(source=str(tmp_path / "nope"), force=False) == 1
 
 
 class TestAddGit:
@@ -259,7 +254,7 @@ class TestAddGit:
             return True, ""
 
         monkeypatch.setattr(skillm, "fetch_git_clone", fake_clone)
-        rc = skillm.cmd_add(_args(source="owner/repo", force=False))
+        rc = skillm.cmd_add(source="owner/repo", force=False)
         assert rc == 0
         assert calls == [
             ("https://github.com/owner/repo.git", bare_home.library / "repo")
@@ -271,7 +266,7 @@ class TestAddGit:
         self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
     ):
         monkeypatch.setattr(skillm, "fetch_git_clone", lambda u, t: (False, "boom"))
-        assert skillm.cmd_add(_args(source="owner/repo", force=False)) == 1
+        assert skillm.cmd_add(source="owner/repo", force=False) == 1
 
     def test_existing_clone_needs_force_and_goes_to_the_trash(
         self, spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
@@ -281,11 +276,14 @@ class TestAddGit:
             return True, ""
 
         monkeypatch.setattr(skillm, "fetch_git_clone", fake_clone)
-        args = _args(source="https://example.invalid/x/lib.git", force=False)
-        assert skillm.cmd_add(args) == 1
+        assert (
+            skillm.cmd_add(source="https://example.invalid/x/lib.git", force=False) == 1
+        )
         assert (spec_home.library / "lib" / "delta").is_dir()
-        args.force = True
-        assert skillm.cmd_add(args) == 0
+
+        assert (
+            skillm.cmd_add(source="https://example.invalid/x/lib.git", force=True) == 0
+        )
         assert (spec_home.trash / "lib" / "delta" / "SKILL.md").is_file()
         assert (spec_home.library / "lib" / "fresh").is_dir()
         assert not (spec_home.library / "lib" / "delta").exists()
@@ -294,9 +292,7 @@ class TestAddGit:
         self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
     ):
         monkeypatch.setattr(skillm, "fetch_git_clone", lambda u, t: pytest.fail("ran"))
-        assert (
-            skillm.cmd_add(_args(source="https://example.invalid/..", force=True)) == 1
-        )
+        assert skillm.cmd_add(source="https://example.invalid/..", force=True) == 1
 
 
 class TestAddUrl:
@@ -410,7 +406,7 @@ class TestAddUrl:
 
 
 def _remove(name: str) -> int:
-    return skillm.cmd_remove(_args(name=name))
+    return skillm.cmd_remove(name=name)
 
 
 def _link(link: Path, target: Path) -> None:

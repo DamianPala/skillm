@@ -45,7 +45,7 @@ from skillm.core.output import require_yes
 from skillm.core.output import scanner_text
 
 # --- Update (R31 to R31c) ---
-# `update_libraries` and the pieces under it take no argparse namespace, so a page or
+# `update_libraries` and the pieces under it take plain values, so a page or
 # a script can call them. A fetch moves only the clone's remote refs; the clone's own
 # branch moves (`reset --hard`) only after the owner's yes, and a vetted copy changes
 # only through the scan gate, so what an agent loads never changes before a scan.

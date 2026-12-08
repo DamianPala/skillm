@@ -17,7 +17,7 @@ line per write (test id, name, number of modules rebound), to compare runs.
 import os
 import pkgutil
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
@@ -148,3 +148,21 @@ class _Seam:
 
 
 skillm: Any = _Seam()
+
+
+def extra_command(
+    monkeypatch: Any,
+    *,
+    name: str,
+    help_text: str,
+    handler: Callable[[], int] | None = None,
+) -> None:
+    """Register an in-process command for a test, restored by monkeypatch."""
+
+    def add(sub: Any) -> None:
+        parser = sub.add_parser(name, help=help_text)
+        if handler is not None:
+            callback = handler
+            parser.set_defaults(func=lambda _: callback())
+
+    monkeypatch.setattr(skillm, "_PARSER_BUILDERS", [*skillm._PARSER_BUILDERS, add])

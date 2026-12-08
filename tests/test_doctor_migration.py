@@ -6,7 +6,6 @@ repoint of R48) is a `clone_link` problem, and a working link to a folder with n
 on such a skill. Everything runs in the fake home.
 """
 
-import argparse
 import json
 import os
 from pathlib import Path
@@ -63,7 +62,7 @@ class TestCloneLink:
         self, spec_home: HomeEnv, capsys: pytest.CaptureFixture[str]
     ):
         _clone_link_delta(spec_home)
-        assert skillm.cmd_doctor(argparse.Namespace()) == 1
+        assert skillm.cmd_doctor() == 1
         out = capsys.readouterr().out
         assert "[links] clone link: global" in out and "skills/delta" in out
         assert "fix: skillm install delta" in out
@@ -176,11 +175,11 @@ class TestCloneLinkInReports:
         self, spec_home: HomeEnv, capsys: pytest.CaptureFixture[str]
     ):
         _clone_link_delta(spec_home)
-        skillm.cmd_list(argparse.Namespace(query=None, installed=False))
+        skillm.cmd_list(query=None, installed=False)
         assert "linked to its clone" in capsys.readouterr().out
-        skillm.cmd_list(argparse.Namespace(query=None, installed=True))
+        skillm.cmd_list(query=None, installed=True)
         assert "clone link" in capsys.readouterr().out
-        skillm.cmd_info(argparse.Namespace(skill="delta", from_repo=None))
+        skillm.cmd_info(skill="delta", from_repo=None)
         assert "linked to its clone" in capsys.readouterr().out
 
     def test_path_refuses_and_names_the_link_and_the_fix(self, spec_home: HomeEnv):
@@ -220,7 +219,7 @@ class TestNotASkill:
         plain = spec_home.home / "plain"
         plain.mkdir()
         _link(plain, spec_home.home / ".agents" / "skills", "plain")
-        assert skillm.cmd_doctor(argparse.Namespace()) == 0
+        assert skillm.cmd_doctor() == 0
         assert "[links] not a skill" in capsys.readouterr().out
 
     def test_claude_code_own_real_folders_are_not_flagged(self, spec_home: HomeEnv):

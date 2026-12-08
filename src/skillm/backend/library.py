@@ -1,4 +1,3 @@
-import argparse
 import hashlib
 import json
 import os
@@ -168,14 +167,14 @@ def _install_one(
     )
 
 
-def _repeat_flags(args: argparse.Namespace) -> tuple[str, ...]:
+def _repeat_flags(*, project: bool, agent: str | None, eu: bool) -> tuple[str, ...]:
     """The flags of this run that the printed `--confirm --yes` command repeats."""
     flags: list[str] = []
-    if args.project:
+    if project:
         flags.append("--project")
-    if args.agent:
-        flags.append(f"--agent={args.agent}")
-    if args.eu:
+    if agent:
+        flags.append(f"--agent={agent}")
+    if eu:
         flags.append("--eu")
     return tuple(flags)
 

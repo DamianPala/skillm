@@ -20,7 +20,7 @@ from skillm.core.output import log
 # --- Shelves ---
 # The shelf state file, the generator of both shelf forms, and `shelve` /
 # `unshelve` (R11 to R18, R37 to R40). The commands are thin: `shelve_skill`,
-# `unshelve_skill` and `take_off_shelf` take no argparse namespace, so `apply` and
+# `unshelve_skill` and `take_off_shelf` take plain values, so `apply` and
 # the dashboard can call them. An interrupted call is finished by running it again
 # (R18): the order of the writes below is what makes that true.
 

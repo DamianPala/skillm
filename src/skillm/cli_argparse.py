@@ -15,18 +15,18 @@ Infra:        doctor, schema
 import argparse
 import json
 import os
+import re
 import sys
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from typing import NoReturn
 
 from skillm import __version__
 from skillm.backend.links import extra_agent_names
-from skillm.backend.scan.release import _confirm_ids_apart
-from skillm.backend.scan.release import _result_id_arg
 from skillm.commands.actions import cmd_add
 from skillm.commands.actions import cmd_apply
 from skillm.commands.actions import cmd_confirm
@@ -55,7 +55,6 @@ from skillm.core.errors import SCHEMA_VERSION
 from skillm.core.errors import STANDARD_NAME
 from skillm.core.errors import STANDARD_VERSION
 from skillm.core.errors import TOOL_FORMAT_DEFAULTS
-from skillm.core.errors import _Command
 from skillm.core.errors import _FALLBACK_META
 from skillm.core.errors import set_run_context
 from skillm.core.output import emit_error
@@ -169,6 +168,13 @@ class _Parser(argparse.ArgumentParser):
             hint=f"Run `{self.prog} --help` for the accepted form",
             next_argv=[*self.prog.split(), "--help"],
         )
+
+
+@dataclass(frozen=True)
+class _Command:
+    name: str
+    parser: argparse.ArgumentParser
+    help: str
 
 
 def _registered_commands(parser: argparse.ArgumentParser) -> list[_Command]:
@@ -321,10 +327,9 @@ def schema_detail(
     )
 
 
-def cmd_schema(args: argparse.Namespace) -> int:
+def cmd_schema(*, path: Sequence[str]) -> int:
     """Print the introspection index, or one command's detail, as JSON only (D5c)."""
     parser = build_parser()
-    path = list(args.path)
     doc = schema_detail(parser, path) if path else schema_index(parser)
     indent = 2 if sys.stdout.isatty() else None
     sys.stdout.write(json.dumps(doc, ensure_ascii=False, indent=indent) + "\n")
@@ -332,6 +337,30 @@ def cmd_schema(args: argparse.Namespace) -> int:
 
 
 # confirm (R10j, R46)
+
+
+def _confirm_ids_apart(argv: Sequence[str]) -> list[str]:
+    """`--confirm=ID` as the option that takes the id; nothing after `--` is touched."""
+    out: list[str] = []
+    for i, arg in enumerate(argv):
+        if arg == "--":
+            return [*out, *argv[i:]]
+        out.append(
+            "--confirm-result=" + arg.removeprefix("--confirm=")
+            if arg.startswith("--confirm=")
+            else arg
+        )
+    return out
+
+
+def _result_id_arg(text: str) -> str:
+    """A result id as typed: 12 lowercase hex digits."""
+    if not re.fullmatch(r"[0-9a-f]{12}", text):
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not a result id (12 lowercase hex digits); "
+            "write it as --confirm=ID"
+        )
+    return text
 
 
 def add_confirm_option(p: argparse.ArgumentParser) -> None:
@@ -378,7 +407,7 @@ def _add_path_parser(sub: _SubParsers) -> None:
         "--from", dest="from_repo", help="pick skill from specific library repo"
     )
     p.add_argument("skill", help="skill name")
-    p.set_defaults(func=cmd_path)
+    p.set_defaults(func=lambda a: cmd_path(skill=a.skill, from_repo=a.from_repo))
 
 
 @_parser_builder
@@ -388,7 +417,7 @@ def _add_list_parser(sub: _SubParsers) -> None:
     p.add_argument(
         "--installed", action="store_true", help="show only installed skills"
     )
-    p.set_defaults(func=cmd_list)
+    p.set_defaults(func=lambda a: cmd_list(query=a.query, installed=a.installed))
 
 
 @_parser_builder
@@ -398,7 +427,7 @@ def _add_info_parser(sub: _SubParsers) -> None:
     p.add_argument(
         "--from", dest="from_repo", help="show specific library repo version"
     )
-    p.set_defaults(func=cmd_info)
+    p.set_defaults(func=lambda a: cmd_info(skill=a.skill, from_repo=a.from_repo))
 
 
 @_parser_builder
@@ -429,7 +458,19 @@ def _add_install_parser(sub: _SubParsers) -> None:
         "--from", dest="from_repo", help="pick skill from specific library repo"
     )
     p.add_argument("skills", nargs="+", help="skill name(s)")
-    p.set_defaults(func=cmd_install, writes=True)
+    p.set_defaults(
+        func=lambda a: cmd_install(
+            project=a.project,
+            agent=a.agent,
+            force=a.force,
+            confirm=a.confirm,
+            confirm_id=a.confirm_id,
+            eu=a.eu,
+            skills=a.skills,
+            from_repo=a.from_repo,
+        ),
+        writes=True,
+    )
 
 
 @_parser_builder
@@ -447,7 +488,10 @@ def _add_confirm_parser(sub: _SubParsers) -> None:
         type=_result_id_arg,
         help="the result id a refusal printed: confirm only that result",
     )
-    p.set_defaults(func=cmd_confirm, writes=True)
+    p.set_defaults(
+        func=lambda a: cmd_confirm(skill=a.skill, from_repo=a.from_repo, id=a.id),
+        writes=True,
+    )
 
 
 @_parser_builder
@@ -464,7 +508,10 @@ def _add_uninstall_parser(sub: _SubParsers) -> None:
         help="also remove from this harness's skills folder",
     )
     p.add_argument("skills", nargs="+", help="skill name(s)")
-    p.set_defaults(func=cmd_uninstall, writes=True)
+    p.set_defaults(
+        func=lambda a: cmd_uninstall(skills=a.skills, project=a.project, agent=a.agent),
+        writes=True,
+    )
 
 
 @_parser_builder
@@ -492,14 +539,27 @@ def _add_shelve_parser(sub: _SubParsers) -> None:
         action="store_true",
         help="send the model scan to OpenRouter's EU endpoint",
     )
-    p.set_defaults(func=cmd_shelve, writes=True)
+    p.set_defaults(
+        func=lambda a: cmd_shelve(
+            skill=a.skill,
+            shelf=a.shelf,
+            from_repo=a.from_repo,
+            hint=a.hint,
+            about=a.about,
+            force=a.force,
+            confirm=a.confirm,
+            confirm_id=a.confirm_id,
+            eu=a.eu,
+        ),
+        writes=True,
+    )
 
 
 @_parser_builder
 def _add_unshelve_parser(sub: _SubParsers) -> None:
     p = sub.add_parser("unshelve", help="take a skill off its shelf")
     p.add_argument("skill", help="skill name")
-    p.set_defaults(func=cmd_unshelve, writes=True)
+    p.set_defaults(func=lambda a: cmd_unshelve(skill=a.skill), writes=True)
 
 
 @_parser_builder
@@ -510,14 +570,14 @@ def _add_add_parser(sub: _SubParsers) -> None:
         help="git URL, owner/repo, local path, or .md URL (single skill)",
     )
     p.add_argument("--force", action="store_true", help="overwrite existing")
-    p.set_defaults(func=cmd_add, writes=True)
+    p.set_defaults(func=lambda a: cmd_add(source=a.source, force=a.force), writes=True)
 
 
 @_parser_builder
 def _add_remove_parser(sub: _SubParsers) -> None:
     p = sub.add_parser("remove", help="remove from library")
     p.add_argument("name", help="repo/folder name in library/")
-    p.set_defaults(func=cmd_remove, writes=True)
+    p.set_defaults(func=lambda a: cmd_remove(name=a.name), writes=True)
 
 
 @_parser_builder
@@ -536,7 +596,9 @@ def _add_update_parser(sub: _SubParsers) -> None:
         action="store_true",
         help="send the model scan to OpenRouter's EU endpoint",
     )
-    p.set_defaults(func=cmd_update, writes=True)
+    p.set_defaults(
+        func=lambda a: cmd_update(repo=a.repo, force=a.force, eu=a.eu), writes=True
+    )
 
 
 @_parser_builder
@@ -565,7 +627,10 @@ def _add_apply_parser(sub: _SubParsers) -> None:
         action="store_true",
         help="send the model scan to OpenRouter's EU endpoint",
     )
-    p.set_defaults(func=cmd_apply, writes=True)
+    p.set_defaults(
+        func=lambda a: cmd_apply(file=a.file, go=a.go, eu=a.eu, confirm=a.confirm),
+        writes=True,
+    )
 
 
 @_parser_builder
@@ -573,7 +638,7 @@ def _add_doctor_parser(sub: _SubParsers) -> None:
     p = sub.add_parser(
         "doctor", help="report problems and notes about skills and folders"
     )
-    p.set_defaults(func=cmd_doctor)
+    p.set_defaults(func=lambda _: cmd_doctor())
 
 
 @_parser_builder
@@ -592,7 +657,7 @@ def _add_schema_parser(sub: _SubParsers) -> None:
         nargs="*",
         help="command path, for example `doctor`; none prints the index",
     )
-    p.set_defaults(func=cmd_schema)
+    p.set_defaults(func=lambda a: cmd_schema(path=a.path))
 
 
 @_parser_builder
@@ -611,7 +676,7 @@ def _add_dashboard_parser(sub: _SubParsers) -> None:
         action="store_true",
         help="read every session file again instead of using the usage cache",
     )
-    p.set_defaults(func=cmd_dashboard)
+    p.set_defaults(func=lambda a: cmd_dashboard(no_cache=a.no_cache, eu=a.eu))
 
 
 _EPILOG = """\

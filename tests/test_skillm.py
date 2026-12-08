@@ -1,6 +1,5 @@
 """Tests for skillm.py."""
 
-import argparse
 from pathlib import Path
 from unittest.mock import patch
 
@@ -415,10 +414,7 @@ class TestFindProjectRoot:
 
 class TestCmdList:
     def test_empty(self, skills_env, capsys):
-        args = argparse.Namespace(
-            command="list", query=None, installed=False, verbose=False
-        )
-        ret = skillm.cmd_list(args)
+        ret = skillm.cmd_list(query=None, installed=False)
         assert ret == 0
         assert "No skills found" in capsys.readouterr().out
 
@@ -427,10 +423,7 @@ class TestCmdList:
         make_skill(sd / "alpha", name="alpha", description="Alpha skill")
         make_skill(sd / "beta", name="beta", description="Beta skill")
 
-        args = argparse.Namespace(
-            command="list", query=None, installed=False, verbose=False
-        )
-        ret = skillm.cmd_list(args)
+        ret = skillm.cmd_list(query=None, installed=False)
         assert ret == 0
         out = capsys.readouterr().out
         assert "alpha" in out
@@ -441,10 +434,7 @@ class TestCmdList:
         sd = skills_env["skills_dir"]
         make_skill(sd / "alpha", name="alpha", description="Alpha skill")
 
-        args = argparse.Namespace(
-            command="list", query=None, installed=False, verbose=False
-        )
-        skillm.cmd_list(args)
+        skillm.cmd_list(query=None, installed=False)
         out = capsys.readouterr().out
         assert "idle" not in out.split("Total:")[1]
         assert "active" not in out.split("Total:")[1]
@@ -454,10 +444,7 @@ class TestCmdList:
         make_skill(sd / "alpha", name="alpha", description="Alpha skill")
         make_skill(sd / "beta", name="beta", description="Beta skill")
 
-        args = argparse.Namespace(
-            command="list", query="alpha", installed=False, verbose=False
-        )
-        ret = skillm.cmd_list(args)
+        ret = skillm.cmd_list(query="alpha", installed=False)
         assert ret == 0
         out = capsys.readouterr().out
         assert "alpha" in out
@@ -468,10 +455,7 @@ class TestCmdList:
         sd = skills_env["skills_dir"]
         make_skill(sd / "x", name="x", description="Uses tailwind CSS")
 
-        args = argparse.Namespace(
-            command="list", query="tailwind", installed=False, verbose=False
-        )
-        skillm.cmd_list(args)
+        skillm.cmd_list(query="tailwind", installed=False)
         out = capsys.readouterr().out
         assert "x" in out
         assert "Total: 1" in out
@@ -480,10 +464,7 @@ class TestCmdList:
         sd = skills_env["skills_dir"]
         make_skill(sd / "alpha", name="alpha", description="Alpha skill")
 
-        args = argparse.Namespace(
-            command="list", query="zzz", installed=False, verbose=False
-        )
-        ret = skillm.cmd_list(args)
+        ret = skillm.cmd_list(query="zzz", installed=False)
         assert ret == 0
         assert "No skills matching" in capsys.readouterr().out
 
@@ -491,10 +472,7 @@ class TestCmdList:
         sd = skills_env["skills_dir"]
         make_skill(sd / "x", name="x", description="A" * 100)
 
-        args = argparse.Namespace(
-            command="list", query=None, installed=False, verbose=False
-        )
-        skillm.cmd_list(args)
+        skillm.cmd_list(query=None, installed=False)
         out = capsys.readouterr().out
         assert "..." in out
 
@@ -503,10 +481,7 @@ class TestCmdList:
         make_skill(sd / "pack1" / "dupe", name="dupe", description="first version")
         make_skill(sd / "pack2" / "dupe", name="dupe", description="second version")
 
-        args = argparse.Namespace(
-            command="list", query=None, installed=False, verbose=False
-        )
-        skillm.cmd_list(args)
+        skillm.cmd_list(query=None, installed=False)
         out = capsys.readouterr().out
         assert "dupe" in out
         assert "--from pack1" in out and "--from pack2" in out
@@ -516,10 +491,7 @@ class TestCmdList:
         sd = skills_env["skills_dir"]
         make_skill(sd / "TailWind", name="TailWind", description="CSS framework")
 
-        args = argparse.Namespace(
-            command="list", query="tailwind", installed=False, verbose=False
-        )
-        skillm.cmd_list(args)
+        skillm.cmd_list(query="tailwind", installed=False)
         assert "TailWind" in capsys.readouterr().out
 
     def test_installed_shows_global(self, skills_env, capsys):
@@ -531,10 +503,7 @@ class TestCmdList:
         (global_dir / "my-skill").symlink_to(skill)
 
         with patch.object(skillm, "find_project_root", return_value=None):
-            args = argparse.Namespace(
-                command="list", query=None, installed=True, verbose=False
-            )
-            ret = skillm.cmd_list(args)
+            ret = skillm.cmd_list(query=None, installed=True)
 
         assert ret == 0
         out = capsys.readouterr().out
@@ -556,10 +525,7 @@ class TestCmdList:
         (global_dir / "my-skill").symlink_to(skill)
 
         with patch.object(skillm, "find_project_root", return_value=project):
-            args = argparse.Namespace(
-                command="list", query=None, installed=True, verbose=False
-            )
-            ret = skillm.cmd_list(args)
+            ret = skillm.cmd_list(query=None, installed=True)
 
         assert ret == 0
         out = capsys.readouterr().out
@@ -574,10 +540,7 @@ class TestCmdList:
         (link_dir / "broken").symlink_to("/nonexistent")
 
         with patch.object(skillm, "find_project_root", return_value=project):
-            args = argparse.Namespace(
-                command="list", query=None, installed=True, verbose=False
-            )
-            skillm.cmd_list(args)
+            skillm.cmd_list(query=None, installed=True)
 
         out = capsys.readouterr().out
         assert "[broken]" in out
@@ -658,10 +621,7 @@ class TestCmdInfo:
             extras={"license": "MIT"},
         )
 
-        args = argparse.Namespace(
-            command="info", skill="my-skill", from_repo=None, verbose=False
-        )
-        ret = skillm.cmd_info(args)
+        ret = skillm.cmd_info(skill="my-skill", from_repo=None)
         assert ret == 0
         out = capsys.readouterr().out
         assert "my-skill" in out
@@ -671,10 +631,7 @@ class TestCmdInfo:
         assert "Installed:" in out
 
     def test_not_found(self, skills_env):
-        args = argparse.Namespace(
-            command="info", skill="nope", from_repo=None, verbose=False
-        )
-        assert skillm.cmd_info(args) == 1
+        assert skillm.cmd_info(skill="nope", from_repo=None) == 1
 
     def test_with_helpers(self, skills_env, capsys):
         sd = skills_env["skills_dir"]
@@ -682,10 +639,7 @@ class TestCmdInfo:
         (s / "scripts").mkdir()
         (s / "assets").mkdir()
 
-        args = argparse.Namespace(
-            command="info", skill="h", from_repo=None, verbose=False
-        )
-        skillm.cmd_info(args)
+        skillm.cmd_info(skill="h", from_repo=None)
         out = capsys.readouterr().out
         assert "assets" in out
         assert "scripts" in out
@@ -694,10 +648,7 @@ class TestCmdInfo:
         sd = skills_env["skills_dir"]
         make_skill(sd / "loc", name="loc", description="local skill")
 
-        args = argparse.Namespace(
-            command="info", skill="loc", from_repo=None, verbose=False
-        )
-        skillm.cmd_info(args)
+        skillm.cmd_info(skill="loc", from_repo=None)
         out = capsys.readouterr().out
         assert "local" in out
 
@@ -709,10 +660,7 @@ class TestCmdInfo:
         long_path.mkdir(parents=True)
         (long_path / "SKILL.md").write_text("---\nname: x\n---\n" + "A" * 1000)
 
-        args = argparse.Namespace(
-            command="info", skill="x", from_repo=None, verbose=False
-        )
-        ret = skillm.cmd_info(args)
+        ret = skillm.cmd_info(skill="x", from_repo=None)
         assert ret == 0
         out = capsys.readouterr().out
         assert "Installed:" in out
@@ -726,10 +674,7 @@ class TestCmdInfo:
         make_skill(sd / "x", name="x", description="owned version")
         make_skill(lib / "repo" / "x", name="x", description="library version")
 
-        args = argparse.Namespace(
-            command="info", skill="x", from_repo=None, verbose=False
-        )
-        skillm.cmd_info(args)
+        skillm.cmd_info(skill="x", from_repo=None)
         out = capsys.readouterr().out
         assert "Installed:" in out
         assert "Also available" in out
@@ -740,10 +685,7 @@ class TestCmdInfo:
         make_skill(lib / "repo-a" / "x", name="x", description="version A")
         make_skill(lib / "repo-b" / "x", name="x", description="version B")
 
-        args = argparse.Namespace(
-            command="info", skill="x", from_repo="repo-a", verbose=False
-        )
-        ret = skillm.cmd_info(args)
+        ret = skillm.cmd_info(skill="x", from_repo="repo-a")
         assert ret == 0
         out = capsys.readouterr().out
         assert "repo-a" in out
@@ -755,10 +697,7 @@ class TestCmdInfo:
         lib.mkdir(parents=True)
         make_skill(lib / "repo-a" / "x", name="x", description="version A")
 
-        args = argparse.Namespace(
-            command="info", skill="x", from_repo="nope", verbose=False
-        )
-        assert skillm.cmd_info(args) == 1
+        assert skillm.cmd_info(skill="x", from_repo="nope") == 1
 
 
 class TestResolveSkill:
@@ -815,9 +754,7 @@ class TestResolveSkill:
 class TestCmdDoctor:
     def _run_doctor(self, skills_env, project=None):
         with patch.object(skillm, "find_project_root", return_value=project):
-            return skillm.cmd_doctor(
-                argparse.Namespace(command="doctor", verbose=False)
-            )
+            return skillm.cmd_doctor()
 
     def test_clean(self, skills_env, capsys):
         sd = skills_env["skills_dir"]

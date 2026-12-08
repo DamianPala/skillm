@@ -43,7 +43,7 @@ from skillm.core.output import scanner_text
 # --- Reports: path, list, info, doctor ---
 # The read-only commands of R19 to R22a, R43a, R43b and R44. Each one has a function
 # that takes plain values and returns a document or a CliError, so the dashboard's
-# Skills and Health tabs call it without argparse; `cmd_*` only prints. Everything a
+# Skills and Health tabs call it directly; `cmd_*` only prints. Everything a
 # skill, a clone or a scanner wrote is shown through `scanner_text` in the text forms.
 
 _PICKED_NOTE = "the shared-name rule (R3) picks one"

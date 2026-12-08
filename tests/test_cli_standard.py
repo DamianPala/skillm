@@ -2,6 +2,7 @@
 
 import io
 import json
+import re
 import subprocess
 import sys
 
@@ -100,9 +101,9 @@ class TestIndex:
     def test_lists_every_registered_command_sorted(self, spec_home):
         index = schema(spec_home)
         names = [c["name"] for c in index["commands"]]
-        parser = skillm.build_parser()
-        registered = {c.name for c in skillm._registered_commands(parser)}
-        assert set(names) == registered
+        assert set(names) == set(skillm.COMMAND_META)
+        for name in names:
+            assert spec_home.run(name, "--help").returncode == 0
         assert names == sorted(names)
         assert "schema" not in names
 
@@ -134,46 +135,57 @@ class TestIndex:
         for entry in entries.values():
             assert entry["effects"] in skillm.EFFECTS
 
-    def test_a_command_without_meta_is_listed_as_non_conforming(self, monkeypatch):
-        def _add(sub):
-            sub.add_parser("novel", help="a command nobody described")
-
-        monkeypatch.setattr(
-            skillm, "_PARSER_BUILDERS", [*skillm._PARSER_BUILDERS, _add]
+    def test_a_command_without_meta_is_listed_as_non_conforming(
+        self, monkeypatch, capsys
+    ):
+        seam.extra_command(
+            monkeypatch, name="novel", help_text="a command nobody described"
         )
-        cmd = next(
-            c
-            for c in skillm._registered_commands(skillm.build_parser())
-            if c.name == "novel"
+        assert skillm.main(["schema"]) == 0
+        index = json.loads(capsys.readouterr().out)
+        entry = next(c for c in index["commands"] if c["name"] == "novel")
+        assert entry["conforming"] is False
+
+    def test_meta_names_only_real_commands(self, spec_home):
+        for name in skillm.COMMAND_META:
+            assert spec_home.run(name, "--help").returncode == 0
+
+    def test_global_flags_are_declared_and_accepted_by_every_command(self, spec_home):
+        index = schema(spec_home)
+        flags = {f["name"] for f in index["global_flags"]}
+        assert flags == {"json", "yes", "dry-run", "verbose", "skills-dir"}
+        for name in [c["name"] for c in index["commands"]] + ["schema"]:
+            assert flags <= self._help_flags(spec_home, name), name
+
+    @staticmethod
+    def _help_flags(spec_home, name):
+        result = spec_home.run(name, "--help")
+        assert result.returncode == 0
+        return set(
+            re.findall(r"^ +(?:-\w,? +)?--([\w-]+)(?=[ =,\n])", result.stdout, re.M)
         )
-        assert skillm._command_entry(cmd)["conforming"] is False
-
-    def test_meta_names_only_real_commands(self):
-        registered = {
-            c.name for c in skillm._registered_commands(skillm.build_parser())
-        }
-        assert set(skillm.COMMAND_META) <= registered
-
-    def test_global_flags_are_declared_and_accepted_by_every_command(self):
-        parser = skillm.build_parser()
-        flags = [d["name"] for _, d in skillm._GLOBAL_FLAGS]
-        assert {"json", "yes", "dry-run"} <= set(flags)
-        for cmd in skillm._registered_commands(parser):
-            for flag in flags:
-                assert f"--{flag}" in cmd.parser._option_string_actions, (
-                    cmd.name,
-                    flag,
-                )
 
     def test_command_detail_matches_the_parser(self, spec_home):
-        parser = skillm.build_parser()
-        for cmd in skillm._registered_commands(parser):
-            detail = schema(spec_home, cmd.name)
-            assert detail["name"] == cmd.name
-            options = cmd.parser._option_string_actions
-            for flag in detail["flags"]:
-                assert f"--{flag['name']}" in options
-                assert flag["name"] not in {"json", "yes", "dry-run"}
+        index = schema(spec_home)
+        global_flags = {f["name"] for f in index["global_flags"]}
+        for entry in index["commands"]:
+            name = entry["name"]
+            detail = schema(spec_home, name)
+            assert detail["name"] == name
+            flags = {flag["name"] for flag in detail["flags"]}
+            visible = self._help_flags(spec_home, name)
+            hidden = flags - visible
+            if name in {"install", "shelve"}:
+                # The value-bearing form is intentionally excluded from human help.
+                assert hidden == {"confirm-result"}
+                argv = [name, "alpha", "--dry-run", "--confirm-result", "0123456789ab"]
+                if name == "shelve":
+                    argv.extend(["--shelf", "test"])
+                result = spec_home.run(*argv)
+                assert result.returncode == 0, result.stderr
+            else:
+                assert not hidden
+            assert flags.isdisjoint(global_flags)
             assert {"effects", "confirm", "interactive", "args"} <= set(detail)
         install = schema(spec_home, "install")
         assert [a["name"] for a in install["args"]] == ["skills"]
@@ -220,11 +232,10 @@ class TestGlobalFlags:
         assert spec_home.run("doctor", "--dry-run").returncode == 0
 
     def test_yes_and_dry_run_reach_the_run_context(self, spec_home):
-        parsed = skillm.build_parser().parse_args(
-            ["doctor", "--yes", "--dry-run", "--json"]
-        )
-        assert (parsed.yes, parsed.dry_run, parsed.json_output) == (True, True, True)
-        skillm.main(["doctor", "--yes", "--dry-run"])
+        assert skillm.main(["doctor", "--yes", "--dry-run", "--json"]) == 0
+        ctx = skillm.run_context()
+        assert (ctx.yes, ctx.dry_run, ctx.json_output) == (True, True, True)
+        assert skillm.main(["doctor", "--yes", "--dry-run"]) == 0
         ctx = skillm.run_context()
         assert (ctx.yes, ctx.dry_run, ctx.json_output) == (True, True, False)
 
@@ -327,19 +338,15 @@ class TestRequireYes:
         assert skillm.require_yes("a", "b") is False
 
     def test_through_main(self, monkeypatch, capsys):
-        def _add(sub):
-            p = sub.add_parser("gated", help="a gated demo")
-            p.set_defaults(func=_gated)
-
-        def _gated(_args):
+        def _gated():
             if skillm.require_yes("gated demo", "costs one scan", ["x"]):
                 print("done")
             else:
                 print("preview")
             return 0
 
-        monkeypatch.setattr(
-            skillm, "_PARSER_BUILDERS", [*skillm._PARSER_BUILDERS, _add]
+        seam.extra_command(
+            monkeypatch, name="gated", help_text="a gated demo", handler=_gated
         )
         monkeypatch.setitem(
             skillm.COMMAND_META,
@@ -421,7 +428,7 @@ class TestHelp:
         assert "doctor" in text and "schema" in text
 
     def test_each_command_has_help(self, spec_home):
-        for cmd in skillm._registered_commands(skillm.build_parser()):
-            result = spec_home.run(cmd.name, "--help")
+        for entry in schema(spec_home)["commands"]:
+            result = spec_home.run(entry["name"], "--help")
             assert result.returncode == 0
             assert "--json" in result.stdout

@@ -6,7 +6,6 @@ command never scans swaps them for stubs that leave a marker file. Stored scan
 results are written with the lock API, so a test needs no scan to get a `warn`.
 """
 
-import argparse
 import json
 import os
 import stat
@@ -572,11 +571,8 @@ class TestListJson:
 
 
 class TestListText:
-    def _text(self, capsys, **kw) -> str:
-        args = argparse.Namespace(query=None, installed=False)
-        for key, value in kw.items():
-            setattr(args, key, value)
-        assert skillm.cmd_list(args) == 0
+    def _text(self, capsys, *, query=None, installed=False) -> str:
+        assert skillm.cmd_list(query=query, installed=installed) == 0
         return capsys.readouterr().out
 
     def test_plain_list_has_a_table_and_the_total(self, spec_home, capsys):
@@ -672,7 +668,7 @@ class TestListInstalled:
 
     def test_broken_link_shows_as_name_broken_in_the_text(self, spec_home, capsys):
         link(spec_home.home / "nowhere", spec_home.home / ".claude" / "skills", "gone")
-        skillm.cmd_list(argparse.Namespace(query=None, installed=True))
+        skillm.cmd_list(query=None, installed=True)
         assert "gone [broken]" in capsys.readouterr().out
 
     def test_project_scope_comes_next_to_the_global_one(self, spec_home):
@@ -691,14 +687,14 @@ class TestListInstalled:
         monkeypatch.chdir(root)
         spec_home.run("install", "alpha")
         write_skill(root / ".claude" / "skills" / "local", "local", "L")
-        skillm.cmd_list(argparse.Namespace(query=None, installed=True))
+        skillm.cmd_list(query=None, installed=True)
         out = capsys.readouterr().out
         assert "Project:" in out and "Global:" in out
         assert "in: ~/.claude/skills, ~/.agents/skills" in out
         assert "idle /" in out
 
     def test_nothing_installed_says_so(self, spec_home, capsys):
-        skillm.cmd_list(argparse.Namespace(query=None, installed=True))
+        skillm.cmd_list(query=None, installed=True)
         out = capsys.readouterr().out
         assert "No project root found" in out
         assert "No skills installed globally." in out
@@ -785,8 +781,7 @@ class TestInfo:
         assert doc["skill"]["repo_origin"] == "o/r"
 
     def _text(self, capsys, name="epsilon", from_repo=None) -> str:
-        args = argparse.Namespace(skill=name, from_repo=from_repo)
-        assert skillm.cmd_info(args) == 0
+        assert skillm.cmd_info(skill=name, from_repo=from_repo) == 0
         return capsys.readouterr().out
 
     def test_text_shows_tier_cost_and_the_scan(self, spec_home, capsys):
@@ -957,7 +952,7 @@ class TestDoctorLibrary:
 
     def test_the_folder_name_is_escaped_in_text(self, spec_home, capsys):
         (spec_home.library / f"bad{ESC}[31m").mkdir()
-        assert skillm.cmd_doctor(argparse.Namespace()) == 1
+        assert skillm.cmd_doctor() == 1
         out = capsys.readouterr().out
         assert ESC not in out and "\\x1b[31m" in out
         assert "empty library repo" in out
@@ -1140,7 +1135,7 @@ class TestDoctorText:
         self, spec_home, capsys
     ):
         link(spec_home.home / "nowhere", spec_home.home / ".agents" / "skills", "gone")
-        assert skillm.cmd_doctor(argparse.Namespace()) == 1
+        assert skillm.cmd_doctor() == 1
         out = capsys.readouterr().out
         assert out.index("1 problem(s):") < out.index("Notes (")
         assert "[links] broken link: global" in out
@@ -1149,12 +1144,12 @@ class TestDoctorText:
 
     def test_a_clean_machine_says_so(self, bare_home, capsys):
         bare_home.sources.mkdir(parents=True)
-        assert skillm.cmd_doctor(argparse.Namespace()) == 0
+        assert skillm.cmd_doctor() == 0
         assert "No problems found." in capsys.readouterr().out
 
     def test_an_error_is_written_after_the_text(self, spec_home, capsys):
         (spec_home.library / "empty-repo").mkdir()
-        skillm.cmd_doctor(argparse.Namespace())
+        skillm.cmd_doctor()
         err = capsys.readouterr().err
         assert json.loads(err.splitlines()[-1])["error"]["kind"] == "issues_found"
 
