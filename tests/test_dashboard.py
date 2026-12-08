@@ -177,6 +177,42 @@ def cli(env: HomeEnv, *args: str) -> None:
     assert result.returncode == 0, result.stderr
 
 
+def test_import_and_dashboard_json_do_not_open_page_assets(bare_home: HomeEnv) -> None:
+    """R23: importing the page and printing JSON leave its package assets unopened."""
+    child_code = """
+import os
+import sys
+
+asset_opens = []
+def audit(event, args):
+    if event != "open" or not isinstance(args[0], (str, bytes, os.PathLike)):
+        return
+    path = os.fsdecode(args[0]).replace("\\\\", "/")
+    if "/skillm/dashboard/assets/" in path:
+        asset_opens.append(path)
+
+sys.addaudithook(audit)
+import skillm.dashboard.page
+from skillm.cli_argparse import main
+
+status = main(["dashboard", "--json"])
+if status != 0:
+    raise SystemExit(status)
+if asset_opens:
+    raise AssertionError(f"dashboard --json opened assets: {asset_opens}")
+"""
+    result = subprocess.run(
+        [seam.CLI[0], "-c", child_code],
+        env=bare_home.env,
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    json.loads(result.stdout)
+
+
 # --- R23: the token, the Host, the headers ---
 
 

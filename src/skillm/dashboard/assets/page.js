@@ -1,4 +1,4 @@
-_PAGE_JS = r"""
+
 'use strict';
 const TIERS = ['installed', 'shelved', 'library'];
 const TIER_ORDER = { installed: 0, shelved: 1, library: 2, leftover: 3 };
@@ -1613,4 +1613,3 @@ document.addEventListener('visibilitychange', async () => {
 
 document.getElementById('done').addEventListener('click', done);
 load();
-"""

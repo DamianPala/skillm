@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>skillm dashboard</title></head><body><p>Forbidden: this address needs the token skillm printed.</p>
+<script nonce="__NONCE__">
+try {
+  const kept = sessionStorage.getItem('skillm-token');
+  if (kept) location.replace('/?token=' + encodeURIComponent(kept));
+} catch (_) { /* storage is blocked: the printed address is the way in */ }
+</script></body></html>

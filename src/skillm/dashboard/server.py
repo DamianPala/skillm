@@ -32,8 +32,8 @@ from skillm.dashboard.changes import ST_DONE
 from skillm.dashboard.changes import _TEXT_ID_RE
 from skillm.dashboard.changes import parse_change_request
 from skillm.dashboard.changes import skill_text
-from skillm.dashboard.page import DASHBOARD_BOUNCE
-from skillm.dashboard.page import DASHBOARD_PAGE
+from skillm.dashboard.page import bounce_html
+from skillm.dashboard.page import dashboard_page
 from skillm.dashboard.skills_tab import parse_reinstall_request
 
 
@@ -209,7 +209,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         """Status 403 as R23 says, with a body that sends the tab back with the token it
         kept in `sessionStorage` (it never reaches the server any other way)."""
         nonce = secrets.token_urlsafe(16)
-        page = DASHBOARD_BOUNCE.replace("__NONCE__", nonce).encode("utf-8")
+        page = bounce_html().replace("__NONCE__", nonce).encode("utf-8")
         csp = f"default-src 'none'; script-src 'nonce-{nonce}'; frame-ancestors 'none'"
         self._send(403, page, "text/html; charset=utf-8", csp)
 
@@ -260,7 +260,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
 
     def _page(self, parts: Any) -> None:
         nonce = secrets.token_urlsafe(16)
-        page = DASHBOARD_PAGE.replace("__NONCE__", nonce).encode("utf-8")
+        page = dashboard_page().replace("__NONCE__", nonce).encode("utf-8")
         csp = (
             "default-src 'none'; "
             f"script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
