@@ -1,0 +1,644 @@
+import argparse
+import hashlib
+import json
+import os
+import re
+from collections.abc import Iterable
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlparse
+
+from skillm.backend.discovery import _SCP_LIKE
+from skillm.backend.discovery import _in_library
+from skillm.backend.discovery import find_all_by_name
+from skillm.backend.discovery import find_skill
+from skillm.backend.discovery import scan_tree
+from skillm.backend.frontmatter import Skill
+from skillm.backend.frontmatter import parse_frontmatter
+from skillm.backend.frontmatter import safe_folder_name
+from skillm.backend.frontmatter import unquote
+from skillm.backend.fsutil import _check_name
+from skillm.backend.fsutil import _is_git_name
+from skillm.backend.fsutil import _same_folder
+from skillm.backend.git import fetch_git_clone
+from skillm.backend.git import fetch_url_text
+from skillm.backend.git import repo_name_from_url
+from skillm.backend.links import InstallScope
+from skillm.backend.links import SkillResult
+from skillm.backend.links import TargetOptions
+from skillm.backend.links import _create_link
+from skillm.backend.links import _install_folders_to_check
+from skillm.backend.links import _is_link
+from skillm.backend.links import _link_lines
+from skillm.backend.links import install_into_folders
+from skillm.backend.links import uninstall_from_folders
+from skillm.backend.lock import locked_lock
+from skillm.backend.paths import get_paths
+from skillm.backend.paths import home_short
+from skillm.backend.scan.gate import prepare_outcome
+from skillm.backend.scan.gate import scan_preview
+from skillm.backend.shelf_state import ShelfState
+from skillm.backend.shelf_state import load_shelf_state
+from skillm.backend.shelves import take_off_shelf
+from skillm.backend.trash import require_trash
+from skillm.backend.trash import trash_path
+from skillm.backend.vetted import _open_vetted_root
+from skillm.backend.vetted import drop_vetted_copy
+from skillm.backend.vetted import vetted_path
+from skillm.core.errors import CliError
+from skillm.core.errors import EXIT_OK
+from skillm.core.errors import KIND_CONFLICT
+from skillm.core.errors import KIND_INVALID_INPUT
+from skillm.core.errors import KIND_OPERATION_FAILED
+from skillm.core.errors import run_context
+from skillm.core.output import emit_result
+from skillm.core.output import escape_controls
+from skillm.core.output import fail
+from skillm.core.output import log
+
+
+def _failure_error(command: str, results: list[SkillResult]) -> CliError | None:
+    """The one error of the call: None when every skill went through (R10a)."""
+    failed = [(r.skill, r.failure) for r in results if r.failure]
+    if not failed:
+        return None
+    if len(failed) == 1:
+        return failed[0][1]  # type: ignore[return-value]  # filtered above
+    kinds = {err.kind for _, err in failed if err}
+    kind = kinds.pop() if len(kinds) == 1 else KIND_OPERATION_FAILED
+    return CliError(
+        kind,
+        f"{command} failed for {len(failed)} of {len(results)} skills",
+        hint="\n".join(_failed_lines(failed)),
+        context={
+            "failed": [
+                {
+                    "skill": name,
+                    "kind": err.kind,
+                    "message": err.message,
+                    **({"hint": err.hint} if err.hint else {}),
+                }
+                for name, err in failed
+                if err
+            ]
+        },
+    )
+
+
+def _failed_lines(failed: Sequence[tuple[str, CliError | None]]) -> list[str]:
+    """One line per failed skill, with its hint (the findings, the command that
+    confirms a flagged result) indented below it."""
+    lines: list[str] = []
+    for name, err in failed:
+        if err is None:
+            continue
+        lines.append(f"{name}: {err.message}")
+        if err.hint:
+            lines.extend(f"  {line}" for line in err.hint.splitlines())
+    return lines
+
+
+def _report(
+    command: str,
+    scope: InstallScope,
+    results: list[SkillResult],
+    done_word: str,
+    done_statuses: tuple[str, ...],
+) -> int:
+    """Print the result of an install or uninstall call and give the exit code."""
+    dry_run = run_context().dry_run
+    failure = _failure_error(command, results)
+    count = sum(1 for r in results for link in r.links if link.status in done_statuses)
+    lines = [line for r in results for line in _link_lines(r)]
+    lines += [f"{r.skill}: {note}" for r in results for note in r.notes]
+    if count:
+        lines.append(f"{done_word} {count} link(s) in the {scope.label} scope")
+    elif command == "uninstall":
+        lines.append("Nothing to uninstall")
+    data = {
+        "scope": scope.label,
+        "dry_run": dry_run,
+        "skills": [r.as_dict() for r in results],
+        "failed": sum(1 for r in results if r.failure),
+    }
+    emit_result(data, "\n".join(lines))
+    return fail(failure) if failure else EXIT_OK
+
+
+def _preview_install(skill: Skill, opts: TargetOptions) -> SkillResult:
+    """A `--dry-run` of a library skill: what it would cost, no scanner, no write."""
+    preview = scan_preview(skill, opts)
+    target = vetted_path(preview.clone, skill.name) if preview.clone else None
+    return SkillResult(skill.name, target=target, notes=[preview.dry_run_note()])
+
+
+def _install_one(
+    name: str,
+    resolved: Skill | CliError,
+    opts: TargetOptions,
+    scope: InstallScope,
+    dry_run: bool,
+) -> SkillResult:
+    if isinstance(resolved, CliError):
+        return SkillResult(name, error=resolved)
+    skill = resolved
+    if dry_run and skill.source == "library":
+        gated = _preview_install(skill, opts)
+        target, notes = gated.target, gated.notes
+    else:
+        outcome = prepare_outcome(skill, opts)
+        target, notes = outcome.target, list(outcome.notes)
+        if outcome.error or target is None:
+            return SkillResult(name, error=outcome.error, notes=notes)
+    if target is None:
+        return SkillResult(name, notes=notes)
+    off = (
+        take_off_shelf(skill.name, target, dry_run) if scope.label == "global" else None
+    )
+    if isinstance(off, CliError):  # R11d
+        return SkillResult(name, error=off, notes=notes)
+    links = install_into_folders(skill.name, target, scope.folders, dry_run=dry_run)
+    return SkillResult(
+        name,
+        target=target,
+        links=links,
+        notes=notes,
+        unshelved_from=off.topic if off else None,
+    )
+
+
+def _repeat_flags(args: argparse.Namespace) -> tuple[str, ...]:
+    """The flags of this run that the printed `--confirm --yes` command repeats."""
+    flags: list[str] = []
+    if args.project:
+        flags.append("--project")
+    if args.agent:
+        flags.append(f"--agent={args.agent}")
+    if args.eu:
+        flags.append("--eu")
+    return tuple(flags)
+
+
+def _uninstall_one(name: str, scope: InstallScope, dry_run: bool) -> SkillResult:
+    """Remove the links of one skill; an own skill that would be left with no link
+    outside the sources folder is linked there first (R52)."""
+    kept = keep_own_skill(name, [f / name for f in scope.folders], dry_run)
+    if isinstance(kept, CliError):
+        return SkillResult(name, error=kept)
+    result = SkillResult(
+        name, links=uninstall_from_folders(name, scope.folders, dry_run=dry_run)
+    )
+    result.kept_links = [str(k.link) for k in kept]
+    result.notes += [k.text(dry_run) for k in kept]
+    return result
+
+
+# --- Commands: add ---
+
+
+def url_slug(url: str) -> str:
+    """Library folder name for a downloaded skill: host and path, plus a short hash.
+
+    The same URL always gives the same name; the hash of the whole URL keeps two
+    URLs that spell alike after the cleanup (`/a/b.md`, `/a-b.md`) apart.
+    """
+    parsed = urlparse(url)
+    text = re.sub(
+        r"\.md$", "", f"{parsed.hostname or ''}{parsed.path}", flags=re.IGNORECASE
+    )
+    words = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:60].strip("-")
+    key = f"{parsed.scheme}://{parsed.netloc}{parsed.path}?{parsed.query}"
+    return f"{words or 'skill'}-{hashlib.sha256(key.encode()).hexdigest()[:8]}"
+
+
+def _replace_existing(target: Path, name: str, force: bool, where: str) -> bool:
+    """Handle a name that is already taken: fail without force, else trash it."""
+    if not (target.exists() or _is_link(target)):
+        return True
+    if not force:
+        log.error(f"'{name}' already exists in {where}. Use --force to replace it.")
+        return False
+    if not require_trash("add --force"):
+        return False
+    log.info(f"Moving the existing '{name}' to the trash...")
+    return trash_path(target)
+
+
+def allowed_git_url(url: str) -> bool:
+    """Only https and ssh remotes: `https://`, `ssh://` and `git@host:path` (F8)."""
+    if re.search(r"[\x00-\x20\x7f]", url):
+        return False
+    if url.startswith(("https://", "ssh://")):
+        try:
+            host = urlparse(url).hostname
+        except ValueError:
+            return False
+        return bool(host) and not host.startswith("-")
+    return bool(_SCP_LIKE.match(url))
+
+
+def _add_git(url: str, force: bool = False) -> int:
+    if not allowed_git_url(url):
+        return fail(
+            CliError(
+                KIND_INVALID_INPUT,
+                f"git URL not allowed: {url}",
+                hint="Use https://..., ssh://..., git@host:path or owner/repo.",
+            )
+        )
+    name = repo_name_from_url(url)
+    if not safe_folder_name(name):
+        log.error(f"Cannot make a library folder name from '{url}'")
+        return 1
+    library = get_paths().library
+    target = library / name
+    if not _replace_existing(target, name, force, "the library"):
+        return 1
+
+    library.mkdir(parents=True, exist_ok=True)
+    log.info(f"Cloning {url} -> library/{name}/")
+    ok, error = fetch_git_clone(url, target)
+    if not ok:
+        log.error(f"git clone failed: {error}")
+        return 1
+
+    skills = skills_in_folder(target)
+    if skills:
+        log.info(f"Found {len(skills)} skill(s): {', '.join(s.name for s in skills)}")
+    else:
+        log.warning(f"No SKILL.md files found in {name}")
+    return 0
+
+
+def plan_local_link(source: Path, force: bool = False) -> CliError | Path:
+    """What `add <folder>` checks (R4): the link it would make in the sources folder,
+    or why it cannot. Changes nothing, so R52 can ask before it uninstalls."""
+    name = source.name
+    if not safe_folder_name(name):
+        return CliError(
+            KIND_INVALID_INPUT, f"Cannot make a sources folder name from '{source}'"
+        )
+    sources = get_paths().sources
+    link = sources / name
+    if os.path.lexists(link) and not force:
+        return CliError(
+            KIND_CONFLICT,
+            f"'{name}' already exists in {home_short(sources)}.",
+            hint="Use --force to replace it.",  # only `add` has --force
+        )
+    return link
+
+
+def link_local_folder(source: Path, force: bool = False) -> CliError | Path:
+    """What `add <folder>` does (R4): link `source` into the sources folder; the link
+    made, or the error."""
+    link = plan_local_link(source, force)
+    if isinstance(link, CliError):
+        return link
+    sources = get_paths().sources
+    if not _replace_existing(link, source.name, force, home_short(sources)):
+        return CliError(
+            KIND_OPERATION_FAILED, f"'{source.name}' in {home_short(sources)} stays"
+        )
+    sources.mkdir(parents=True, exist_ok=True)
+    _create_link(link, source)
+    return link
+
+
+def _add_local(path_str: str, force: bool = False) -> int:
+    source = Path(path_str).expanduser().resolve()
+    if not source.is_dir():
+        log.error(f"'{path_str}' is not a directory")
+        return 1
+    link = link_local_folder(source, force)
+    if isinstance(link, CliError):
+        log.error(f"{link.message} {link.hint or ''}".rstrip())
+        return 1
+    log.info(f"Linked {link.name} -> {home_short(source)}")
+    return 0
+
+
+def _skill_folder_name(url: str, content: str) -> str:
+    """Folder for the downloaded SKILL.md: the frontmatter name when it is one safe
+    component, else the URL's file name (F9)."""
+    declared = unquote(parse_frontmatter(content).get("name", ""))
+    # Slashes are flattened first, so a path-like name still gives one component.
+    flattened = re.sub(r"[/\\]", "-", declared).strip(".-")
+    if safe_folder_name(flattened):
+        return flattened
+    stem = urlparse(url).path.rstrip("/").rsplit("/", 1)[-1].removesuffix(".md")
+    reason = "unsafe" if declared else "missing"
+    log.warning(f"The frontmatter name is {reason}, using '{stem}' from the URL")
+    return stem
+
+
+def _add_url(url: str, force: bool = False) -> int:
+    """Download a single SKILL.md into the library; it counts as third-party (R4)."""
+    if urlparse(url).scheme not in ("http", "https"):
+        log.error(f"Only http and https URLs can be downloaded: {url}")
+        return 1
+    library = get_paths().library
+    folder = library / url_slug(url)
+    if not _replace_existing(folder, folder.name, force, "the library"):
+        return 1
+
+    log.info(f"Downloading {url}")
+    content, error = fetch_url_text(url)
+    if content is None:
+        log.error(f"Download failed: {url}{f' ({error})' if error else ''}")
+        return 1
+    name = _skill_folder_name(url, content)
+    if not safe_folder_name(name):
+        log.error("Could not determine a valid skill name from URL or frontmatter")
+        return 1
+    target = folder / name
+    if not target.resolve().is_relative_to(library.resolve()):
+        log.error(f"Refusing to write outside the library: {target}")
+        return 1
+
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "SKILL.md").write_text(content, encoding="utf-8")
+    skill = find_skill(target)
+    if skill:
+        log.info(
+            f"Added third-party skill '{skill.name}': "
+            f"{skill.description or '(no description)'}"
+        )
+    else:
+        log.info(f"Saved to {home_short(target)}/SKILL.md")
+    return 0
+
+
+# --- Own skill kept in sources (R52) ---
+# An own skill that is linked into an install folder from a folder skillm does not
+# know would vanish from skillm with its last link. Before `uninstall`, `apply` to
+# `library` or the dashboard's move to `library` removes that link, the folder is
+# linked into the sources folder as `add <folder>` does.
+
+
+@dataclass(frozen=True)
+class KeptLink:
+    """A link `skillm` added (or would add) in the sources folder for R52."""
+
+    link: Path
+    folder: Path
+
+    def text(self, dry_run: bool = False) -> str:
+        verb = "would link" if dry_run else "linked"
+        return (
+            f"{verb} {home_short(self.link)} to {home_short(self.folder)} so skillm "
+            "keeps the skill"
+        )
+
+
+def _link_candidates(name: str, removing: Sequence[Path]) -> list[Path]:
+    """The folders the links in `removing` lead to that are an own skill `name` and
+    outside the skillm folder (library, vetted copies, rescued folder, shelf links)."""
+    inside = Path(os.path.realpath(get_paths().skillm))
+    found: dict[str, Path] = {}
+    for entry in removing:
+        if not _is_link(entry):
+            continue
+        folder = Path(os.path.realpath(entry))
+        skill = find_skill(folder) if folder.is_dir() else None
+        if skill is None or skill.name != name or skill.source == "library":
+            continue
+        if not folder.is_relative_to(inside):
+            found[str(folder)] = folder
+    return list(found.values())
+
+
+def _still_linked(name: str, folder: Path, gone: set[str]) -> bool:
+    """Whether a link to `folder` stays in an install folder or on the shelf."""
+    paths = get_paths()
+    for root in dict.fromkeys((paths.claude_skills, paths.shared_skills)):
+        entry = root / name
+        if os.path.abspath(entry) not in gone and _is_link(entry):
+            if _same_folder(entry, folder):
+                return True
+    state = load_shelf_state()
+    shelved = state.entries.get(name) if isinstance(state, ShelfState) else None
+    entry = paths.shelf_links / name
+    return (
+        shelved is not None
+        and os.path.abspath(entry) not in gone
+        and _same_folder(shelved.folder, folder)
+    )
+
+
+def own_folders_to_keep(name: str, removing: Sequence[Path]) -> list[Path]:
+    """R52: the own skill folders that removing the entries `removing` (install-folder
+    links and the shelf link of `name`) would leave with no link and no place in the
+    sources folder, the rescued folder or the library."""
+    folders = _link_candidates(name, removing)
+    if not folders:
+        return []
+    known = {os.path.realpath(s.path) for s in find_all_by_name(name)}
+    gone = {os.path.abspath(p) for p in removing}
+    return [
+        f for f in folders if str(f) not in known and not _still_linked(name, f, gone)
+    ]
+
+
+def keep_own_skill(
+    name: str, removing: Sequence[Path], dry_run: bool = False
+) -> list[KeptLink] | CliError:
+    """R52: link every own folder the removal would orphan into the sources folder, as
+    `add <folder>` does, before the caller removes anything. When any of those links
+    cannot be made, nothing is changed and the error comes back."""
+    folders = own_folders_to_keep(name, removing)
+    plans: list[KeptLink] = []
+    for folder in folders:
+        link = plan_local_link(folder)
+        if isinstance(link, CliError):
+            return CliError(
+                link.kind,
+                f"'{name}' is linked from {home_short(folder)}, outside the sources "
+                f"folder, and skillm cannot keep it there: {link.message} "
+                "Nothing was changed.",
+            )
+        plans.append(KeptLink(link, folder))
+    if dry_run:
+        return plans
+    for plan in plans:
+        made = link_local_folder(plan.folder)
+        if isinstance(made, CliError):
+            return made
+    return plans
+
+
+def _is_link_entry(entry: Path) -> bool:
+    """A symlink, or on Windows a junction."""
+    return entry.is_symlink() or os.path.isjunction(entry)
+
+
+def _link_target(entry: Path) -> Path:
+    """Where a link points by its own text, from its folder; nothing is followed."""
+    text = os.readlink(entry)
+    base = os.path.realpath(entry.parent)
+    return Path(os.path.normpath(os.path.join(base, text)))
+
+
+def _normalized_roots(roots: Iterable[Path]) -> list[Path]:
+    seen: dict[Path, None] = {}
+    for root in roots:
+        seen[Path(os.path.normpath(root))] = None
+        seen[Path(os.path.realpath(root))] = None
+    return list(seen)
+
+
+def _removal_roots(entry: Path, vetted: Path | None) -> list[Path]:
+    """The places a link must not point into when `entry` is removed: the clone or
+    source, where a source link leads, and the clone's vetted copies."""
+    roots = [entry]
+    if entry.is_symlink():
+        roots.append(_link_target(entry))
+    if vetted is not None:
+        roots.append(vetted)
+    return _normalized_roots(roots)
+
+
+def _state_strings(value: object) -> set[str]:
+    """Every string, key or value, inside a parsed JSON document."""
+    if isinstance(value, str):
+        return {value}
+    if isinstance(value, dict):
+        found: set[str] = set()
+        for key, item in value.items():
+            found |= {str(key)} | _state_strings(item)
+        return found
+    if isinstance(value, list):
+        return set().union(*(_state_strings(item) for item in value))
+    return set()
+
+
+def _shelf_state_strings() -> set[str] | None:
+    """Strings of the shelf state file; empty without a file, None when unreadable."""
+    state = get_paths().shelf_state
+    if not state.is_file():
+        return set()
+    try:
+        return _state_strings(json.loads(state.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return None
+
+
+def _is_inside(target: Path, roots: list[Path]) -> bool:
+    return any(target.is_relative_to(root) for root in roots)
+
+
+def _entry_leads_into(entry: Path, roots: list[Path]) -> bool:
+    """True when the link `entry` leads into `roots`: by its own target text (also
+    when it dangles), or, when it resolves, by its real path (F14)."""
+    if _is_inside(_link_target(entry), roots):
+        return True
+    return os.path.exists(entry) and _is_inside(Path(os.path.realpath(entry)), roots)
+
+
+def _folder_blockers(folder: Path, roots: list[Path], kind: str) -> list[str]:
+    """Links in `folder` that lead into `roots`; a folder that cannot be read blocks."""
+    try:
+        entries = sorted(folder.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError as err:
+        return [f"  cannot read {home_short(folder)}: {err.strerror}"]
+    blockers: list[str] = []
+    for entry in entries:
+        try:
+            leads_in = _is_link_entry(entry) and _entry_leads_into(entry, roots)
+        except OSError as err:
+            blockers.append(
+                f"  cannot read the link {home_short(entry)}: {err.strerror}"
+            )
+            continue
+        if leads_in:
+            name = escape_controls(entry.name)
+            blockers.append(f"  '{name}' is {kind} ({home_short(folder)})")
+    return blockers
+
+
+def _remove_blockers(roots: list[Path], shelf_strings: set[str]) -> list[str]:
+    """One line per link, or shelf state entry, that leads into `roots`, and per
+    folder that could not be checked.
+
+    Links are judged by where they lead, never by a skill's frontmatter name (F3):
+    every link directly inside the folders of `_install_folders_to_check`.
+    """
+    shelf_links = get_paths().shelf_links
+    folders, blockers = _install_folders_to_check()
+    for folder in folders:
+        kind = "shelved" if folder == shelf_links else "installed"
+        blockers += _folder_blockers(folder, roots, kind)
+    for text in sorted(shelf_strings):
+        if os.path.isabs(text) and _is_inside(Path(os.path.normpath(text)), roots):
+            blockers.append(f"  {escape_controls(text)} is on a shelf (shelf state)")
+    return blockers
+
+
+def skills_in_folder(folder: Path) -> list[Skill]:
+    """The skills inside one top-level entry of a root: itself, or those below it (R1)."""
+    if _is_git_name(folder.name) or (folder.is_symlink() and _in_library(folder)):
+        return []
+    own = find_skill(folder)
+    return [own] if own else scan_tree(folder, max_depth=2)
+
+
+def _find_removable(name: str) -> tuple[Path, Path, bool] | None:
+    """(entry, root, is_clone) for a name in the sources folder, else the library."""
+    paths = get_paths()
+    for root, is_clone in ((paths.sources, False), (paths.library, True)):
+        entry = root / name
+        if entry.exists() or _is_link(entry):
+            return entry, root, is_clone
+    return None
+
+
+def _in_use(name: str, roots: list[Path]) -> bool | None:
+    """True, after logging why, when a link or shelf entry leads into `roots`; None
+    when the shelf state cannot be read (also logged)."""
+    shelf_strings = _shelf_state_strings()
+    if shelf_strings is None:
+        log.error("remove: the shelf state cannot be read; nothing changed")
+        return None
+    blockers = _remove_blockers(roots, shelf_strings)
+    if blockers:
+        log.error(f"Refusing to remove '{name}' while its skills are in use:")
+        for line in blockers:
+            log.error(line)
+    return bool(blockers)
+
+
+def _vetted_skills_of(clone: str) -> list[str]:
+    """The skill folders under `vetted/<clone>`, listed without following a link."""
+    vetted = _open_vetted_root(create=False)
+    if vetted is None:
+        return []
+    with vetted:
+        try:
+            clone_dir = vetted.sub(clone)
+        except FileNotFoundError:
+            return []
+        with clone_dir:
+            return sorted(clone_dir.names())
+
+
+def _drop_clone_extras(clone: str) -> None:
+    """Drop the clone's vetted copies, then its lock entries, in one locked step (R50).
+
+    The lock file is saved last, so a failure keeps every entry and its scan results;
+    a crash between the two can leave entries for copies already gone, which a rerun
+    of `remove` drops. Raises CopyError, LockFileError or OSError, leaving the lock file
+    as it was.
+    """
+    _check_name(clone, "clone")
+    with locked_lock() as lock:
+        for skill in _vetted_skills_of(clone):
+            drop_vetted_copy(clone, skill)
+        for key in [k for k in lock.skills if k.partition("/")[0] == clone]:
+            del lock.skills[key]
+        try:
+            os.rmdir(get_paths().vetted / clone)
+        except OSError:
+            pass
