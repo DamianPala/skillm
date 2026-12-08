@@ -19,11 +19,9 @@ import logging
 import os
 import re
 import secrets
-import shlex
 import shutil
 import socket
 import stat
-import subprocess
 import sys
 import threading
 import time
@@ -34,7 +32,6 @@ from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from dataclasses import field
-from dataclasses import replace
 from datetime import datetime
 from datetime import timezone
 from http.server import BaseHTTPRequestHandler
@@ -49,16 +46,12 @@ from skillm import __version__
 from skillm.backend.copies import make_scanned_copy
 from skillm.backend.discovery import _clone_of
 from skillm.backend.discovery import _group_by_name
-from skillm.backend.discovery import _repo_url
 from skillm.backend.discovery import _scan_all_raw
 from skillm.backend.discovery import _skill_priority
 from skillm.backend.discovery import classify_source
-from skillm.backend.discovery import estimate_tokens
-from skillm.backend.discovery import estimate_tokens_marked
 from skillm.backend.discovery import find_all_by_name
 from skillm.backend.discovery import find_skill
 from skillm.backend.discovery import library_repo_name
-from skillm.backend.discovery import library_repo_origin
 from skillm.backend.discovery import managed_folder_problems
 from skillm.backend.discovery import scan_all_marked
 from skillm.backend.discovery import scan_tree
@@ -67,7 +60,6 @@ from skillm.backend.frontmatter import SOURCE_PROJECT
 from skillm.backend.frontmatter import Skill
 from skillm.backend.frontmatter import safe_folder_name
 from skillm.backend.fsutil import CopyError
-from skillm.backend.fsutil import GIT_DEADLINE_SECONDS
 from skillm.backend.fsutil import _Dir
 from skillm.backend.fsutil import _atomic_write
 from skillm.backend.fsutil import _below
@@ -76,9 +68,6 @@ from skillm.backend.fsutil import _real
 from skillm.backend.fsutil import _remove_tree
 from skillm.backend.fsutil import _same_folder
 from skillm.backend.fsutil import lock_key
-from skillm.backend.git import _Deadline
-from skillm.backend.git import _git_env
-from skillm.backend.git import _git_out
 from skillm.backend.library import _add_git
 from skillm.backend.library import _add_local
 from skillm.backend.library import _add_url
@@ -110,28 +99,41 @@ from skillm.backend.links import _link_lines
 from skillm.backend.links import _link_text
 from skillm.backend.links import _log_change
 from skillm.backend.links import extra_agent_names
-from skillm.backend.links import find_project_root
 from skillm.backend.links import resolve_scope
 from skillm.backend.links import resolve_skill
 from skillm.backend.links import uninstall_from_folders
 from skillm.backend.listings import ListingRead
 from skillm.backend.listings import listing_document
 from skillm.backend.listings import read_listings
-from skillm.backend.lock import Lock
 from skillm.backend.lock import LockEntry
 from skillm.backend.lock import LockFileError
-from skillm.backend.lock import ModelScanRecord
-from skillm.backend.lock import RuleScanRecord
 from skillm.backend.lock import VettedRecord
 from skillm.backend.lock import load_lock
-from skillm.backend.lock import model_scan_cleared
-from skillm.backend.paths import CHARS_PER_TOKEN
-from skillm.backend.paths import IGNORED_DIRS
+from skillm.backend.lookup import _PICKED_NOTE
+from skillm.backend.lookup import _clone_link_fix
+from skillm.backend.lookup import _folder_entries
+from skillm.backend.lookup import _plain_name
+from skillm.backend.lookup import _scope_folders
+from skillm.backend.lookup import _shelved_fix
+from skillm.backend.lookup import lookup_path
 from skillm.backend.paths import Paths
 from skillm.backend.paths import append_action_log
 from skillm.backend.paths import get_paths
 from skillm.backend.paths import home_short
 from skillm.backend.paths import set_sources_dir
+from skillm.backend.reports import CLONE_LINK
+from skillm.backend.reports import _ReportContext
+from skillm.backend.reports import _info_text
+from skillm.backend.reports import _installed_text
+from skillm.backend.reports import _lock_entry
+from skillm.backend.reports import _report_context
+from skillm.backend.reports import _short
+from skillm.backend.reports import _skill_row
+from skillm.backend.reports import _skills_text
+from skillm.backend.reports import _tier_of
+from skillm.backend.reports import installed_document
+from skillm.backend.reports import skill_info
+from skillm.backend.reports import skills_document
 from skillm.backend.review import Leftover
 from skillm.backend.review import NOTES_VERSION
 from skillm.backend.review import SUGGESTIONS
@@ -142,7 +144,6 @@ from skillm.backend.review import TIER_SHELVED
 from skillm.backend.review import _Place
 from skillm.backend.review import _install_places
 from skillm.backend.review import _leftover_places
-from skillm.backend.review import _origin_of
 from skillm.backend.review import _place_priority
 from skillm.backend.review import _shelf_places
 from skillm.backend.review import build_review_rows
@@ -152,10 +153,8 @@ from skillm.backend.review import read_notes
 from skillm.backend.review import read_untrusted_json
 from skillm.backend.scan.gate import ChangeSteps
 from skillm.backend.scan.gate import _CHANGE_STEPS
-from skillm.backend.scan.gate import _data_line
 from skillm.backend.scan.gate import _finding_lines
 from skillm.backend.scan.gate import _note_lines
-from skillm.backend.scan.gate import _stored_need
 from skillm.backend.scan.gate import render_command
 from skillm.backend.scan.gate import require_library_yes
 from skillm.backend.scan.gate import result_id
@@ -170,14 +169,11 @@ from skillm.backend.scan.release import release_vetted_copies
 from skillm.backend.scan.rule import EU_BASE_URL
 from skillm.backend.scan.rule import GLOBAL_BASE_URL
 from skillm.backend.scan.rule import MODEL_EXIT_VERDICTS
-from skillm.backend.scan.rule import SkillHashError
 from skillm.backend.scan.rule import _FINDINGS_SHOWN
 from skillm.backend.scan.rule import _FINDING_CHARS
-from skillm.backend.scan.rule import _as_text
 from skillm.backend.scan.rule import _clip
 from skillm.backend.scan.rule import _read_skill_md_below
 from skillm.backend.scan.rule import scanned_text
-from skillm.backend.scan.rule import skill_hash
 from skillm.backend.shelf_state import SHELF_DESCRIPTION_LIMIT
 from skillm.backend.shelf_state import SHELF_FORM_CLAUDE
 from skillm.backend.shelf_state import SHELF_FORM_SHARED
@@ -194,14 +190,16 @@ from skillm.backend.shelves import check_topic_name
 from skillm.backend.shelves import regenerate_shelves
 from skillm.backend.shelves import shelve_skill
 from skillm.backend.shelves import unshelve_skill
-from skillm.backend.snapshot import ScannedCopy
-from skillm.backend.snapshot import _check_git_metadata
-from skillm.backend.snapshot import _resolve_commit
-from skillm.backend.tools import find_tool
 from skillm.backend.trash import link_free_problem
 from skillm.backend.trash import require_trash
 from skillm.backend.trash import trash_available
 from skillm.backend.trash import trash_path
+from skillm.backend.update import SKILL_KEPT
+from skillm.backend.update import _clone_lines
+from skillm.backend.update import _tree_digest
+from skillm.backend.update import _update_failures
+from skillm.backend.update import update_libraries
+from skillm.backend.update import update_targets
 from skillm.backend.usage.progress import Progress
 from skillm.backend.usage.progress import stderr_progress_sink
 from skillm.backend.usage.readers import SHELF_PREFIX
@@ -221,13 +219,10 @@ from skillm.core.errors import KIND_INTERRUPTED
 from skillm.core.errors import KIND_INVALID_INPUT
 from skillm.core.errors import KIND_ISSUES_FOUND
 from skillm.core.errors import KIND_NOT_FOUND
-from skillm.core.errors import KIND_NOT_INSTALLED
 from skillm.core.errors import KIND_OPERATION_FAILED
 from skillm.core.errors import KIND_PRECONDITION_FAILED
 from skillm.core.errors import KIND_SCAN_BLOCKED
 from skillm.core.errors import KIND_SCAN_FLAGGED
-from skillm.core.errors import KIND_VETTED_CHANGED
-from skillm.core.errors import KIND_VETTED_MISSING
 from skillm.core.errors import RunContext
 from skillm.core.errors import SCHEMA_COMMAND
 from skillm.core.errors import SCHEMA_VERSION
@@ -1092,508 +1087,6 @@ def _finish_repoints(
             f"Repointed {len(plan)} link(s) from the old folders into the new ones"
         )
     return code
-
-
-# --- Update (R31 to R31c) ---
-# `update_libraries` and the pieces under it take no argparse namespace, so a page or
-# a script can call them. A fetch moves only the clone's remote refs; the clone's own
-# branch moves (`reset --hard`) only after the owner's yes, and a vetted copy changes
-# only through the scan gate, so what an agent loads never changes before a scan.
-
-FETCH_TIMEOUT_SECONDS = 600.0
-_FILES_SHOWN = 20
-# What a clone's own git config may hold during `fetch` or `reset --hard`: only the
-# keys git itself writes for a plain clone (`git clone`, `--depth 1`, `fetch`,
-# `branch --set-upstream-to`, `init --object-format` or `--ref-format`). Any other key
-# is refused, so a setting that runs a program, adds an include or sends git to another
-# place never has to be named on a list.
-_UPDATE_CONFIG_KEYS = frozenset(
-    {
-        "core.repositoryformatversion",
-        "core.filemode",
-        "core.bare",
-        "core.logallrefupdates",
-        "core.ignorecase",
-        "core.precomposeunicode",
-        "core.symlinks",
-        "extensions.objectformat",
-        "extensions.refstorage",
-    }
-)
-_UPDATE_CONFIG_SECTIONS = re.compile(
-    r"^(remote\..+\.(url|fetch)|branch\..+\.(remote|merge))$", re.DOTALL
-)
-
-SKILL_UNCHANGED = "unchanged"
-SKILL_CHANGED = "changed"
-SKILL_UNKNOWN = "unknown"  # not comparable with the upstream files yet
-SKILL_REPLACED = "replaced"
-SKILL_KEPT = "kept"  # the old vetted copy stays: the new files did not pass
-SKILL_GONE = "gone"
-SKILL_FAILED = "failed"
-
-CLONE_UP_TO_DATE = "up_to_date"
-CLONE_MOVED = "moved"
-CLONE_WOULD_MOVE = "would_move"
-CLONE_FAILED = "failed"
-
-
-@dataclass
-class SkillUpdate:
-    """What `update` found or did for one installed or shelved skill of a clone."""
-
-    skill: str
-    status: str
-    files: list[str] = field(default_factory=list)  # changed files, from the survey
-    notes: list[str] = field(default_factory=list)
-    error: CliError | None = None
-    # For the refusal without `--yes` (R46): whether the new files need a paid model
-    # scan, and why, from the stored result alone.
-    paid: bool = True
-    need: str = "needs a paid model scan"
-
-    def as_dict(self) -> dict[str, object]:
-        data: dict[str, object] = {
-            "skill": self.skill,
-            "status": self.status,
-            "changed_files": self.files,
-            "notes": self.notes,
-        }
-        if self.error:
-            data["error"] = {"kind": self.error.kind, "message": self.error.message}
-        return data
-
-
-@dataclass
-class CloneUpdate:
-    """What `update` found or did for one library clone."""
-
-    name: str
-    path: Path
-    status: str = CLONE_UP_TO_DATE
-    head: str = ""  # the commit the clone is at
-    upstream: str = ""  # the commit the fetch brought it to
-    error: CliError | None = None
-    skills: list[SkillUpdate] = field(default_factory=list)
-
-    def as_dict(self) -> dict[str, object]:
-        data: dict[str, object] = {
-            "clone": self.name,
-            "status": self.status,
-            "from": self.head,
-            "to": self.upstream,
-            "skills": [s.as_dict() for s in self.skills],
-        }
-        if self.error:
-            data["error"] = {"kind": self.error.kind, "message": self.error.message}
-        return data
-
-    def to_move(self) -> bool:
-        return bool(self.head and self.upstream and self.head != self.upstream)
-
-
-def _tree_digest(root: Path) -> dict[str, str]:
-    """Every file and link below `root` by relative path, with a digest of its bytes
-    or its link text; nothing is followed."""
-    found: dict[str, str] = {}
-    for top, dirs, files in os.walk(root, followlinks=False):
-        dirs.sort()
-        links = [d for d in dirs if os.path.islink(os.path.join(top, d))]
-        for name in sorted(files + links):
-            path = os.path.join(top, name)
-            rel = os.path.relpath(path, root)
-            if os.path.islink(path):
-                found[rel] = "link:" + os.readlink(path)
-                continue
-            digest = hashlib.sha256()
-            with open(path, "rb") as handle:
-                for chunk in iter(lambda: handle.read(1 << 20), b""):
-                    digest.update(chunk)
-            found[rel] = digest.hexdigest()
-    return found
-
-
-def changed_files(old: Path, new: Path) -> list[str]:
-    """The files that differ between two folders, added, removed or changed."""
-    before, after = _tree_digest(old), _tree_digest(new)
-    return [rel for rel in sorted(before | after) if before.get(rel) != after.get(rel)]
-
-
-def _update_config_allowed(key: str) -> bool:
-    key = key.lower()
-    return key in _UPDATE_CONFIG_KEYS or bool(_UPDATE_CONFIG_SECTIONS.match(key))
-
-
-def _check_update_config(clone: Path, deadline: _Deadline) -> None:
-    """Refuse a clone whose own git config holds a key a plain clone does not have, so
-    nothing `fetch` or `reset --hard` would act on can come from it (R31)."""
-    listing = _git_out(
-        clone, ("config", "--local", "--list", "-z", "--no-includes"), deadline
-    )
-    for record in listing.split(b"\0"):
-        key = record.split(b"\n", 1)[0].decode("utf-8", "replace")
-        if key and not _update_config_allowed(key):
-            raise CopyError(
-                f"{clone / '.git' / 'config'} sets {key}, which a plain clone does not "
-                "have, so the clone is refused"
-            )
-
-
-def _fetch_env() -> dict[str, str]:
-    """The git environment of every call, plus the owner's own ssh command."""
-    env = _git_env()
-    for key in ("GIT_SSH", "GIT_SSH_COMMAND"):
-        if key in os.environ:
-            env[key] = os.environ[key]
-    return env
-
-
-def fetch_git_update(clone: Path) -> tuple[bool, str]:
-    """Fetch the clone's remote (R31): returns (ok, error text). Tests replace it.
-
-    https and ssh only, no hook, no submodule, no tag, no prompt, and a time limit that
-    kills the whole process group. A shallow clone stays shallow.
-    """
-    git = find_tool("git")  # never one in the current directory
-    if git is None:
-        return False, "git was not found in PATH"
-    args = [git, "-c", "protocol.allow=never", "-c", "protocol.https.allow=always"]
-    args += ["-c", "protocol.ssh.allow=always", "-c", "protocol.file.allow=never"]
-    args += ["-c", "protocol.ext.allow=never", "-c", f"core.hooksPath={os.devnull}"]
-    args += ["-c", "core.fsmonitor=false", "-c", "gc.auto=0"]
-    args += ["-c", "maintenance.auto=false", "-C", str(clone)]
-    args += ["fetch", "--no-tags", "--no-recurse-submodules"]
-    if os.path.lexists(clone / ".git" / "shallow"):
-        args.append("--depth=1")
-    deadline = _Deadline(FETCH_TIMEOUT_SECONDS)
-    try:
-        proc = subprocess.Popen(
-            args,
-            env=_fetch_env(),
-            start_new_session=os.name == "posix",
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-    except OSError as exc:
-        deadline.cancel()
-        return False, f"cannot run git: {exc}"
-    deadline.watch(proc)
-    try:
-        _, err = proc.communicate()
-    finally:
-        deadline.cancel()
-    if deadline.expired:
-        return (
-            False,
-            f"git fetch did not finish within {FETCH_TIMEOUT_SECONDS:g} seconds",
-        )
-    return proc.returncode == 0, err.decode("utf-8", "replace").strip()[:300]
-
-
-def _clone_problem(name: str) -> CliError | None:
-    """Why the library folder `name` is no clone `update` may work on, else None."""
-    if not safe_folder_name(name) or _is_git_name(name):
-        return CliError(KIND_INVALID_INPUT, f"'{name}' is not a library folder name")
-    path = get_paths().library / name
-    if not os.path.lexists(path):
-        return CliError(
-            KIND_NOT_FOUND,
-            f"'{name}' not found in the library",
-            hint="`skillm list` shows the skills and their clones",
-        )
-    if path.is_symlink() or not path.is_dir() or not (path / ".git").is_dir():
-        return CliError(
-            KIND_PRECONDITION_FAILED,
-            f"'{name}' is not a git clone, so it has no upstream to update from",
-        )
-    return None
-
-
-def update_targets(repo: str | None) -> list[str] | CliError:
-    """The clones one `update` works on: the named one, else every git clone."""
-    if repo is not None:
-        return _clone_problem(repo) or [repo]
-    library = get_paths().library
-    try:
-        names = sorted(e.name for e in library.iterdir()) if library.is_dir() else []
-    except OSError as err:
-        return CliError(KIND_OPERATION_FAILED, f"cannot read the library: {err}")
-    return [n for n in names if _clone_problem(n) is None]
-
-
-def _inspect_clone(name: str) -> CloneUpdate:
-    """Fetch one clone and find the commit it would move to; a failure is named and
-    leaves the clone as it was (R31a)."""
-    clone = CloneUpdate(name, get_paths().library / name)
-
-    def fail_with(text: str) -> CloneUpdate:
-        clone.status = CLONE_FAILED
-        clone.error = CliError(
-            KIND_OPERATION_FAILED, f"{name}: {scanner_text(text)}; it was not changed"
-        )
-        return clone
-
-    deadline = _Deadline(GIT_DEADLINE_SECONDS)
-    try:
-        _check_git_metadata(clone.path, deadline)
-        _check_update_config(clone.path, deadline)
-        clone.head = _resolve_commit(clone.path, None, deadline)
-    except (CopyError, OSError) as exc:
-        return fail_with(f"cannot read the clone: {exc}")
-    finally:
-        deadline.cancel()
-    ok, error = fetch_git_update(clone.path)
-    if not ok:
-        return fail_with(f"git fetch failed: {error}")
-    deadline = _Deadline(GIT_DEADLINE_SECONDS)
-    try:
-        clone.upstream = _upstream_commit(clone.path, deadline)
-    except CopyError as exc:
-        return fail_with(str(exc))
-    finally:
-        deadline.cancel()
-    return clone
-
-
-def _upstream_commit(clone: Path, deadline: _Deadline) -> str:
-    """The commit the clone's branch follows, else the remote's default branch."""
-    try:
-        return _resolve_commit(clone, "@{upstream}", deadline)
-    except CopyError:
-        pass
-    try:
-        return _resolve_commit(clone, "refs/remotes/origin/HEAD", deadline)
-    except CopyError:
-        raise CopyError("the clone has no upstream branch to move to") from None
-
-
-def _skill_in_clone(clone: Path, name: str) -> Skill | None:
-    found = [s for s in skills_in_folder(clone) if s.name == name]
-    return min(found, key=_skill_priority) if found else None
-
-
-def _differs(record: VettedRecord, copy: ScannedCopy) -> bool:
-    """The hash rule (R32b): the vetted copy and a scanned copy differ when their
-    `skilljudge hash` differs; a copy made with `--force` has no such hash, so skillm's
-    own folder hash decides."""
-    if record.skill_sha256 is None:
-        return copy.tree_hash != record.sha256
-    return skill_hash(copy.path).skill_sha256 != record.skill_sha256
-
-
-def _compare_vetted(
-    clone: str, skill: Skill, record: VettedRecord, commit: str | None
-) -> tuple[bool, list[str], str]:
-    """(changed, changed files, scan fingerprint of the files) of a vetted copy against
-    the clone's files at `commit` (the checked-out one when None)."""
-    with make_scanned_copy(skill.path, commit=commit) as copy:
-        if not _differs(record, copy):
-            return False, [], copy.fingerprint
-        files = changed_files(vetted_path(clone, skill.name), copy.path)
-        return True, files, copy.fingerprint
-
-
-def _upstream_need(clone: str, name: str, fingerprint: str) -> tuple[bool, str]:
-    """(paid scan needed, why) for the upstream files of a changed skill, from the
-    stored result alone (R46, R32c); a lock file that cannot be read counts as paid."""
-    try:
-        entry = load_lock().skills.get(lock_key(clone, name))
-    except LockFileError:
-        return True, "needs a paid model scan"
-    return _stored_need(entry.model_scan if entry else None, fingerprint)
-
-
-def _survey_skill(clone: CloneUpdate, name: str, record: VettedRecord) -> SkillUpdate:
-    """Compare one vetted skill with the upstream files, without moving anything."""
-    skill = _skill_in_clone(clone.path, name)
-    if skill is None:
-        return SkillUpdate(name, SKILL_GONE, notes=["not in the clone's files"])
-    try:
-        changed, files, fingerprint = _compare_vetted(
-            clone.name, skill, record, clone.upstream
-        )
-    except (CopyError, SkillHashError, OSError) as exc:
-        note = f"cannot compare with the upstream files yet: {scanner_text(str(exc))}"
-        return SkillUpdate(name, SKILL_UNKNOWN, notes=[note])
-    if not changed:
-        return SkillUpdate(name, SKILL_UNCHANGED, files)
-    paid, need = _upstream_need(clone.name, name, fingerprint)
-    return SkillUpdate(name, SKILL_CHANGED, files, paid=paid, need=need)
-
-
-def _vetted_records(clone: str) -> list[tuple[str, VettedRecord]]:
-    """The installed or shelved skills of a clone: those with a vetted copy (D78)."""
-    return [
-        (key.partition("/")[2], entry.vetted)
-        for key, entry in sorted(load_lock().skills.items())
-        if key.partition("/")[0] == clone and entry.vetted is not None
-    ]
-
-
-def survey_clone(clone: CloneUpdate) -> None:
-    """Fill `clone.skills` with the comparison of every vetted copy (R31, R31a)."""
-    try:
-        records = _vetted_records(clone.name)
-    except LockFileError as exc:
-        clone.status = CLONE_FAILED
-        clone.error = CliError(KIND_OPERATION_FAILED, f"{clone.name}: {exc}")
-        return
-    clone.skills = [_survey_skill(clone, name, rec) for name, rec in records]
-
-
-def _move_clone(clone: CloneUpdate) -> CliError | None:
-    """Move the clone's branch and files to the upstream commit (R31)."""
-    deadline = _Deadline(GIT_DEADLINE_SECONDS)
-    try:
-        _git_out(clone.path, ("reset", "--hard", "--quiet", clone.upstream), deadline)
-    except CopyError as exc:
-        return CliError(
-            KIND_OPERATION_FAILED,
-            f"{clone.name}: cannot move to {clone.upstream[:12]}: {scanner_text(str(exc))}",
-        )
-    finally:
-        deadline.cancel()
-    problem = _log_change(
-        "update", clone.name, get_paths().library, f"{clone.head} {clone.upstream}"
-    )
-    if problem:
-        log.warning(problem)
-    return None
-
-
-def _refresh_skill(clone: CloneUpdate, item: SkillUpdate, opts: TargetOptions) -> None:
-    """After the move: compare the vetted copy with the clone's files and, when they
-    differ, take the new files through the scan gate; the old copy stays unless the
-    gate publishes (R31)."""
-    skill = _skill_in_clone(clone.path, item.skill)
-    if skill is None:
-        item.status = SKILL_GONE
-        item.notes.append("no longer in the clone; its old vetted copy stays")
-        return
-    try:
-        record = load_lock().skills[lock_key(clone.name, skill.name)].vetted
-        if record is None:
-            raise KeyError(skill.name)
-        changed, files, _ = _compare_vetted(clone.name, skill, record, None)
-    except (CopyError, SkillHashError, LockFileError, OSError, KeyError) as exc:
-        item.status = SKILL_FAILED
-        item.error = CliError(
-            KIND_OPERATION_FAILED,
-            f"{clone.name}/{item.skill}: cannot compare: {scanner_text(str(exc))}",
-        )
-        return
-    item.files = files
-    if not changed:
-        item.status = SKILL_UNCHANGED
-        return
-    outcome = scan_gate(skill, opts)
-    item.notes += list(outcome.notes)
-    if outcome.error or outcome.target is None:
-        item.status = SKILL_KEPT
-        item.error = outcome.error or CliError(
-            KIND_OPERATION_FAILED, f"'{item.skill}' could not be scanned"
-        )
-        return
-    item.status = SKILL_REPLACED
-    problem = _log_change("update", item.skill, outcome.target.parent, outcome.target)
-    if problem:
-        item.notes.append(problem)
-
-
-def _update_yes(clones: list[CloneUpdate], opts: TargetOptions) -> None:
-    """R46 for `update`: the skills whose files changed are scanned again, and only
-    those without a reusable stored result cost a paid call; without `--yes` nothing
-    moves (raises `confirmation_required`)."""
-    changed = [
-        (c, s)
-        for c in clones
-        for s in c.skills
-        if s.status in (SKILL_CHANGED, SKILL_UNKNOWN)
-    ]
-    if not changed:
-        return
-    items = [
-        f"{s.skill} (from {c.name}): {len(s.files)} file(s) changed"
-        + ("" if opts.force else f", {s.need}")
-        for c, s in changed
-    ]
-    paid = sum(1 for _, s in changed if s.paid)
-    note = (
-        f"{paid} of {len(changed)} skill(s) need a paid model scan "
-        "(OpenRouter, the owner's key)"
-        if not opts.force
-        else "--force: no scan, the new files are taken as they are"
-    )
-    require_yes("update", note, items)
-
-
-def update_libraries(
-    names: Sequence[str], opts: TargetOptions, *, dry_run: bool
-) -> list[CloneUpdate]:
-    """Fetch every named clone, compare its vetted copies with the upstream files and,
-    unless `dry_run`, move it and take changed skills through the scan gate (R31 to
-    R31c). A clone whose fetch fails is named and left as it was."""
-    clones = [_inspect_clone(name) for name in names]
-    for clone in clones:
-        if clone.error is None:
-            survey_clone(clone)
-    live = [c for c in clones if c.error is None]
-    for clone in live:
-        if dry_run and clone.to_move():
-            clone.status = CLONE_WOULD_MOVE
-    if dry_run:
-        return clones
-    _update_yes(live, opts)
-    for clone in live:
-        _finish_clone(clone, opts)
-    return clones
-
-
-def _finish_clone(clone: CloneUpdate, opts: TargetOptions) -> None:
-    if clone.to_move():
-        problem = _move_clone(clone)
-        if problem:
-            clone.status, clone.error = CLONE_FAILED, problem
-            return
-        clone.status = CLONE_MOVED
-    for item in clone.skills:
-        if item.status in (SKILL_CHANGED, SKILL_UNKNOWN):
-            _refresh_skill(clone, item, opts)
-
-
-def _clone_lines(clone: CloneUpdate) -> list[str]:
-    short = f"{clone.head[:12]} -> {clone.upstream[:12]}"
-    head = {
-        CLONE_UP_TO_DATE: f"{clone.name}: up to date ({clone.head[:12]})",
-        CLONE_MOVED: f"{clone.name}: moved {short}",
-        CLONE_WOULD_MOVE: f"{clone.name}: would move {short}",
-        CLONE_FAILED: f"{clone.name}: failed",
-    }[clone.status]
-    lines = [head]
-    for item in clone.skills:
-        if item.status == SKILL_UNCHANGED:
-            continue
-        shown = ", ".join(item.files[:_FILES_SHOWN])
-        more = len(item.files) - _FILES_SHOWN
-        if more > 0:
-            shown += f", and {more} more"
-        detail = f" ({shown})" if shown else ""
-        lines.append(f"  {item.skill}: {item.status}{detail}")
-        lines += [f"    {note}" for note in item.notes]
-        if item.error and item.error.hint:
-            lines += [f"    {line}" for line in item.error.hint.splitlines()]
-    return lines
-
-
-def _update_failures(clones: list[CloneUpdate]) -> list[SkillResult]:
-    results: list[SkillResult] = []
-    for clone in clones:
-        if clone.error:
-            results.append(SkillResult(clone.name, error=clone.error))
-        for item in clone.skills:
-            results.append(SkillResult(f"{clone.name}/{item.skill}", error=item.error))
-    return results
 
 
 def cmd_update(args: argparse.Namespace) -> int:
@@ -2470,293 +1963,6 @@ register_command_meta(
     ),
 )
 
-# --- Reports: path, list, info, doctor ---
-# The read-only commands of R19 to R22a, R43a, R43b and R44. Each one has a function
-# that takes plain values and returns a document or a CliError, so the dashboard's
-# Skills and Health tabs call it without argparse; `cmd_*` only prints. Everything a
-# skill, a clone or a scanner wrote is shown through `scanner_text` in the text forms.
-
-_PICKED_NOTE = "the shared-name rule (R3) picks one"
-
-
-def _inside_managed_copies(real: str) -> bool:
-    """True below the library or the vetted folder: a library skill is reached through
-    its clone and its vetted copy, never as a skill of an install folder."""
-    paths = get_paths()
-    return any(
-        Path(real).is_relative_to(_real(root)) for root in (paths.library, paths.vetted)
-    )
-
-
-def _scope_folders() -> list[tuple[str, Path]]:
-    """(scope, folder) of the global install folders and, inside a project, of the
-    project root's (R19, R21)."""
-    paths = get_paths()
-    found = [("global", paths.claude_skills), ("global", paths.shared_skills)]
-    root = find_project_root()
-    if root is not None:
-        found.append(("project", root / ".claude" / "skills"))
-        found.append(("project", root / ".agents" / "skills"))
-    return found
-
-
-def _folder_entries(folder: Path) -> list[Path]:
-    """The skill entries of an install folder: no hidden, ignored or git-like names;
-    a folder that is missing or unreadable has none."""
-    try:
-        entries = sorted(folder.iterdir())
-    except OSError:
-        return []
-    return [
-        e
-        for e in entries
-        if not e.name.startswith(".")
-        and e.name not in IGNORED_DIRS
-        and not _is_git_name(e.name)
-    ]
-
-
-# path (R19 to R19c)
-
-
-def _extra_candidates(name: str, known: set[str]) -> list[Skill]:
-    """Skills on a shelf or in an install folder, matched by the entry's name and never
-    by the `name` in a SKILL.md, since a cloned repo controls the project install
-    folders (R19). They count as own, or as `project` below the project root. A
-    library skill is never found this way."""
-    places: list[tuple[Path, str]] = []
-    state = load_shelf_state()
-    if isinstance(state, ShelfState) and name in state.entries:
-        places.append((Path(state.entries[name].folder), "local"))
-    for scope, folder in _scope_folders():
-        source = SOURCE_PROJECT if scope == "project" else "local"
-        places += [(e, source) for e in _folder_entries(folder) if e.name == name]
-    found: list[Skill] = []
-    for place, source in places:
-        real = _real(place)
-        if real in known or _inside_managed_copies(real) or not os.path.isdir(real):
-            continue
-        skill = find_skill(Path(real))
-        if skill is not None:
-            known.add(real)
-            found.append(replace(skill, name=name, source=source))
-    return found
-
-
-def find_candidates(name: str) -> list[Skill]:
-    """The skills the lookup rule sees under `name` (R19): those of the sources
-    folder, the rescued folder and the library; only when there is none, the shelf
-    entry and the install folders' entries of that name, one per real folder. A
-    name that differs from one of theirs only in case finds no install folder entry,
-    so a project folder `Alpha` never stands in for the owner's `alpha`."""
-    raw = _scan_all_raw()
-    found = [s for s in raw if s.name == name]
-    if found or any(s.name.casefold() == name.casefold() for s in raw):
-        return found
-    return _extra_candidates(name, set())
-
-
-def pick_skill(
-    name: str, from_repo: str | None = None
-) -> tuple[Skill, list[Skill]] | CliError:
-    """The skill the shared-name rule (R3) picks for `info` and `path`, and the others
-    of that name (none when `--from <top folder>` chose one, R3a)."""
-    matches = find_candidates(name)
-    if not matches:
-        return CliError(
-            KIND_NOT_FOUND,
-            f"'{name}' not found. Run 'skillm list' to see available.",
-            next_argv=["skillm", "list"],
-        )
-    chosen = matches
-    if from_repo:
-        chosen = [s for s in matches if skill_repo_name(s) == from_repo]
-        if not chosen:
-            repos = ", ".join(skill_repo_name(s) for s in matches)
-            return CliError(
-                KIND_NOT_FOUND,
-                f"'{name}' not found in '{from_repo}'. Available in: {repos}",
-            )
-    picked = min(chosen, key=_skill_priority)
-    return picked, [] if from_repo else [s for s in matches if s is not picked]
-
-
-def _install_command(skill: Skill) -> list[str]:
-    """The `install` command for a library skill, without `--yes`: the owner's yes is
-    never in a command the program hands out (R46)."""
-    argv = ["skillm", "install"]
-    if len(find_all_by_name(skill.name)) > 1:
-        argv.append(f"--from={skill_repo_name(skill)}")
-    if skill.name.startswith("-"):
-        argv.append("--")
-    return [*argv, skill.name]
-
-
-def _linked_folder(folder: Path) -> bool:
-    """Whether an install folder entry or a shelf entry links to this folder."""
-    target = _real(folder)
-    state = load_shelf_state()
-    if isinstance(state, ShelfState) and any(
-        _real(e.folder) == target for e in state.entries.values()
-    ):
-        return True
-    return any(
-        _real(entry) == target
-        for _scope, root in _scope_folders()
-        for entry in _folder_entries(root)
-    )
-
-
-def _unrecorded_error(skill: Skill) -> CliError:
-    """R19b: the vetted copy is there but the lock holds no hash for it, so it cannot
-    be checked and is not handed out."""
-    argv = ["skillm", "doctor"]
-    return CliError(
-        KIND_NOT_INSTALLED,
-        f"'{skill.name}' is installed, but its vetted copy has no recorded hash; "
-        "run `skillm doctor`",
-        hint="Without a recorded hash the copy cannot be checked, so nothing is "
-        "handed out",
-        next_argv=argv,
-        context={"skill": skill.name},
-    )
-
-
-def _clone_link_repair(skill: Skill) -> list[str]:
-    """The command that makes a clone-linked skill's vetted copy: the shelve command
-    when its shelf entry points at the clone (doctor's fix), else None for `install`."""
-    state = load_shelf_state()
-    clone = library_repo_name(skill)
-    if clone is None or not isinstance(state, ShelfState):
-        return []
-    entry = state.entries.get(skill.name)
-    if entry is None or not _same_folder(entry.folder, skill.path):
-        return []
-    shared = len(find_all_by_name(skill.name)) > 1
-    return list(_clone_link_fix("shelf", skill.name, clone, state, shared))
-
-
-def _not_vetted_error(skill: Skill, record: ModelScanRecord | None) -> CliError:
-    """R19b: a library skill with no vetted copy, with the stored verdict when there is
-    one and, unless it is a `block`, the command that installs it. One kind per cause."""
-    argv = _install_command(skill)
-    command = shlex.join(argv)
-    context: dict[str, object] = {"skill": skill.name}
-    if record is not None:
-        context.update(verdict=record.verdict, result_id=result_id(record))
-    findings = "\n".join(_finding_lines(record.arms)) if record else None
-    if record is not None and record.verdict == "block":
-        return CliError(
-            KIND_SCAN_BLOCKED,
-            f"'{skill.name}' is a library skill whose stored scan result is a block: "
-            "it is never handed out and no confirmation helps",
-            hint=findings,
-            context=context,
-        )
-    if record is not None and not model_scan_cleared(record):
-        return CliError(
-            KIND_SCAN_FLAGGED,
-            f"'{skill.name}' is a library skill whose stored scan result "
-            f"({record.verdict}) waits for the owner: it has no vetted copy yet; "
-            f"`{command}` shows the result",
-            hint=findings,
-            next_argv=argv,
-            action="user",
-            context=context,
-        )
-    if _linked_folder(skill.path):
-        argv = _clone_link_repair(skill) or argv
-        command = shlex.join(argv)
-        return CliError(
-            KIND_NOT_INSTALLED,
-            f"'{skill.name}' is linked to its library clone and has no vetted copy, "
-            f"so nothing is handed out: run `{command}`",
-            hint="It scans the skill first and needs the owner's yes (never pass "
-            "--yes before the owner says yes)",
-            next_argv=argv,
-            action="user",
-            context=context,
-        )
-    return CliError(
-        KIND_NOT_INSTALLED,
-        f"'{skill.name}' is a library skill that is neither installed nor shelved, "
-        f"so it has no vetted copy: run `{command}`",
-        hint="It scans the skill first and needs the owner's yes (never pass --yes "
-        "before the owner says yes)",
-        next_argv=argv,
-        action="user",
-        context=context,
-    )
-
-
-def _repair_command(skill: Skill) -> list[str]:
-    """The command that makes a changed vetted copy again: the shelving command for a
-    shelved skill (`install` would take it off its shelf, R11d), else `install`."""
-    clone = library_repo_name(skill)
-    shelves = load_shelf_state()
-    if clone is not None and isinstance(shelves, ShelfState):
-        try:
-            argv = _shelved_fix(
-                clone, skill.name, vetted_path(clone, skill.name), shelves
-            )
-        except CopyError:
-            argv = ()
-        if argv:
-            return list(argv)
-    return _install_command(skill)
-
-
-def _changed_error(skill: Skill, state: str) -> CliError:
-    argv = _repair_command(skill)
-    missing = state == "missing"
-    what = "is missing" if missing else "no longer matches its recorded hash"
-    return CliError(
-        KIND_VETTED_MISSING if missing else KIND_VETTED_CHANGED,
-        f"'{skill.name}': its vetted copy {what}, so nothing is handed out; the "
-        f"owner reinstalls it with `{shlex.join(argv)}`",
-        hint="It scans the clone's checked-out commit again and needs the owner's yes",
-        next_argv=argv,
-        action="user",
-        context={"skill": skill.name, "vetted": state},
-    )
-
-
-def _vetted_folder(skill: Skill) -> Path | CliError:
-    """The vetted copy of a library skill, when it matches its recorded hash (R19b)."""
-    clone = library_repo_name(skill)
-    try:
-        if clone is None:
-            raise CopyError("it is not inside the library")
-        folder = vetted_path(clone, skill.name)
-        entry = load_lock().skills.get(lock_key(clone, skill.name))
-    except (CopyError, LockFileError) as exc:
-        return CliError(
-            KIND_OPERATION_FAILED, f"'{skill.name}': {scanner_text(str(exc))}"
-        )
-    record = entry.vetted if entry else None
-    if entry is None or record is None:
-        if _linked_folder(folder):
-            return _unrecorded_error(skill)
-        return _not_vetted_error(skill, entry.model_scan if entry else None)
-    state = check_vetted_copy(folder, record.sha256)
-    return folder if state == "ok" else _changed_error(skill, state)
-
-
-def lookup_path(
-    name: str, from_repo: str | None = None
-) -> tuple[Skill, Path] | CliError:
-    """What `path` prints (R19): an own skill's folder, a library skill's vetted copy
-    that matches its recorded hash, or a real folder of an install folder. It never
-    runs a scan."""
-    picked = pick_skill(name, from_repo)
-    if isinstance(picked, CliError):
-        return picked
-    skill = picked[0]
-    if skill.source != "library":
-        return skill, skill.path
-    folder = _vetted_folder(skill)
-    return folder if isinstance(folder, CliError) else (skill, folder)
-
 
 def cmd_path(args: argparse.Namespace) -> int:
     found = lookup_path(args.skill, args.from_repo)
@@ -2768,413 +1974,6 @@ def cmd_path(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-# Report data shared by list, info and doctor
-
-
-@dataclass
-class _ReportContext:
-    """What the reports read once: the lock file, the shelf state and the install
-    folders' entries by real folder; a file that cannot be read is a warning."""
-
-    lock: Lock
-    state: ShelfState
-    installs: dict[str, list[str]]
-    warnings: list[str]
-    lock_ok: bool = True
-    state_ok: bool = True
-
-
-def _report_context() -> _ReportContext:
-    warnings: list[str] = []
-    lock_ok = state_ok = True
-    try:
-        lock = load_lock()
-    except LockFileError as exc:
-        lock, lock_ok = Lock(), False
-        warnings.append(scanner_text(str(exc)))
-    state = load_shelf_state()
-    if isinstance(state, CliError):
-        warnings.append(scanner_text(state.message))
-        state, state_ok = ShelfState(), False
-    installs: dict[str, list[str]] = {}
-    for _scope, folder in _scope_folders():
-        for entry in _folder_entries(folder):
-            installs.setdefault(_real(entry), []).append(str(folder))
-    return _ReportContext(lock, state, installs, warnings, lock_ok, state_ok)
-
-
-def _lock_entry(ctx: _ReportContext, skill: Skill) -> tuple[str, LockEntry | None]:
-    """(clone, lock entry) of a library skill; ("", None) for any other."""
-    clone = library_repo_name(skill) if skill.source == "library" else None
-    if clone is None:
-        return "", None
-    try:
-        return clone, ctx.lock.skills.get(lock_key(clone, skill.name))
-    except CopyError:
-        return clone, None
-
-
-def _tier_of(
-    skill: Skill, clone: str, ctx: _ReportContext
-) -> tuple[str, str | None, list[str]]:
-    """(tier, shelf topic, install folders): installed when an install folder holds a
-    link to the skill's folder or to its vetted copy, shelved when the shelf state
-    holds one of them, else library."""
-    targets = {_real(skill.path)}
-    if clone:
-        try:
-            targets.add(_real(vetted_path(clone, skill.name)))
-        except CopyError:
-            pass
-    folders = sorted({f for t in targets for f in ctx.installs.get(t, [])})
-    if folders:
-        return TIER_INSTALLED, None, folders
-    shelved = ctx.state.entries.get(skill.name)
-    if shelved is not None and _real(shelved.folder) in targets:
-        return TIER_SHELVED, shelved.topic, []
-    return TIER_LIBRARY, None, []
-
-
-CLONE_LINK = "clone"  # `link` of a row linked into a library clone, not a vetted copy
-
-
-def _in_clone(real: Path | str) -> bool:
-    """True below the library folder: a link there reaches an unscanned clone."""
-    return Path(real).is_relative_to(_real(get_paths().library))
-
-
-def _clone_linked(skill: Skill, clone: str, tier: str, ctx: _ReportContext) -> bool:
-    """Whether the skill's install folder entry or shelf entry points at its clone
-    folder (R35: it must point at the vetted copy)."""
-    if not clone:
-        return False
-    target = _real(skill.path)
-    if tier == TIER_INSTALLED:
-        return target in ctx.installs
-    shelved = ctx.state.entries.get(skill.name)
-    return (
-        tier == TIER_SHELVED and shelved is not None and _real(shelved.folder) == target
-    )
-
-
-def _scan_summary(record: ModelScanRecord | None) -> dict[str, object] | None:
-    """The stored model-scan result with its findings, notes and reasons (R43b)."""
-    if record is None:
-        return None
-    reasons = list(dict.fromkeys(record.incomplete_reasons))
-    return {
-        "verdict": record.verdict,
-        "time": record.time,
-        "confirmed_at": record.confirmed_at,
-        "result_id": result_id(record),
-        "commit": record.commit,
-        "findings": [_as_text(f) for f in record.findings],
-        "notes": [_as_text(n) for n in record.notes],
-        "incomplete_reason": ", ".join(reasons) or None,
-    }
-
-
-def _rule_summary(record: RuleScanRecord | None) -> dict[str, object] | None:
-    if record is None:
-        return None
-    return {"passed": record.passed, "version": record.version, "time": record.time}
-
-
-def _vetted_summary(
-    clone: str, name: str, entry: LockEntry | None
-) -> dict[str, object]:
-    """The vetted copy's state (R43): `ok`, `changed`, `missing` (recorded, folder
-    gone) or `none` (no copy recorded); the check needs no `skilljudge` (R32a)."""
-    record = entry.vetted if entry else None
-    none: dict[str, object] = {"state": "none", "commit": None, "folder": None}
-    if record is None:
-        return none
-    try:
-        folder = vetted_path(clone, name)
-    except CopyError:
-        return none
-    return {
-        "state": check_vetted_copy(folder, record.sha256),
-        "commit": record.commit,
-        "folder": str(folder),
-    }
-
-
-def _skill_row(skill: Skill, ctx: _ReportContext) -> dict[str, object]:
-    """One skill of the Skills tab (R43, R43b); `list --json` prints these rows."""
-    idle, active, approximate = estimate_tokens_marked(skill)
-    clone, entry = _lock_entry(ctx, skill)
-    tier, shelf, folders = _tier_of(skill, clone, ctx)
-    row: dict[str, object] = {
-        "name": skill.name,
-        "origin": skill.origin,
-        "source": skill_repo_name(skill),
-        "folder": str(skill.path),
-        "tier": tier,
-        "shelf": shelf,
-        "install_folders": folders,
-        "description": skill.description,
-        "idle_tokens": idle,
-        "active_tokens": active,
-        "tokens_approximate": approximate,
-        "shadowed": skill.shadowed,
-        "link": CLONE_LINK if _clone_linked(skill, clone, tier, ctx) else None,
-        "clone": clone or None,
-        "vetted": None,
-        "scan": None,
-        "rule_scan": None,
-    }
-    if clone:
-        row["vetted"] = _vetted_summary(clone, skill.name, entry)
-        row["scan"] = _scan_summary(entry.model_scan if entry else None)
-        row["rule_scan"] = _rule_summary(entry.rule_scan if entry else None)
-    return row
-
-
-def _matches_query(row: Mapping[str, object], query: str | None) -> bool:
-    if not query:
-        return True
-    needle = query.lower()
-    return (
-        needle in str(row["name"]).lower()
-        or needle in str(row.get("description") or "").lower()
-    )
-
-
-def skills_document(
-    query: str | None = None, progress: Progress | None = None
-) -> dict[str, object]:
-    """`list --json` (R43a): every skill of the three roots, the shadowed ones marked
-    (R3, R43c), with the Skills tab's fields. `progress` is told how many rows are
-    built."""
-    progress = progress or Progress()
-    ctx = _report_context()
-    progress.update("Listing skill folders")
-    skills = sorted(scan_all_marked(), key=lambda s: (s.name, s.shadowed))
-    rows: list[dict[str, object]] = []
-    for built, skill in enumerate(skills, 1):
-        row = _skill_row(skill, ctx)
-        if _matches_query(row, query):
-            rows.append(row)
-        progress.update("Building skill rows", built, len(skills))
-    progress.finish()
-    return {"skills": rows, "warnings": ctx.warnings}
-
-
-def _short(value: object) -> str:
-    """A value from a skill, a clone or a scanner as one safe line."""
-    return scanner_text(str(value))
-
-
-def _active_text(row: Mapping[str, Any]) -> str:
-    """The active cost of a row, `~` before a figure taken from the file's size."""
-    return ("~" if row.get("tokens_approximate") else "") + str(row["active_tokens"])
-
-
-def _skills_text(doc: Mapping[str, Any], query: str | None) -> str:
-    rows: list[dict[str, Any]] = doc["skills"]
-    if not rows:
-        return f"No skills matching '{_short(query)}'." if query else "No skills found."
-    width = max(max(len(str(r["name"])) for r in rows), 5)
-    head = f"{'SKILL':<{width}}  {'ORIGIN':<11}  {'TIER':<9}  {'IDLE_TK':>7}  {'ACTIVE_TK':>9}"
-    lines = ["", head + "  DESCRIPTION", "-" * len(head) + "  " + "-" * 24]
-    shared = {
-        n for n in (r["name"] for r in rows) if [r["name"] for r in rows].count(n) > 1
-    }
-    for r in rows:
-        desc = _short(r["description"] or "(no description)")
-        desc = desc if len(desc) <= 72 else desc[:69] + "..."
-        lines.append(
-            f"{r['name']:<{width}}  {r['origin']:<11}  {r['tier']:<9}  "
-            f"{r['idle_tokens']:>7}  {_active_text(r):>9}  {desc}"
-        )
-        if r["link"]:
-            lines.append(
-                "  ↳ linked to its clone, not a vetted copy (see `skillm doctor`)"
-            )
-        if r["name"] in shared:
-            mark = " (shadowed)" if r["shadowed"] else ""
-            lines.append(f"  ↳ --from {_short(r['source'])}{mark}")
-    lines += ["", f"Total: {len(rows)} skill(s)"]
-    lines.append("  Install: skillm install <skill>    Info: skillm info <skill>")
-    return "\n".join(lines)
-
-
-# list --installed (R21, R21a)
-
-
-def _installed_row(
-    scope: str, entry: Path, topics: Mapping[str, str]
-) -> dict[str, object] | None:
-    """One entry of an install folder, or None when it is no skill (R21): a link whose
-    target is missing is a broken row with cost 0 (R21a); a generated topic shelf is
-    one row of kind `shelf` (R21)."""
-    link = _is_link(entry)
-    real = Path(_real(entry))
-    row: dict[str, object] = {
-        "scope": scope,
-        "kind": "skill",
-        "name": entry.name,
-        "tier": TIER_INSTALLED,
-        "shelf": None,
-        "install_folders": [str(entry.parent)],
-        "real_folder": not link,
-        "link": None,
-        "broken": False,
-        "origin": "own",
-        "folder": None,
-        "description": None,
-        "idle_tokens": 0,
-        "listing_tokens": 0,
-        "active_tokens": 0,
-    }
-    if not real.is_dir():
-        return {**row, "broken": True} if link else None
-    skill = find_skill(real)
-    if skill is None:
-        return None
-    idle, active = estimate_tokens(skill)
-    topic = topics.get(entry.name)
-    return {
-        **row,
-        "link": CLONE_LINK if link and _in_clone(real) else None,
-        "kind": "shelf" if topic else "skill",
-        "tier": None if topic else TIER_INSTALLED,
-        "shelf": topic,
-        "origin": _origin_of(real),
-        "folder": str(real),
-        "description": skill.description,
-        "idle_tokens": idle,
-        "listing_tokens": idle,
-        "active_tokens": active,
-    }
-
-
-def _scope_rows(scope: str, ctx: _ReportContext) -> list[dict[str, object]]:
-    """The skills of one scope's install folders, one row per name (R21)."""
-    topics = {f"{SHELF_PREFIX}{t}": t for t in ctx.state.topics()}
-    merged: dict[str, dict[str, object]] = {}
-    for where, folder in _scope_folders():
-        if where != scope:
-            continue
-        for entry in _folder_entries(folder):
-            row = _installed_row(scope, entry, topics)
-            if row is None:
-                continue
-            seen = merged.setdefault(entry.name, row)
-            if seen is not row:
-                folders: list[str] = seen["install_folders"]  # type: ignore[assignment]
-                folders.append(str(folder))
-    return list(merged.values())
-
-
-def _shelved_rows(ctx: _ReportContext) -> list[dict[str, object]]:
-    """The skills on a shelf, global only (R11): not in an install folder, so the
-    listing holds their name and nothing else (R24). `idle_tokens` stays the idle
-    cost (R21, Terms); the name's cost is `listing_tokens`."""
-    rows: list[dict[str, object]] = []
-    for name, shelved in sorted(ctx.state.entries.items()):
-        folder = Path(_real(shelved.folder))
-        skill = find_skill(folder) if folder.is_dir() else None
-        idle, active = estimate_tokens(skill) if skill else (0, 0)
-        rows.append(
-            {
-                "scope": "global",
-                "kind": "skill",
-                "name": name,
-                "tier": TIER_SHELVED,
-                "shelf": shelved.topic,
-                "install_folders": [],
-                "real_folder": False,
-                "link": CLONE_LINK if skill and _in_clone(folder) else None,
-                "broken": skill is None,
-                "origin": _origin_of(folder),
-                "folder": str(folder),
-                "description": skill.description if skill else None,
-                "idle_tokens": idle,
-                "listing_tokens": len(name) // CHARS_PER_TOKEN if skill else 0,
-                "active_tokens": active,
-            }
-        )
-    return rows
-
-
-def installed_document(query: str | None = None) -> dict[str, object]:
-    """`list --installed` (R21): per scope, every skill in an install folder, the
-    shelved skills and one row per shelf."""
-    ctx = _report_context()
-    root = find_project_root()
-    glob = _scope_rows("global", ctx) + _shelved_rows(ctx)
-    project = _scope_rows("project", ctx) if root else []
-    rows = [
-        r
-        for r in sorted(glob, key=lambda r: str(r["name"]))
-        + sorted(project, key=lambda r: str(r["name"]))
-        if _matches_query(r, query)
-    ]
-    return {
-        "project_root": str(root) if root else None,
-        "skills": rows,
-        "warnings": ctx.warnings,
-    }
-
-
-def _tier_label(row: Mapping[str, Any]) -> str:
-    if row["kind"] == "shelf":
-        return "shelf"
-    shelf = f" {_short(row['shelf'])}" if row["shelf"] else ""
-    return f"{row['tier']}{shelf}" + (" (clone link)" if row["link"] else "")
-
-
-def _scope_text(label: str, rows: list[dict[str, Any]]) -> list[str]:
-    where = "globally" if label == "Global" else "in this project"
-    if not rows:
-        return [f"{label}:", f"  No skills installed {where}.", ""]
-    names = [_short(r["name"]) + (" [broken]" if r["broken"] else "") for r in rows]
-    tiers = [_tier_label(r) for r in rows]
-    nw, tw = max(len(n) for n in names), max(len(t) for t in tiers + ["TIER"])
-    lines = [f"{label}:", ""]
-    lines.append(
-        f"  {'SKILL':<{nw}}  {'TIER':<{tw}}  {'IDLE_TK':>7}  {'ACTIVE_TK':>9}  FOLDER"
-    )
-    for name, tier, r in zip(names, tiers, rows, strict=True):
-        folder = _short(home_short(Path(r["folder"]))) if r["folder"] else "?"
-        lines.append(
-            f"  {name:<{nw}}  {tier:<{tw}}  {r['idle_tokens']:>7}  "
-            f"{r['active_tokens']:>9}  {folder}"
-        )
-        if r["install_folders"]:
-            folders = ", ".join(
-                _short(home_short(Path(f))) for f in r["install_folders"]
-            )
-            lines.append(f"  {'':<{nw}}  in: {folders}")
-    idle = sum(r["idle_tokens"] for r in rows)
-    listing = sum(r["listing_tokens"] for r in rows)
-    active = sum(r["active_tokens"] for r in rows)
-    lines += [
-        "",
-        f"  {len(rows)} skills, ~{idle} idle / ~{active} active tokens, "
-        f"~{listing} in the listing",
-        "",
-    ]
-    return lines
-
-
-def _installed_text(doc: Mapping[str, Any]) -> str:
-    rows: list[dict[str, Any]] = doc["skills"]
-    lines = [""]
-    if doc["project_root"]:
-        lines += [f"Project: {_short(doc['project_root'])}"]
-        lines += _scope_text("Project", [r for r in rows if r["scope"] == "project"])
-    else:
-        lines += [
-            "No project root found (run from a git repo to see local installs).",
-            "",
-        ]
-    lines += _scope_text("Global", [r for r in rows if r["scope"] == "global"])
-    return "\n".join(lines)
-
-
 def cmd_list(args: argparse.Namespace) -> int:
     query = getattr(args, "query", None)
     if getattr(args, "installed", False):
@@ -3184,111 +1983,6 @@ def cmd_list(args: argparse.Namespace) -> int:
         doc = skills_document(query)
         emit_result(doc, _skills_text(doc, query))
     return EXIT_OK
-
-
-# info (R3, R3a, R43b)
-
-
-def _extra_frontmatter(skill: Skill) -> list[dict[str, str]]:
-    return [
-        {"key": key, "value": value}
-        for key, value in skill.frontmatter.items()
-        if key not in ("name", "description") and value
-    ]
-
-
-def skill_info(name: str, from_repo: str | None = None) -> dict[str, object] | CliError:
-    """What `info` shows (R43b): the skill the shared-name rule picks, with its tier,
-    cost, source and, for a library skill, its stored scan result; the other skills
-    of that name are listed apart."""
-    picked = pick_skill(name, from_repo)
-    if isinstance(picked, CliError):
-        return picked
-    skill, others = picked
-    ctx = _report_context()
-    row = _skill_row(skill, ctx)
-    row["shadowed"] = False
-    row["helpers"] = skill.helpers
-    row["frontmatter"] = _extra_frontmatter(skill)
-    row["repo_url"] = _repo_url(skill)
-    row["repo_origin"] = library_repo_origin(skill)
-    also = [
-        {
-            "from": skill_repo_name(s),
-            "origin": s.origin,
-            "folder": str(s.path),
-            "active_tokens": estimate_tokens(s)[1],
-            "shadowed": True,
-        }
-        for s in sorted(others, key=_skill_priority)
-    ]
-    return {"name": skill.name, "skill": row, "also": also, "warnings": ctx.warnings}
-
-
-def _scan_lines(row: Mapping[str, Any]) -> list[str]:
-    lines: list[str] = []
-    scan = row["scan"]
-    if scan:
-        confirmed = (
-            f", confirmed {scan['confirmed_at']}" if scan["confirmed_at"] else ""
-        )
-        lines.append(
-            f"  Scan:        {_short(scan['verdict'])} on {_short(scan['time'])}"
-            f"{_short(confirmed)} (result {_short(scan['result_id'])})"
-        )
-        if scan["incomplete_reason"]:
-            lines.append(f"  Reason:      {_short(scan['incomplete_reason'])}")
-        lines += [
-            _data_line("    finding", f) for f in scan["findings"][:_FINDINGS_SHOWN]
-        ]
-        lines += [_data_line("    note", n) for n in scan["notes"][:_FINDINGS_SHOWN]]
-    rule = row["rule_scan"]
-    if rule:
-        verdict = "passed" if rule["passed"] else "refused"
-        lines.append(f"  Rule scan:   {verdict} ({_short(rule['version'])})")
-    vetted = row["vetted"]
-    if vetted:
-        commit = f" at {_short(vetted['commit'])}" if vetted["commit"] else ""
-        lines.append(f"  Vetted copy: {_short(vetted['state'])}{commit}")
-    return lines
-
-
-def _info_text(doc: Mapping[str, Any]) -> str:
-    row: dict[str, Any] = doc["skill"]
-    tier = str(row["tier"]) + (
-        f" on shelf {_short(row['shelf'])}" if row["shelf"] else ""
-    )
-    where = ", ".join(_short(home_short(Path(f))) for f in row["install_folders"])
-    source = f"{row['origin']} ({_short(row['source'])})"
-    if row["repo_origin"]:
-        source += f", {_short(row['repo_origin'])}"
-    if row["link"]:
-        tier += " (linked to its clone, not a vetted copy)"
-    lines = ["", f"Name: {_short(doc['name'])}", "", f"  Tier:        {tier}"]
-    lines.append(f"  Installed:   {where or 'no'}")
-    lines.append(f"  Source:      {source}")
-    if row["repo_url"]:
-        lines.append(f"  Repo:        {_short(row['repo_url'])}")
-    lines.append(f"  Description: {_short(row['description'] or '(no description)')}")
-    lines.append(
-        f"  Tokens:      ~{row['idle_tokens']} idle / ~{row['active_tokens']} active"
-    )
-    if row["helpers"]:
-        lines.append(f"  Helpers:     {_short(', '.join(row['helpers']))}")
-    lines.append(f"  Path:        {_short(home_short(Path(row['folder'])))}")
-    lines += _scan_lines(row)
-    if row["frontmatter"]:
-        lines.append("  Frontmatter:")
-        lines += [
-            f"    {_short(i['key'])}: {_short(i['value'])}" for i in row["frontmatter"]
-        ]
-    if doc["also"]:
-        lines += ["", f"  Also available ({len(doc['also'])}):"]
-        lines += [
-            f"    --from {_short(a['from'])}: {a['origin']}, ~{a['active_tokens']} active tokens"
-            for a in doc["also"]
-        ]
-    return "\n".join([*lines, ""])
 
 
 def cmd_info(args: argparse.Namespace) -> int:
@@ -3341,14 +2035,6 @@ def _problem(group: str, code: str, message: str, **more: Any) -> DoctorItem:
 def _note_item(group: str, code: str, message: str, **more: Any) -> DoctorItem:
     text = _clip(message, DOCTOR_MESSAGE_MAX)
     return DoctorItem(SEVERITY_NOTE, group, code, text, **more)
-
-
-def _plain_name(name: str) -> bool:
-    """A name a suggested command can take as it is: `remove` and `uninstall` refuse
-    git-like and unsafe names, and a leading `-` would read as an option."""
-    return (
-        safe_folder_name(name) and not _is_git_name(name) and not name.startswith("-")
-    )
 
 
 def _check_frontmatter(raw: list[Skill]) -> list[DoctorItem]:
@@ -3413,23 +2099,6 @@ def _check_links() -> list[DoctorItem]:
     for scope, folder in _scope_folders():
         items += _broken_links(scope, folder)
     return items + _broken_links("shelf", get_paths().shelf_links)
-
-
-def _clone_link_fix(
-    scope: str, name: str, clone: str, state: ShelfState, shared: bool
-) -> tuple[str, ...]:
-    """The command that replaces a link into a clone with the vetted copy: `shelve`
-    for a shelf link, `install` for an install folder; `--from` only for a shared name."""
-    if not _plain_name(name):
-        return ()
-    source = (f"--from={clone}",) if shared else ()
-    if scope == "shelf":
-        entry = state.entries.get(name)
-        if entry is None:
-            return ()
-        return ("skillm", "shelve", name, "--shelf", entry.topic, *source)
-    flag = ("--project",) if scope == "project" else ()
-    return ("skillm", "install", *flag, *source, name)
 
 
 def _link_item(
@@ -3626,19 +2295,6 @@ def _vetted_tree() -> tuple[list[tuple[str, str]], list[DoctorItem]]:
     except (CopyError, OSError) as exc:
         items.append(_problem("vetted", "vetted_unreadable", f"vetted: {_short(exc)}"))
     return copies, items
-
-
-def _shelved_fix(
-    clone: str, skill: str, folder: Path, state: ShelfState
-) -> tuple[str, ...]:
-    """The command that shelves a shelved skill's vetted copy again on its topic, or
-    () when the skill is not shelved from this copy or a name is not plain."""
-    if not (_plain_name(clone) and _plain_name(skill)):
-        return ()
-    entry = state.entries.get(skill)
-    if entry is not None and _same_folder(entry.folder, folder):
-        return ("skillm", "shelve", skill, "--shelf", entry.topic, f"--from={clone}")
-    return ()
 
 
 def _vetted_fix(
