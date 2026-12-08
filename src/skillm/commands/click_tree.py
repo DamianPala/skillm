@@ -117,7 +117,8 @@ def _discovery_commands() -> list[RegisteredCommand]:
         RegisteredCommand(
             "path",
             callback=_adapt(actions.cmd_path, writes=False),
-            help="print the folder of a skill (never scans; a library skill only when installed or shelved)",
+            help="print the folder of a skill (never scans; a library skill only when "
+            "installed or shelved)",
             params=[
                 click.Option(
                     ["--from", "from_repo"],
@@ -216,7 +217,8 @@ def _installation_commands() -> list[RegisteredCommand]:
                 click.Option(
                     ["--project"],
                     is_flag=True,
-                    help="remove from the project root's install folders instead of the global ones",
+                    help="remove from the project root's install folders instead of the "
+                    "global ones",
                 ),
                 click.Option(
                     ["--agent"],
@@ -333,7 +335,10 @@ def _other_commands() -> list[RegisteredCommand]:
         RegisteredCommand(
             "apply",
             callback=_adapt(actions.cmd_apply, writes=True),
-            help="Read a decisions file and print one line per change it needs now. With --go make the changes: real folders go to the trash, a copy of a copy-only skill stays in the rescued folder, and library skills go through the scans (they need --yes).",
+            help="Read a decisions file and print one line per change it needs now. "
+            "With --go make the changes: real folders go to the trash, a copy of "
+            "a copy-only skill stays in the rescued folder, and library skills "
+            "go through the scans (they need --yes).",
             short_help="show, or with --go make, the tier changes of a decisions file",
             params=[
                 click.Argument(["file"], help="the decisions file (JSON)"),
@@ -363,7 +368,9 @@ def _other_commands() -> list[RegisteredCommand]:
         RegisteredCommand(
             SCHEMA_COMMAND,
             callback=_adapt(_show_schema, writes=False),
-            help="Print JSON only: with no argument the index (conformance claim, global flags, exit codes, every command); with a command path, that command's arguments, flags, effects and output schema.",
+            help="Print JSON only: with no argument the index (conformance claim, "
+            "global flags, exit codes, every command); with a command path, that "
+            "command's arguments, flags, effects and output schema.",
             short_help="print the command index or one command's contract as JSON",
             params=[
                 click.Argument(
