@@ -24,12 +24,9 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
-from contextlib import contextmanager
 from dataclasses import dataclass
-from dataclasses import field
 from datetime import datetime
 from datetime import timezone
 from http.server import BaseHTTPRequestHandler
@@ -41,18 +38,14 @@ from urllib.parse import parse_qs
 from urllib.parse import urlsplit
 
 from skillm import __version__
-from skillm.backend.apply import ACT_LEFTOVER
 from skillm.backend.apply import ApplyItem
 from skillm.backend.apply import ApplyOptions
-from skillm.backend.apply import DECISION_TIERS
-from skillm.backend.apply import _rescue_copy
 from skillm.backend.apply import build_apply_plan
 from skillm.backend.apply import run_apply
 from skillm.backend.copies import make_scanned_copy
 from skillm.backend.discovery import _skill_priority
 from skillm.backend.discovery import classify_source
 from skillm.backend.discovery import find_all_by_name
-from skillm.backend.discovery import find_skill
 from skillm.backend.discovery import library_repo_name
 from skillm.backend.discovery import scan_all_marked
 from skillm.backend.discovery import skill_repo_name
@@ -67,7 +60,6 @@ from skillm.backend.frontmatter import SOURCE_PROJECT
 from skillm.backend.frontmatter import Skill
 from skillm.backend.frontmatter import safe_folder_name
 from skillm.backend.fsutil import CopyError
-from skillm.backend.fsutil import _atomic_write
 from skillm.backend.fsutil import _is_git_name
 from skillm.backend.fsutil import _same_folder
 from skillm.backend.fsutil import lock_key
@@ -83,12 +75,10 @@ from skillm.backend.library import _removal_roots
 from skillm.backend.library import _repeat_flags
 from skillm.backend.library import _report
 from skillm.backend.library import _uninstall_one
-from skillm.backend.library import keep_own_skill
 from skillm.backend.library import skills_in_folder
 from skillm.backend.links import LINK_COPIED
 from skillm.backend.links import LINK_FAILED
 from skillm.backend.links import LINK_INSTALLED
-from skillm.backend.links import LINK_NOT_A_LINK
 from skillm.backend.links import LINK_REMOVED
 from skillm.backend.links import LINK_REPLACED
 from skillm.backend.links import LINK_WOULD_INSTALL
@@ -98,7 +88,6 @@ from skillm.backend.links import SkillResult
 from skillm.backend.links import TargetOptions
 from skillm.backend.links import _is_link
 from skillm.backend.links import _link_lines
-from skillm.backend.links import _link_text
 from skillm.backend.links import _log_change
 from skillm.backend.links import extra_agent_names
 from skillm.backend.links import resolve_scope
@@ -118,7 +107,6 @@ from skillm.backend.paths import append_action_log
 from skillm.backend.paths import get_paths
 from skillm.backend.paths import home_short
 from skillm.backend.paths import set_sources_dir
-from skillm.backend.reports import CLONE_LINK
 from skillm.backend.reports import _info_text
 from skillm.backend.reports import _installed_text
 from skillm.backend.reports import _lock_entry
@@ -129,25 +117,15 @@ from skillm.backend.reports import _tier_of
 from skillm.backend.reports import installed_document
 from skillm.backend.reports import skill_info
 from skillm.backend.reports import skills_document
-from skillm.backend.review import NOTES_VERSION
 from skillm.backend.review import SUGGESTIONS
 from skillm.backend.review import TIER_INSTALLED
-from skillm.backend.review import TIER_LEFTOVER
 from skillm.backend.review import TIER_LIBRARY
 from skillm.backend.review import TIER_SHELVED
 from skillm.backend.review import _Place
-from skillm.backend.review import _install_places
-from skillm.backend.review import _leftover_places
-from skillm.backend.review import _place_priority
-from skillm.backend.review import _shelf_places
 from skillm.backend.review import build_review_rows
 from skillm.backend.review import dashboard_document
-from skillm.backend.review import find_leftovers
-from skillm.backend.review import read_notes
 from skillm.backend.scan.gate import ChangeSteps
 from skillm.backend.scan.gate import _CHANGE_STEPS
-from skillm.backend.scan.gate import _finding_lines
-from skillm.backend.scan.gate import _note_lines
 from skillm.backend.scan.gate import require_library_yes
 from skillm.backend.scan.gate import result_id
 from skillm.backend.scan.gate import scan_gate
@@ -164,18 +142,11 @@ from skillm.backend.scan.rule import MODEL_EXIT_VERDICTS
 from skillm.backend.scan.rule import _FINDINGS_SHOWN
 from skillm.backend.scan.rule import _FINDING_CHARS
 from skillm.backend.scan.rule import _clip
-from skillm.backend.scan.rule import _read_skill_md_below
 from skillm.backend.scan.rule import scanned_text
-from skillm.backend.shelf_state import SHELF_DESCRIPTION_LIMIT
-from skillm.backend.shelf_state import SHELF_FORM_CLAUDE
-from skillm.backend.shelf_state import SHELF_FORM_SHARED
 from skillm.backend.shelf_state import ShelfState
 from skillm.backend.shelf_state import ShelveRequest
-from skillm.backend.shelf_state import _TOPIC_RE
 from skillm.backend.shelf_state import _single_line
-from skillm.backend.shelf_state import live_entries
 from skillm.backend.shelf_state import load_shelf_state
-from skillm.backend.shelf_state import shelf_description
 from skillm.backend.shelves import _expected_target
 from skillm.backend.shelves import shelve_skill
 from skillm.backend.shelves import unshelve_skill
@@ -184,7 +155,6 @@ from skillm.backend.trash import trash_available
 from skillm.backend.trash import trash_path
 from skillm.backend.update import SKILL_KEPT
 from skillm.backend.update import _clone_lines
-from skillm.backend.update import _tree_digest
 from skillm.backend.update import _update_failures
 from skillm.backend.update import update_libraries
 from skillm.backend.update import update_targets
@@ -201,26 +171,21 @@ from skillm.core.errors import CommandMeta
 from skillm.core.errors import EXIT_CODES
 from skillm.core.errors import EXIT_FAILURE
 from skillm.core.errors import EXIT_OK
-from skillm.core.errors import KIND_CONFLICT
 from skillm.core.errors import KIND_INTERRUPTED
 from skillm.core.errors import KIND_INVALID_INPUT
 from skillm.core.errors import KIND_ISSUES_FOUND
 from skillm.core.errors import KIND_NOT_FOUND
 from skillm.core.errors import KIND_OPERATION_FAILED
 from skillm.core.errors import KIND_PRECONDITION_FAILED
-from skillm.core.errors import KIND_SCAN_BLOCKED
-from skillm.core.errors import KIND_SCAN_FLAGGED
 from skillm.core.errors import RunContext
 from skillm.core.errors import SCHEMA_COMMAND
 from skillm.core.errors import SCHEMA_VERSION
 from skillm.core.errors import STANDARD_NAME
 from skillm.core.errors import STANDARD_VERSION
-from skillm.core.errors import TEXT_FORMAT_DEFAULTS
 from skillm.core.errors import TOOL_FORMAT_DEFAULTS
 from skillm.core.errors import _Command
 from skillm.core.errors import _FALLBACK_META
 from skillm.core.errors import refuse_unsupported_dry_run
-from skillm.core.errors import register_command_meta
 from skillm.core.errors import run_context
 from skillm.core.errors import set_run_context
 from skillm.core.output import emit_error
@@ -229,7 +194,47 @@ from skillm.core.output import fail
 from skillm.core.output import log
 from skillm.core.output import require_yes
 from skillm.core.output import scanner_text
-from skillm.dashboard.page_script import _PAGE_JS
+from skillm.dashboard.changes import ChangeRequest
+from skillm.dashboard.changes import ChangeResult
+from skillm.dashboard.changes import DASHBOARD_BODY_MAX
+from skillm.dashboard.changes import DASHBOARD_DESCRIPTION_MAX
+from skillm.dashboard.changes import DASHBOARD_FORCE_SECONDS
+from skillm.dashboard.changes import DASHBOARD_JSON_CSP
+from skillm.dashboard.changes import DASHBOARD_MAX_CONNECTIONS
+from skillm.dashboard.changes import DASHBOARD_REQUEST_SECONDS
+from skillm.dashboard.changes import DASHBOARD_TOKEN_HEADER
+from skillm.dashboard.changes import ST_BUSY
+from skillm.dashboard.changes import ST_CONFIRM_REPLACE
+from skillm.dashboard.changes import ST_DONE
+from skillm.dashboard.changes import ST_FAILED
+from skillm.dashboard.changes import ST_REFUSED
+from skillm.dashboard.changes import ST_UNCHANGED
+from skillm.dashboard.changes import TIERS
+from skillm.dashboard.changes import _REAL_FOLDER_NO_UNDO
+from skillm.dashboard.changes import _RESULT_ID_RE
+from skillm.dashboard.changes import _TEXT_ID_RE
+from skillm.dashboard.changes import _click_is_yes
+from skillm.dashboard.changes import _error_result
+from skillm.dashboard.changes import _main_place
+from skillm.dashboard.changes import _optional_text
+from skillm.dashboard.changes import _pick_target
+from skillm.dashboard.changes import _places_for
+from skillm.dashboard.changes import _previous_choice
+from skillm.dashboard.changes import _refused
+from skillm.dashboard.changes import _row_is_stale
+from skillm.dashboard.changes import _to_installed
+from skillm.dashboard.changes import _to_library
+from skillm.dashboard.changes import _to_shelved
+from skillm.dashboard.changes import _trash_gate
+from skillm.dashboard.changes import parse_change_request
+from skillm.dashboard.changes import remove_leftover
+from skillm.dashboard.changes import rescue_real_folders
+from skillm.dashboard.changes import save_note
+from skillm.dashboard.changes import shelf_topics
+from skillm.dashboard.changes import skill_text
+from skillm.dashboard.page import DASHBOARD_BOUNCE
+from skillm.dashboard.page import DASHBOARD_PAGE
+import skillm.commands.metadata  # noqa: F401 (preserve import-time registration)
 
 try:
     import argcomplete  # pyright: ignore[reportMissingImports]  # optional
@@ -501,135 +506,6 @@ def cmd_schema(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-# --- CLI standard layer: command table ---
-# One register_command_meta call per command. A slice that rewrites a command to
-# the standard replaces its `conforming=False` line here (or registers it in its
-# own section); a command with no entry is listed as non-conforming.
-
-_PROTOTYPE_TEXT = "text output only until its slice rewrites it to the standard"
-
-for _name, _effects in (
-    ("add", "non_idempotent"),
-    ("remove", "non_idempotent"),
-):
-    register_command_meta(
-        _name,
-        CommandMeta(
-            effects=_effects,
-            conforming=False,
-            retained=_PROTOTYPE_TEXT,
-            format_defaults=TEXT_FORMAT_DEFAULTS,
-        ),
-    )
-
-_LINK_RESULT_SCHEMA: dict[str, object] = {
-    "type": "object",
-    "required": ["folder", "path", "status"],
-    "properties": {
-        "folder": {"type": "string"},
-        "path": {"type": "string"},
-        "status": {"type": "string"},
-        "message": {"type": "string"},
-    },
-}
-_LINK_CALL_SCHEMA: dict[str, object] = {
-    "type": "object",
-    "required": ["scope", "dry_run", "skills", "failed"],
-    "properties": {
-        "scope": {"type": "string", "enum": ["global", "project"]},
-        "dry_run": {"type": "boolean"},
-        "failed": {"type": "integer"},
-        "skills": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "required": ["skill", "ok", "links"],
-                "properties": {
-                    "skill": {"type": "string"},
-                    "ok": {"type": "boolean"},
-                    "target": {"type": "string"},
-                    "unshelved_from": {"type": "string"},
-                    "notes": {"type": "array", "items": {"type": "string"}},
-                    "kept_links": {"type": "array", "items": {"type": "string"}},
-                    "links": {"type": "array", "items": _LINK_RESULT_SCHEMA},
-                    "error": {
-                        "type": "object",
-                        "required": ["kind", "message"],
-                        "properties": {
-                            "kind": {"type": "string"},
-                            "message": {"type": "string"},
-                            "hint": {"type": "string"},
-                        },
-                    },
-                },
-            },
-        },
-    },
-}
-
-register_command_meta(
-    "install",
-    CommandMeta(
-        effects="idempotent",
-        confirm=True,
-        output=_LINK_CALL_SCHEMA,
-        output_description=(
-            "One entry per named skill, each with one link result per install "
-            "folder (`status`: installed, copied, already_installed, would_install, "
-            "replaced, would_replace, not_a_link, failed; `not_a_link` is a "
-            "warning, not a failure); also written when a skill failed."
-        ),
-        exit_codes={
-            "1": "failure: at least one named skill failed (R10a), or a library "
-            "skill was named without --yes (R46)"
-        },
-    ),
-)
-register_command_meta(
-    "confirm",
-    CommandMeta(
-        effects="idempotent",
-        confirm=True,
-        output={
-            "type": "object",
-            "required": ["skill", "verdict", "changed", "dry_run"],
-            "properties": {
-                "skill": {"type": "string"},
-                "verdict": {
-                    "type": "string",
-                    "enum": ["pass", "warn", "block", "incomplete"],
-                },
-                "confirmed_at": {"type": ["string", "null"]},
-                "changed": {"type": "boolean"},
-                "dry_run": {"type": "boolean"},
-            },
-        },
-        output_description=(
-            "The confirmation of the skill's last stored warn or incomplete scan "
-            "result; `changed` is false when it was already confirmed or under "
-            "--dry-run."
-        ),
-        exit_codes={
-            "1": "failure: no stored result to confirm, a pass or a block, or no --yes"
-        },
-    ),
-)
-register_command_meta(
-    "uninstall",
-    CommandMeta(
-        effects="idempotent",
-        output=_LINK_CALL_SCHEMA,
-        output_description=(
-            "One entry per named skill, each with one link result per install "
-            "folder (`status`: removed, would_remove, absent, not_a_link, failed)."
-        ),
-        exit_codes={
-            "1": "failure: the scope has no install folder, or a removal failed"
-        },
-    ),
-)
-
-
 def cmd_install(args: argparse.Namespace) -> int:
     scope = resolve_scope(project=args.project, agent=args.agent)
     if isinstance(scope, CliError):
@@ -843,74 +719,6 @@ def cmd_unshelve(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-_SHELF_CHANGE_SCHEMA: dict[str, object] = {
-    "type": "object",
-    "required": [
-        "dry_run",
-        "skill",
-        "action",
-        "topic",
-        "folder",
-        "uninstalled",
-        "shelves",
-    ],
-    "properties": {
-        "dry_run": {"type": "boolean"},
-        "skill": {"type": "string"},
-        "action": {
-            "type": "string",
-            "enum": ["shelved", "moved", "updated", "already_shelved", "unshelved"],
-        },
-        "topic": {"type": "string"},
-        "previous_topic": {"type": "string"},
-        "folder": {"type": "string"},
-        "notes": {"type": "array", "items": {"type": "string"}},
-        "shelf_link": _LINK_RESULT_SCHEMA,
-        "uninstalled": {"type": "array", "items": _LINK_RESULT_SCHEMA},
-        "shelves": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "required": ["topic", "form", "path", "description_length", "status"],
-                "properties": {
-                    "topic": {"type": "string"},
-                    "form": {"type": "string", "enum": ["shared", "claude"]},
-                    "path": {"type": "string"},
-                    "description_length": {"type": "integer"},
-                    "status": {"type": "string", "enum": ["written", "removed"]},
-                },
-            },
-        },
-    },
-}
-
-register_command_meta(
-    "shelve",
-    CommandMeta(
-        effects="idempotent",
-        output=_SHELF_CHANGE_SCHEMA,
-        output_description=(
-            "The skill, its topic and what happened (`action`), the shelf link, the "
-            "global install links removed, and each shelf file written or removed "
-            "with its description length."
-        ),
-        exit_codes={
-            "1": "failure: name clash, a shelf over 1024 characters, a skill from "
-            "another folder, or a write that stopped (run it again)"
-        },
-    ),
-)
-register_command_meta(
-    "unshelve",
-    CommandMeta(
-        effects="idempotent",
-        output=_SHELF_CHANGE_SCHEMA,
-        output_description="As `shelve`, with `action` unshelved.",
-        exit_codes={"1": "failure: the skill is not on a shelf, or a write stopped"},
-    ),
-)
-
-
 def cmd_update(args: argparse.Namespace) -> int:
     """`update [repo]`: fetch, compare, and re-scan only what changed (R31 to R31c)."""
     targets = update_targets(args.repo)
@@ -930,84 +738,6 @@ def cmd_update(args: argparse.Namespace) -> int:
     )
     failure = _failure_error("update", _update_failures(clones))
     return fail(failure) if failure else EXIT_OK
-
-
-_UPDATE_ERROR_SCHEMA: dict[str, object] = {
-    "type": "object",
-    "required": ["kind", "message"],
-    "properties": {"kind": {"type": "string"}, "message": {"type": "string"}},
-}
-register_command_meta(
-    "update",
-    CommandMeta(
-        effects="idempotent",
-        confirm=True,
-        output={
-            "type": "object",
-            "required": ["dry_run", "clones"],
-            "properties": {
-                "dry_run": {"type": "boolean"},
-                "clones": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "required": ["clone", "status", "from", "to", "skills"],
-                        "properties": {
-                            "clone": {"type": "string"},
-                            "status": {
-                                "type": "string",
-                                "enum": ["up_to_date", "moved", "would_move", "failed"],
-                            },
-                            "from": {"type": "string"},
-                            "to": {"type": "string"},
-                            "error": _UPDATE_ERROR_SCHEMA,
-                            "skills": {
-                                "type": "array",
-                                "items": {
-                                    "type": "object",
-                                    "required": ["skill", "status", "changed_files"],
-                                    "properties": {
-                                        "skill": {"type": "string"},
-                                        "status": {
-                                            "type": "string",
-                                            "enum": [
-                                                "unchanged",
-                                                "changed",
-                                                "unknown",
-                                                "replaced",
-                                                "kept",
-                                                "gone",
-                                                "failed",
-                                            ],
-                                        },
-                                        "changed_files": {
-                                            "type": "array",
-                                            "items": {"type": "string"},
-                                        },
-                                        "notes": {
-                                            "type": "array",
-                                            "items": {"type": "string"},
-                                        },
-                                        "error": _UPDATE_ERROR_SCHEMA,
-                                    },
-                                },
-                            },
-                        },
-                    },
-                },
-            },
-        },
-        output_description=(
-            "One entry per library clone: where it was and where it went, and per "
-            "installed or shelved skill whether its files changed (`changed_files`), "
-            "were taken in (`replaced`) or stayed on the old vetted copy (`kept`)."
-        ),
-        exit_codes={
-            "1": "failure: a fetch failed, a changed skill did not pass the scans, "
-            "or the scans need the owner's yes (R46)"
-        },
-    ),
-)
 
 
 # The command
@@ -1059,91 +789,6 @@ def cmd_apply(args: argparse.Namespace) -> int:
     return fail(failure) if failure else EXIT_OK
 
 
-register_command_meta(
-    "apply",
-    CommandMeta(
-        effects="idempotent",
-        confirm=True,
-        output={
-            "type": "object",
-            "required": ["go", "dry_run", "plan", "results", "failed"],
-            "properties": {
-                "go": {"type": "boolean"},
-                "dry_run": {"type": "boolean"},
-                "failed": {"type": "integer"},
-                "plan": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "required": ["skill", "decision", "changes", "notes"],
-                        "properties": {
-                            "skill": {"type": "string"},
-                            "decision": {
-                                "type": "string",
-                                "enum": list(DECISION_TIERS),
-                            },
-                            "shelf": {"type": "string"},
-                            "notes": {"type": "array", "items": {"type": "string"}},
-                            "changes": {
-                                "type": "array",
-                                "items": {
-                                    "type": "object",
-                                    "required": ["action", "folder", "text"],
-                                    "properties": {
-                                        "action": {"type": "string"},
-                                        "folder": {"type": "string"},
-                                        "text": {"type": "string"},
-                                    },
-                                },
-                            },
-                        },
-                    },
-                },
-                "results": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "required": ["skill", "ok", "links"],
-                        "properties": {
-                            "skill": {"type": "string"},
-                            "ok": {"type": "boolean"},
-                            "target": {"type": "string"},
-                            "unshelved_from": {"type": "string"},
-                            "notes": {"type": "array", "items": {"type": "string"}},
-                            "kept_links": {
-                                "type": "array",
-                                "items": {"type": "string"},
-                            },
-                            "links": {"type": "array", "items": _LINK_RESULT_SCHEMA},
-                            "error": {
-                                "type": "object",
-                                "required": ["kind", "message"],
-                                "properties": {
-                                    "kind": {"type": "string"},
-                                    "message": {"type": "string"},
-                                    "hint": {"type": "string"},
-                                },
-                            },
-                        },
-                    },
-                },
-            },
-        },
-        output_description=(
-            "The plan, one entry per decision that has changes left (R27c), and with "
-            "--go the result per skill as `install` gives it. Written also when a "
-            "skill failed."
-        ),
-        exit_codes={
-            "1": "failure: a change failed, no trash command, or a library skill "
-            "needs the owner's yes (R46)",
-            "2": "usage error: the decisions file or one of its entries is refused "
-            "(R27d); nothing was changed",
-        },
-    ),
-)
-
-
 def cmd_path(args: argparse.Namespace) -> int:
     found = lookup_path(args.skill, args.from_repo)
     if isinstance(found, CliError):
@@ -1187,836 +832,6 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
             context={"problems": problems, "notes": doc["notes"]},
         )
     )
-
-
-# Output schemas and metadata
-
-_NULL_STR: dict[str, object] = {"type": ["string", "null"]}
-_VETTED_SCHEMA: dict[str, object] = {
-    "type": ["object", "null"],
-    "required": ["state", "commit", "folder"],
-    "properties": {
-        "state": {"type": "string", "enum": ["ok", "changed", "missing", "none"]},
-        "commit": _NULL_STR,
-        "folder": _NULL_STR,
-    },
-}
-_SCAN_SCHEMA: dict[str, object] = {
-    "type": ["object", "null"],
-    "required": [
-        "verdict",
-        "time",
-        "confirmed_at",
-        "result_id",
-        "commit",
-        "findings",
-        "notes",
-        "incomplete_reason",
-    ],
-    "properties": {
-        "verdict": {"type": "string"},
-        "time": {"type": "string"},
-        "confirmed_at": _NULL_STR,
-        "result_id": {"type": "string"},
-        "commit": _NULL_STR,
-        "findings": {"type": "array", "items": {"type": "string"}},
-        "notes": {"type": "array", "items": {"type": "string"}},
-        "incomplete_reason": _NULL_STR,
-    },
-}
-_RULE_SCAN_SCHEMA: dict[str, object] = {
-    "type": ["object", "null"],
-    "required": ["passed", "version", "time"],
-    "properties": {
-        "passed": {"type": "boolean"},
-        "version": {"type": "string"},
-        "time": {"type": "string"},
-    },
-}
-# The fields every row has, of `list` and of `list --installed` alike (O4d).
-_ROW_REQUIRED = [
-    "name",
-    "origin",
-    "folder",
-    "tier",
-    "shelf",
-    "install_folders",
-    "link",
-    "description",
-    "idle_tokens",
-    "active_tokens",
-]
-_SKILL_ROW_PROPERTIES: dict[str, object] = {
-    "name": {"type": "string"},
-    "origin": {"type": "string", "enum": ["own", "third-party", "project"]},
-    "source": {"type": "string"},
-    "folder": _NULL_STR,
-    "tier": {
-        "type": ["string", "null"],
-        "enum": [TIER_INSTALLED, TIER_SHELVED, TIER_LIBRARY, None],
-    },
-    "shelf": _NULL_STR,
-    "install_folders": {"type": "array", "items": {"type": "string"}},
-    "description": _NULL_STR,
-    "idle_tokens": {"type": "integer"},
-    "listing_tokens": {"type": "integer"},
-    "active_tokens": {"type": "integer"},
-    "tokens_approximate": {"type": "boolean"},
-    "shadowed": {"type": "boolean"},
-    "link": {"type": ["string", "null"], "enum": [CLONE_LINK, None]},
-    "clone": _NULL_STR,
-    "vetted": _VETTED_SCHEMA,
-    "scan": _SCAN_SCHEMA,
-    "rule_scan": _RULE_SCAN_SCHEMA,
-    "scope": {"type": "string", "enum": ["global", "project"]},
-    "kind": {"type": "string", "enum": ["skill", "shelf"]},
-    "real_folder": {"type": "boolean"},
-    "broken": {"type": "boolean"},
-}
-_LIST_SCHEMA: dict[str, object] = {
-    "type": "object",
-    "required": ["skills", "warnings"],
-    "properties": {
-        "project_root": _NULL_STR,
-        "skills": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "required": _ROW_REQUIRED,
-                "properties": _SKILL_ROW_PROPERTIES,
-            },
-        },
-        "warnings": {"type": "array", "items": {"type": "string"}},
-    },
-}
-_INFO_SCHEMA: dict[str, object] = {
-    "type": "object",
-    "required": ["name", "skill", "also", "warnings"],
-    "properties": {
-        "name": {"type": "string"},
-        "skill": {
-            "type": "object",
-            "required": _ROW_REQUIRED,
-            "properties": {
-                **_SKILL_ROW_PROPERTIES,
-                "helpers": {"type": "array", "items": {"type": "string"}},
-                "frontmatter": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "required": ["key", "value"],
-                        "properties": {
-                            "key": {"type": "string"},
-                            "value": {"type": "string"},
-                        },
-                    },
-                },
-                "repo_url": _NULL_STR,
-                "repo_origin": _NULL_STR,
-            },
-        },
-        "also": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "required": ["from", "origin", "folder", "active_tokens", "shadowed"],
-                "properties": {
-                    "from": {"type": "string"},
-                    "origin": {"type": "string"},
-                    "folder": {"type": "string"},
-                    "active_tokens": {"type": "integer"},
-                    "shadowed": {"type": "boolean"},
-                },
-            },
-        },
-        "warnings": {"type": "array", "items": {"type": "string"}},
-    },
-}
-_DOCTOR_SCHEMA: dict[str, object] = {
-    "type": "object",
-    "required": ["checks", "problems", "notes"],
-    "properties": {
-        "checks": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "required": ["severity", "group", "code", "message"],
-                "properties": {
-                    "severity": {"type": "string", "enum": ["problem", "note"]},
-                    "group": {"type": "string"},
-                    "code": {"type": "string"},
-                    "message": {"type": "string"},
-                    "skill": _NULL_STR,
-                    "folder": _NULL_STR,
-                    "fix": {"type": ["array", "null"], "items": {"type": "string"}},
-                },
-            },
-        },
-        "problems": {"type": "integer"},
-        "notes": {"type": "integer"},
-    },
-}
-register_command_meta(
-    "path",
-    CommandMeta(
-        effects="read_only",
-        output={
-            "type": "object",
-            "required": ["name", "path", "origin"],
-            "properties": {
-                "name": {"type": "string"},
-                "path": {"type": "string"},
-                "origin": {"type": "string", "enum": ["own", "third-party", "project"]},
-            },
-        },
-        output_description=(
-            "The folder that holds the skill's SKILL.md. Its result is one line of text, "
-            "so it prints that line also when stdout is not a terminal (O2c); --json "
-            "prints this object instead. A "
-            "failure writes the error object on stderr and nothing on stdout; its "
-            "`kind` is not_found (unknown name), not_installed (a library skill with no "
-            "vetted copy), scan_blocked, scan_flagged (a stored warn or incomplete "
-            "result the owner has not confirmed), vetted_changed (the vetted copy fails "
-            "its hash check), vetted_missing (the recorded vetted copy is gone) or "
-            "operation_failed (the lock file cannot be read). It "
-            "never runs a scan."
-        ),
-        exit_codes={"1": "failure: the error `kind` gives the cause"},
-        format_defaults=TEXT_FORMAT_DEFAULTS,
-    ),
-)
-register_command_meta(
-    "list",
-    CommandMeta(
-        effects="read_only",
-        output=_LIST_SCHEMA,
-        output_description=(
-            "Every skill with its tier, shelf, install folders, cost and, for a library "
-            "skill, its clone, vetted copy state and last scan result with findings, "
-            "notes and incomplete_reason; a shadowed skill is marked. With --installed "
-            "the rows are the entries of the install folders per `scope`, the shelved "
-            "skills and one row of kind `shelf` per shelf; a link whose target is "
-            "missing has `broken` true and cost 0. idle_tokens is the idle cost of every "
-            "row; with --installed `listing_tokens` is the cost at the current tier: "
-            "the idle cost when installed, the name's cost when shelved."
-        ),
-    ),
-)
-register_command_meta(
-    "info",
-    CommandMeta(
-        effects="read_only",
-        output=_INFO_SCHEMA,
-        output_description=(
-            "The skill the shared-name rule picks, with the fields of a `list` row plus "
-            "its helpers, extra frontmatter and repository; `also` lists the others of "
-            "that name."
-        ),
-        exit_codes={"1": "failure: no skill of that name (or none in --from)"},
-    ),
-)
-register_command_meta(
-    "doctor",
-    CommandMeta(
-        effects="read_only",
-        output=_DOCTOR_SCHEMA,
-        output_description=(
-            "Written also when problems are found: the call then exits 1 with the "
-            "error kind issues_found. Notes do not change the exit code; `fix` is the "
-            "command that repairs an item, when one exists."
-        ),
-        exit_codes={"1": "failure: at least one problem found"},
-    ),
-)
-
-# --- Dashboard ---
-# The page server (R23, R23b) and every change the Review tab can make (R24 to R24h,
-# R45). The logic is here and in the install, shelf and scan-gate functions it calls;
-# the page (further down) only shows what these return and posts the owner's clicks, so
-# the tests cover the behavior without a browser. A click counts as the owner's yes
-# (R46): it runs the same gate as `install --yes`, and a refusal comes back as data.
-
-DASHBOARD_TOKEN_HEADER = "X-Skillm-Token"
-DASHBOARD_JSON_CSP = "default-src 'none'; frame-ancestors 'none'"
-DASHBOARD_BODY_MAX = 64 * 1024  # a request body over this is refused
-DASHBOARD_NOTE_MAX = 2000
-DASHBOARD_HINT_MAX = 300
-
-DASHBOARD_DESCRIPTION_MAX = 4096  # characters of a description in a row
-DASHBOARD_MAX_CONNECTIONS = 16  # open connections at once; more are closed at once
-DASHBOARD_REQUEST_SECONDS = 10.0  # the whole time for a request's headers and body
-DASHBOARD_FORCE_SECONDS = 30.0  # Ctrl+C presses force an exit only after this long
-TIERS = (TIER_INSTALLED, TIER_SHELVED, TIER_LIBRARY)
-_RESULT_ID_RE = re.compile(r"^[0-9a-f]{12}$")
-_TEXT_ID_RE = re.compile(r"^(rule-)?[0-9a-f]{12}$")  # a result id, or a rule refusal
-
-# What one click came to.
-ST_DONE = "done"
-ST_UNCHANGED = "unchanged"  # the click named the current tier
-ST_REFUSED = "refused"  # nothing was changed; the reason is in `message`
-ST_CONFIRM_TRASH = "confirm_trash"  # a real folder: ask first (R24a, R27b)
-ST_FLAGGED = "flagged"  # an unconfirmed warn or incomplete: confirm or cancel (R24e)
-ST_BLOCKED = "blocked"  # a scanner refused the skill (R24e)
-ST_FAILED = "failed"
-ST_BUSY = "busy"  # another change is running, or the page is stopping
-ST_CONFIRM_REPLACE = "confirm_replace"  # a shadowed skill would take the name (R43c)
-
-
-@dataclass(frozen=True)
-class ChangeRequest:
-    """One tier click: the row as the page shows it, and the tier asked for."""
-
-    name: str
-    shown_tier: str
-    shown_folder: str
-    tier: str
-    topic: str | None = None
-    hint: str | None = None
-    trash_ok: bool = False  # the owner answered the trash prompt (R24a)
-    result_id: str | None = None  # the stored result the owner confirmed (R24e)
-    # A Skills tab row is one skill, not a name: its source folder says so, and
-    # `shown_folder` is then the skill's own folder (R43). `replace_ok` is the owner's
-    # yes to the question a shadowed skill asks first (R43c).
-    source: str | None = None
-    replace_ok: bool = False
-    # What the owner said yes to: the state of the links the click replaces, as the
-    # question showed it (`ChangeResult.replaces`); a changed state asks again.
-    replaces: str | None = None
-
-
-@dataclass
-class ChangeResult:
-    status: str
-    message: str = ""
-    notes: list[str] = field(default_factory=list)
-    scan: dict[str, object] | None = None
-    undo: dict[str, object] | None = None
-    no_undo: str | None = None  # why there is no undo, shown instead (R24f)
-    row: dict[str, object] | None = None
-    removed: bool = False  # a leftover that is gone (R24g)
-    replaces: str | None = None  # the links a `confirm_replace` question is about
-    kept_links: list[str] = field(default_factory=list)  # R52: links added in sources
-    steps: list[str] = field(default_factory=list)  # what the change reported (R24e)
-
-    def as_dict(self) -> dict[str, object]:
-        return {
-            "status": self.status,
-            "message": self.message,
-            "notes": self.notes,
-            "scan": self.scan,
-            "undo": self.undo,
-            "no_undo": self.no_undo,
-            "row": self.row,
-            "removed": self.removed,
-            "replaces": self.replaces,
-            "kept_links": self.kept_links,
-            "steps": self.steps,
-        }
-
-
-def _refused(message: str, status: str = ST_REFUSED) -> ChangeResult:
-    return ChangeResult(status, message)
-
-
-def _optional_text(body: Mapping[str, object], key: str, limit: int) -> str | None:
-    value = body.get(key)
-    if value is None:
-        return None
-    if not isinstance(value, str) or len(value) > limit:
-        raise ValueError(f"'{key}' must be text of at most {limit} characters")
-    return value
-
-
-def parse_change_request(body: Mapping[str, object]) -> ChangeRequest | str:
-    """A change request from a page's JSON body, or why it is not one."""
-    name, tier = body.get("name"), body.get("tier")
-    shown_tier, folder = body.get("shown_tier"), body.get("shown_folder")
-    if not isinstance(name, str) or not safe_folder_name(name):
-        return "'name' is not a skill name"
-    if tier not in TIERS or shown_tier not in TIERS:
-        return "'tier' and 'shown_tier' must be installed, shelved or library"
-    if not isinstance(folder, str) or not folder or len(folder) > 4096:
-        return "'shown_folder' must be the folder the row shows"
-    try:
-        topic = _optional_text(body, "topic", 64)
-        hint = _optional_text(body, "hint", DASHBOARD_HINT_MAX)
-        result_id_text = _optional_text(body, "result_id", 12)
-        source = _optional_text(body, "source", 4096)
-        replaces = _optional_text(body, "replaces", 64)
-    except ValueError as err:
-        return str(err)
-    if source is not None and not source:
-        return "'source' must be the source folder of the skill the row shows"
-    if tier == TIER_SHELVED and (topic is None or not _TOPIC_RE.match(topic)):
-        return "a click on shelved needs a topic: lowercase letters, digits, hyphens"
-    if result_id_text is not None and not _RESULT_ID_RE.match(result_id_text):
-        return "'result_id' is not a result id"
-    return ChangeRequest(
-        name,
-        str(shown_tier),
-        folder,
-        str(tier),
-        topic if tier == TIER_SHELVED else None,
-        hint if tier == TIER_SHELVED else None,
-        body.get("trash_ok") is True,
-        result_id_text,
-        source,
-        body.get("replace_ok") is True,
-        replaces,
-    )
-
-
-@contextmanager
-def _click_is_yes() -> Iterator[None]:
-    """The owner's click is the `--yes` the gate asks for (R46, D58): the context says
-    so for the length of one change, then goes back."""
-    before = run_context()
-    set_run_context(
-        RunContext(json_output=before.json_output, yes=True, argv=before.argv)
-    )
-    try:
-        yield
-    finally:
-        set_run_context(before)
-
-
-# Where a name is now
-
-
-def _places_for(name: str) -> list[_Place]:
-    """Every place `name` is found as a Review row sees it: install folders, the
-    shelf, leftover folders (R24)."""
-    state = load_shelf_state()
-    if isinstance(state, CliError):
-        state = ShelfState()
-    shelf_names = {f"{SHELF_PREFIX}{t}" for t in state.topics()}
-    places = _install_places(shelf_names) + _shelf_places(state) + _leftover_places()
-    return [p for p in places if p.name == name]
-
-
-def _main_place(places: Sequence[_Place]) -> _Place | None:
-    """The place the row of these places shows: installed, then shelved, then
-    leftover, and the shared-name rule (R3) within the group (see `_row_for`)."""
-    for kind in (TIER_INSTALLED, TIER_SHELVED, TIER_LEFTOVER):
-        group = [p for p in places if p.kind == kind]
-        if group:
-            return min(group, key=_place_priority)
-    return None
-
-
-def _row_is_stale(req: ChangeRequest, main: _Place | None) -> str | None:
-    """R24a: why the row no longer matches the disk, else None."""
-    if main is None:
-        if req.shown_tier == TIER_LIBRARY:
-            return None
-        return f"'{req.name}' is no longer in an install folder or on a shelf"
-    if main.kind == TIER_LEFTOVER:
-        return f"'{req.name}' is a leftover row: it has no tier control"
-    if main.kind != req.shown_tier or not _same_folder(main.resolved, req.shown_folder):
-        return (
-            f"'{req.name}' is now {main.kind} from {home_short(main.resolved)}, but "
-            f"the row shows {req.shown_tier} from {home_short(Path(req.shown_folder))}"
-        )
-    return None
-
-
-def _pick_target(name: str, shown_folder: str) -> Skill | str:
-    """The skill a click on a row installs or shelves: the one the shared-name rule
-    (R3) picks, refused when its folder is not the one the row shows (R24a)."""
-    found = find_all_by_name(name)
-    if not found:
-        return f"'{name}' is in no source, rescued folder or library any more"
-    picked = min(found, key=_skill_priority)
-    expected = _expected_target(picked)
-    if not _same_folder(expected, shown_folder):
-        return (
-            f"'{name}' now resolves to {home_short(expected)}, but the row shows "
-            f"{home_short(Path(shown_folder))}"
-        )
-    return picked
-
-
-def _previous_choice(main: _Place | None, state: ShelfState) -> dict[str, object]:
-    """The tier a change leaves, in the form an undo asks for (R24f)."""
-    if main is not None and main.kind == TIER_SHELVED:
-        entry = state.entries.get(main.name)
-        return {
-            "tier": TIER_SHELVED,
-            "topic": main.topic,
-            "hint": entry.hint if entry else None,
-        }
-    if main is not None and main.kind == TIER_INSTALLED:
-        return {"tier": TIER_INSTALLED}
-    return {"tier": TIER_LIBRARY}
-
-
-# Errors from the gate and the install and shelf functions
-
-
-def _scan_details(skill: Skill) -> dict[str, object] | None:
-    """The stored model-scan result of a library skill, for the page (R24e)."""
-    clone = library_repo_name(skill)
-    if clone is None:
-        return None
-    try:
-        entry = load_lock().skills.get(lock_key(clone, skill.name))
-    except (CopyError, LockFileError):
-        return None
-    record = entry.model_scan if entry else None
-    if record is None:
-        return None
-    return {
-        "scanner": "model",
-        "verdict": record.verdict,
-        "result_id": result_id(record),
-        "text_id": result_id(record),
-        "findings": [scanner_text(x) for x in _finding_lines(record.arms)],
-        "notes": [scanner_text(x) for x in _note_lines(record.arms)],
-        "scanned_at": record.time,
-        "confirmed_at": record.confirmed_at,
-    }
-
-
-def _error_result(err: CliError, skill: Skill | None) -> ChangeResult:
-    """What a CliError from the gate or a command function means on the page."""
-    message = scanner_text(err.message)
-    context = err.context or {}
-    if err.kind in (KIND_SCAN_FLAGGED, KIND_CONFLICT) and "result_id" in context:
-        scan = _scan_details(skill) if skill else None
-        return ChangeResult(ST_FLAGGED, message, scan=scan)
-    if err.kind == KIND_SCAN_BLOCKED:
-        scan = _scan_details(skill) if skill else None
-        if context.get("scanner") == "rule" or scan is None:
-            lines = [scanner_text(x) for x in (err.hint or "").splitlines()]
-            scan = {
-                "scanner": context.get("scanner", "rule"),
-                "text_id": context.get("text_id"),
-                "findings": lines,
-            }
-        return ChangeResult(ST_BLOCKED, message, scan=scan)
-    return ChangeResult(ST_FAILED, message, notes=_hint_lines(err))
-
-
-def _hint_lines(err: CliError) -> list[str]:
-    return [scanner_text(x) for x in (err.hint or "").splitlines() if x.strip()]
-
-
-# Real folders (R24a, R27b)
-
-
-def _trash_gate(req: ChangeRequest, real: Sequence[_Place]) -> ChangeResult | None:
-    """Before a real folder in an install folder leaves it: the refusal, or the
-    question the page asks first, or None when the owner has answered yes."""
-    found = find_all_by_name(req.name)
-    if found:
-        where = home_short(min(found, key=_skill_priority).path)
-        return _refused(
-            f"'{req.name}' also resolves to {where}, not to the real folder"
-        )
-    skill = find_skill(real[0].resolved)
-    if skill is None or skill.name != req.name:
-        return _refused(
-            f"the SKILL.md in {home_short(real[0].entry)} names the skill "
-            f"'{skill.name if skill else '?'}', not '{req.name}': move it by hand"
-        )
-    if not trash_available():
-        return _refused(
-            "no 'trash-put' command found, so nothing was changed (install trash-cli)"
-        )
-    dest = get_paths().rescued / req.name
-    if os.path.lexists(dest) and _tree_digest(dest) != _tree_digest(real[0].resolved):
-        return _refused(
-            f"{home_short(dest)} already holds a different copy; nothing was changed"
-        )
-    if not req.trash_ok:
-        folders = ", ".join(home_short(p.entry) for p in real)
-        return ChangeResult(
-            ST_CONFIRM_TRASH,
-            f"{folders} is a real folder: it goes to the trash, and a copy stays in "
-            f"{home_short(dest)}",
-        )
-    return None
-
-
-def rescue_real_folders(name: str, real: Sequence[_Place]) -> CliError | None:
-    """R27b: copy a real folder to `rescued/<name>` (slice 10's `_rescue_copy`), where
-    it counts as the owner's own skill, then send every real folder of that name in
-    the install folders to the trash, one `uninstall` line each (R26a). The copy is in
-    place before the first goes."""
-    dest, err = _rescue_copy(name, real[0].resolved)
-    if err or dest is None:
-        return err
-    for place in real:
-        if not trash_path(place.entry):
-            return CliError(
-                KIND_OPERATION_FAILED,
-                f"{home_short(place.entry)} could not go to the trash; the copy is "
-                f"in {home_short(dest)}",
-            )
-        problem = _log_change("uninstall", name, place.root, place.entry)
-        if problem:
-            log.warning(problem)
-    return None
-
-
-# The three directions of a click
-
-
-_REAL_FOLDER_NO_UNDO = (
-    "a real folder went to the trash: it comes back only from the trash or from the "
-    "copy kept in the rescued folder"
-)
-
-
-def _leave_places(
-    req: ChangeRequest, places: Sequence[_Place], notes: list[str]
-) -> ChangeResult | None:
-    """Take `req.name` off the shelf and out of the install folders; the failure, or
-    None when it is out. Real folders are rescued last (R27b), links first."""
-    installed = [p for p in places if p.kind == TIER_INSTALLED]
-    links = [p for p in installed if p.is_link]
-    real = [p for p in installed if not p.is_link]
-    if any(p.kind == TIER_SHELVED for p in places):
-        change = unshelve_skill(req.name, release=False)
-        if isinstance(change, CliError):
-            return _error_result(change, None)
-        notes.append(f"taken off the shelf '{change.topic}'")
-        shelved = [p for p in places if p.kind == TIER_SHELVED]
-        notes += [
-            scanner_text(f"removed the shelf entry for {home_short(p.resolved)}")
-            for p in shelved
-        ]
-    failed = _unlink_places(req.name, links) if links else None
-    if failed:
-        return failed
-    notes += [
-        scanner_text(
-            f"removed the link {home_short(p.entry)} to {home_short(p.resolved)}"
-        )
-        for p in links
-    ]
-    if not real:
-        return None
-    problem = rescue_real_folders(req.name, real)
-    if problem:
-        return _error_result(problem, None)
-    notes.append(f"copy kept in {home_short(get_paths().rescued / req.name)}")
-    return None
-
-
-def _to_library(
-    req: ChangeRequest, places: Sequence[_Place], previous: dict[str, object]
-) -> ChangeResult:
-    """R24a: off installed or off the shelf. Links go; a real folder goes to the
-    trash with a copy kept; one `uninstall` line per install folder it left, as the
-    command line writes (R26a)."""
-    real = [p for p in places if p.kind == TIER_INSTALLED and not p.is_link]
-    early = _trash_gate(req, real) if real else None
-    if early:
-        return early
-    leaving = [p.entry for p in places if p.kind in (TIER_INSTALLED, TIER_SHELVED)]
-    kept = keep_own_skill(req.name, leaving)  # R52
-    if isinstance(kept, CliError):
-        return _error_result(kept, None)
-    notes: list[str] = []
-    failed = _leave_places(req, places, notes)
-    if failed:
-        return failed
-    notes += release_vetted_copies(req.name)
-    message = f"'{req.name}' is in the library"
-    if kept:
-        names = ", ".join(home_short(k.link) for k in kept)
-        message += f". Added {names} so skillm keeps it"
-        notes += [f"{k.text()}; an undo leaves that link" for k in kept]
-    result = ChangeResult(ST_DONE, message, notes=notes)
-    result.kept_links = [str(k.link) for k in kept]
-    if real:
-        result.no_undo = _REAL_FOLDER_NO_UNDO
-    else:
-        result.undo = {"name": req.name, "shown_tier": TIER_LIBRARY, **previous}
-    return result
-
-
-def _unlink_places(name: str, links: Sequence[_Place]) -> ChangeResult | None:
-    """Remove the links of `name` from their install folders, each removal logged as
-    the command line logs it: one `uninstall` line per folder (R9, R26a)."""
-    results = uninstall_from_folders(name, [p.root for p in links])
-    failed = [r for r in results if r.status == LINK_FAILED]
-    if failed:
-        return ChangeResult(ST_FAILED, failed[0].message)
-    return None
-
-
-def _gate_options(req: ChangeRequest, eu: bool) -> TargetOptions:
-    """What the scan gate gets from a click: the confirmed result's id when the owner
-    pressed confirm (the `--confirm=ID` of R10k, stored only if this run reuses that
-    very record), and the endpoint the dashboard was started with (R10e)."""
-    named = req.result_id
-    return TargetOptions(confirm=named is not None, confirm_id=named, eu=eu)
-
-
-def _to_installed(
-    req: ChangeRequest, picked: Skill, previous: dict[str, object], eu: bool = False
-) -> ChangeResult:
-    """R24a: install into the global install folders, as `install --yes` does; a
-    library skill goes through the scan gate first (R24e)."""
-    scope = resolve_scope(project=False)
-    if isinstance(scope, CliError):
-        return _error_result(scope, picked)
-    done = _install_one(req.name, picked, _gate_options(req, eu), scope, False)
-    if done.error:
-        return _error_result(done.error, picked)
-    failure = done.failure or next(
-        (
-            CliError(KIND_CONFLICT, x.message)
-            for x in done.links
-            if x.status == LINK_NOT_A_LINK
-        ),
-        None,
-    )
-    if failure:
-        return ChangeResult(ST_FAILED, scanner_text(failure.message), notes=done.notes)
-    notes = [scanner_text(n) for n in done.notes]
-    if done.unshelved_from:
-        notes.append(f"taken off the shelf '{done.unshelved_from}'")
-    return ChangeResult(
-        ST_DONE,
-        f"'{req.name}' is installed",
-        notes=notes,
-        undo={"name": req.name, "shown_tier": TIER_INSTALLED, **previous},
-    )
-
-
-def _to_shelved(
-    req: ChangeRequest, picked: Skill, previous: dict[str, object], eu: bool = False
-) -> ChangeResult:
-    """R24a: put the skill on the topic the owner picked, as `shelve --yes` does."""
-    request = ShelveRequest(
-        picked.name,
-        req.topic or "",
-        from_repo=skill_repo_name(picked),
-        hint=req.hint,
-        confirm=req.result_id is not None,
-        confirm_id=req.result_id,
-        eu=eu,
-    )
-    change = shelve_skill(request)
-    if isinstance(change, CliError):
-        return _error_result(change, picked)
-    notes = [scanner_text(n) for n in change.notes]
-    notes += [
-        f"{home_short(f.path)}: {f.length} of {SHELF_DESCRIPTION_LIMIT} characters"
-        for f in change.shelves
-        if f.status == "written"
-    ]
-    return ChangeResult(
-        ST_DONE,
-        change.text(False).splitlines()[0],
-        notes=notes,
-        undo={"name": req.name, "shown_tier": TIER_SHELVED, **previous},
-    )
-
-
-# Notes, the listing figure, a SKILL.md, a leftover
-
-
-def save_note(name: str, text: str) -> ChangeResult:
-    """R24a: a note is saved at once in `notes.json` (format of `read_notes`); an empty
-    text removes it. A notes file that cannot be read is never overwritten."""
-    if not safe_folder_name(name):
-        return _refused("'name' is not a skill name")
-    if len(text) > DASHBOARD_NOTE_MAX:
-        return _refused(f"a note is at most {DASHBOARD_NOTE_MAX} characters")
-    notes, problem = read_notes()
-    if problem:
-        return ChangeResult(ST_FAILED, f"{problem}; the note was not saved")
-    stripped = text.strip()
-    if stripped:
-        notes[name] = stripped
-    else:
-        notes.pop(name, None)
-    path = get_paths().notes
-    document = {"version": NOTES_VERSION, "notes": dict(sorted(notes.items()))}
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write(
-            path, json.dumps(document, indent=2, ensure_ascii=False) + "\n", 0o600
-        )
-    except OSError as err:
-        return ChangeResult(ST_FAILED, f"the note was not saved: {err.strerror or err}")
-    return ChangeResult(ST_DONE, "note saved" if stripped else "note removed")
-
-
-def shelf_topics() -> list[dict[str, object]]:
-    """Each topic shelf with its description length out of the limit (R24h)."""
-    state = load_shelf_state()
-    if isinstance(state, CliError):
-        return []
-    found: list[dict[str, object]] = []
-    for topic in state.topics():
-        live = live_entries(state, topic)
-        lead = state.lead(topic)
-        lengths = {
-            form: len(shelf_description(form, lead, live)) if live else 0
-            for form in (SHELF_FORM_SHARED, SHELF_FORM_CLAUDE)
-        }
-        found.append(
-            {
-                "topic": topic,
-                "skills": len(live),
-                "names": sorted(e.name for e in live),
-                "limit": SHELF_DESCRIPTION_LIMIT,
-                "lengths": lengths,
-            }
-        )
-    return found
-
-
-def skill_text(name: str, folder: str) -> tuple[str | None, str]:
-    """The `SKILL.md` of one of the skill's folders, as text (R24e): only a folder the
-    name leads to now, never an arbitrary path, read by walking down from the root
-    without following a link (slice 5's folder descriptors). A vetted copy that does
-    not exist (a blocked or flagged skill is not vetted) shows the clone's file."""
-    allowed: dict[str, str | None] = {
-        os.path.realpath(p.resolved): None for p in _places_for(name)
-    }
-    for found in find_all_by_name(name):
-        allowed[os.path.realpath(found.path)] = None
-        allowed[os.path.realpath(_expected_target(found))] = os.path.realpath(
-            found.path
-        )
-    real = os.path.realpath(folder)
-    if real not in allowed:
-        return None, "that folder is not one of the skill's folders"
-    text, problem = _read_skill_md_below(real)
-    fallback = allowed[real]
-    if text is None and fallback is not None:
-        return _read_skill_md_below(fallback)
-    return text, problem
-
-
-def remove_leftover(name: str, folder: str) -> ChangeResult:
-    """R24g: send a leftover's link or folder to the trash and log it (R26a)."""
-    if not trash_available():
-        return _refused("no 'trash-put' command found, so nothing was changed")
-    for left in find_leftovers():
-        if left.name != name or not _same_folder(left.folder, folder):
-            continue
-        target = _link_text(left.entry) if left.is_link else str(left.resolved)
-        if not trash_path(left.entry):
-            return ChangeResult(
-                ST_FAILED, f"{home_short(left.entry)} could not go to the trash"
-            )
-        problem = _log_change(ACT_LEFTOVER, name, left.folder, target)
-        result = ChangeResult(
-            ST_DONE,
-            f"{home_short(left.entry)} went to the trash",
-            notes=[problem] if problem else [],
-            removed=True,
-        )
-        result.no_undo = "a removed leftover comes back only from the trash"
-        return result
-    return _refused(f"'{name}' is no longer a leftover in {home_short(Path(folder))}")
 
 
 # The Skills tab (R43 to R43c): its rows, its filters, and the question a shadowed
@@ -3273,178 +2088,6 @@ def serve_dashboard(eu: bool = False, use_cache: bool = True) -> int:
     return code
 
 
-# The page (R23b: nothing is loaded from the network; R24d: every value from a skill,
-# a log or a clone is put in with `textContent`, never as markup). The two nonce
-# placeholders are filled per response, so the script and the style run only with the
-# server's own nonce under the Content-Security-Policy.
-
-_PAGE_CSS = """
-:root {
-  color-scheme: light dark;
-  --bg: #fbfbfa; --fg: #1d1d1f; --muted: #6b6b70; --line: #e4e4e2; --card: #fff; --on-color: #fff;
-  --installed: #2f7d4f; --shelved: #2f63b5; --project: #8a5a12; --library: #6b6b70; --remove: #b3261e;
-  --pass: #2f7d4f; --warn: #a86a00; --block: #b3261e; --incomplete: #7a4fb5; --accent: #2f63b5;
-  --hover: rgba(0,0,0,.035); --hh: 120px;
-}
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #161618; --fg: #ececec; --muted: #9a9aa0; --line: #2c2c30; --card: #1e1e21; --on-color: #121214;
-    --installed: #5cc28a; --shelved: #7aa7f0; --project: #e0a84a; --library: #a0a0a8; --remove: #f07a72;
-    --pass: #5cc28a; --warn: #e0a84a; --block: #f07a72; --incomplete: #b99af0; --accent: #7aa7f0;
-    --hover: rgba(255,255,255,.05); }
-}
-* { box-sizing: border-box; }
-body { margin: 0; font: 14px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--fg); }
-header#hdr { position: sticky; top: 0; z-index: 10; background: var(--bg); border-bottom: 1px solid var(--line); padding: 6px 20px 0; }
-.top { display: flex; align-items: center; gap: 12px; }
-h1 { font-size: 16px; margin: 0; white-space: nowrap; }
-.meta { color: var(--muted); font-size: 12px; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.strip { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 28px; padding: 6px 0 4px; }
-.listings { display: flex; flex-direction: column; gap: 3px; flex: 1 1 0; min-width: 640px; }
-.lrow { display: grid; grid-template-columns: 90px 240px 140px 1fr; column-gap: 10px; align-items: center; font-size: 12px; font-variant-numeric: tabular-nums; }
-.lrow .lname { font-weight: 600; font-size: 13px; }
-.lrow .lfig { white-space: nowrap; text-align: right; }
-.lrow .ldet { color: var(--muted); min-width: 0; }
-.lrow .lsub { grid-column: 2 / -1; color: var(--muted); margin-top: -1px; }
-.side { display: flex; flex-direction: column; gap: 4px; flex: 0 0 230px; }
-.bar { position: relative; display: flex; height: 8px; background: var(--line); border-radius: 4px; margin: 3px 0; overflow: hidden; }
-.bar span { display: block; height: 100%; }
-.bar .s1 { background: var(--installed); } .bar .s2 { background: var(--shelved); } .bar .s3 { background: var(--library); }
-.marker { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--fg); opacity: .7; }
-.sw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 3px; }
-.sw.s1 { background: var(--installed); } .sw.s2 { background: var(--shelved); } .sw.s3 { background: var(--library); }
-.over { color: var(--block); }
-.warnings { color: var(--warn); }
-.muted { color: var(--muted); }
-.small { font-size: 12px; color: var(--muted); }
-.nowrap { white-space: nowrap; }
-nav { display: flex; gap: 2px; }
-button.tab { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; padding: 5px 14px; font-weight: 600; color: var(--muted); }
-button.tab[aria-current="page"] { color: var(--fg); border-bottom-color: var(--accent); }
-.count { font-weight: 400; font-size: 11px; color: var(--muted); }
-.count.bad { color: var(--block); font-weight: 600; }
-.controls, .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
-.spacer { flex: 1; }
-input, select { font: inherit; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--fg); }
-input[type=number] { width: 84px; font-size: 12px; padding: 2px 6px; }
-input[type=checkbox] { padding: 0; }
-button { font: inherit; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--fg); cursor: pointer; }
-button:hover:enabled { border-color: var(--muted); }
-button:disabled { opacity: .5; cursor: default; }
-button.primary { background: var(--accent); color: var(--on-color); border-color: var(--accent); }
-button.sm { font-size: 12px; padding: 2px 8px; }
-button.lk { white-space: nowrap; border: 0; background: transparent; padding: 0; color: var(--accent); font-size: 12px; text-decoration: underline; }
-button.ex { border: 0; background: transparent; padding: 0 4px 0 0; color: var(--muted); font-size: 12px; text-decoration: none; }
-button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-main { padding: 0 20px 80px; }
-table { width: 100%; border-collapse: collapse; }
-th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-th { position: sticky; top: var(--hh); z-index: 3; background: var(--bg); font-size: 12px; color: var(--muted); font-weight: 600; white-space: nowrap; border-bottom: 0; box-shadow: inset 0 -1px var(--line); }
-th button { border: 0; background: transparent; padding: 0; font-size: 12px; font-weight: 600; color: var(--muted); }
-th.r, td.num { text-align: right; }
-td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
-tbody tr:hover td { background: var(--hover); }
-tr.changed td:first-child { box-shadow: inset 3px 0 var(--project); }
-.name { font-weight: 600; white-space: nowrap; }
-.nw { white-space: nowrap; }
-.ell { display: inline-block; vertical-align: bottom; max-width: 330px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.desc { max-width: 460px; }
-.dline { display: flex; align-items: baseline; }
-.namecol { width: 36%; }
-.dfull { max-width: 460px; white-space: normal; overflow-wrap: anywhere; }
-.mono, code { font-family: ui-monospace, monospace; font-size: 12px; overflow-wrap: anywhere; }
-code { background: var(--line); padding: 0 4px; border-radius: 3px; }
-.tiers { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
-.tiers button { border: 0; border-radius: 0; padding: 3px 7px; font-size: 12px; background: transparent; }
-.tiers button + button { border-left: 1px solid var(--line); }
-.tiers button[aria-pressed="true"] { color: var(--on-color); opacity: 1; }
-.tiers button[aria-pressed="true"][data-t="installed"] { background: var(--installed); }
-.tiers button[aria-pressed="true"][data-t="shelved"] { background: var(--shelved); }
-.tiers button[aria-pressed="true"][data-t="library"] { background: var(--library); }
-.tag, .badge { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
-.badge { margin-left: 6px; }
-.v-pass { border-color: var(--pass); color: var(--pass); }
-.v-warn { border-color: var(--warn); color: var(--warn); }
-.v-block { border-color: var(--block); color: var(--block); }
-.v-incomplete { border-color: var(--incomplete); color: var(--incomplete); }
-.t-real { border-color: var(--warn); color: var(--warn); font-weight: 400; }
-.chip { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--project); color: var(--project); font-weight: 600; }
-.st-active { color: var(--installed); } .st-dormant { color: var(--warn); } .st-unused { color: var(--remove); } .st-new { color: var(--accent); }
-.msg { margin-top: 4px; font-size: 12px; max-width: 190px; white-space: normal; overflow-wrap: anywhere; }
-.msg.done { color: var(--pass); } .msg.refused, .msg.failed, .msg.busy, .msg.blocked { color: var(--block); }
-.msg.flagged, .msg.confirm_trash, .msg.confirm_replace, .msg.working { color: var(--warn); }
-.spin { display: inline-block; width: 9px; height: 9px; margin-right: 4px; vertical-align: -1px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite; }
-.secs { margin-left: 4px; color: var(--muted); font-variant-numeric: tabular-nums; }
-@keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
-.panel { margin-top: 5px; padding: 6px 8px; border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: 6px; background: var(--card); width: 190px; max-width: 100%; font-size: 12px; white-space: normal; }
-.panel p { margin: 3px 0; }
-.panel label { display: block; margin: 4px 0; }
-.panel input, .panel select { font-size: 12px; padding: 2px 6px; max-width: 100%; }
-.panel button { margin: 4px 4px 0 0; font-size: 12px; padding: 2px 8px; }
-pre.skilltext { max-height: 22rem; overflow: auto; white-space: pre-wrap; word-break: break-word; border: 1px solid var(--line); padding: 6px; background: var(--bg); font-size: 12px; }
-ul.plain { margin: 3px 0; padding-left: 18px; }
-input.note { width: 100%; min-width: 120px; font-size: 12px; padding: 3px 6px; }
-.notetxt { font-size: 12px; cursor: pointer; border-bottom: 1px dotted var(--muted); background: transparent; border-top: 0; border-left: 0; border-right: 0; border-radius: 0; padding: 0; text-align: left; }
-details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
-.shelves { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px 6px; margin: 0 0 14px; }
-.shelves .cap { margin-bottom: 4px; }
-.shelves th { position: static; box-shadow: none; background: transparent; font-size: 12px; color: var(--muted); font-weight: 600; white-space: nowrap; }
-.shelves td, .shelves th { padding: 4px 14px 4px 0; }
-.shelves tbody tr:last-child td { border-bottom: 0; }
-.shelves tr.sel td { background: var(--hover); }
-.shelves td.skl { font-size: 12px; color: var(--muted); width: 40%; max-width: 0; }
-.shelves .skl-line { display: flex; align-items: baseline; gap: 6px; overflow: hidden; white-space: nowrap; }
-.shelves .skl-text { flex: none; }
-.shelves .skl-open { white-space: normal; overflow-wrap: anywhere; }
-.shelves button.lk { flex: none; }
-.group { background: var(--card); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 12px; }
-.group h3 { margin: 0; padding: 8px 12px; font-size: 13px; border-bottom: 1px solid var(--line); display: flex; gap: 8px; align-items: center; }
-.group h3 .small { font-weight: 400; }
-.group ul { margin: 0; padding: 6px 12px 8px 30px; }
-.group li { margin: 5px 0; }
-.group.pass > summary { padding: 8px 12px; font-size: 13px; }
-.group.pass > .inner { padding: 0 12px 4px; }
-.group .more { padding: 0 12px 8px 30px; }
-.pill { font-size: 11px; padding: 0 6px; border-radius: 9px; color: var(--on-color); }
-.pill.problem { background: var(--block); } .pill.note { background: var(--library); } .pill.ok { background: var(--pass); }
-.empty { padding: 28px 8px; text-align: center; color: var(--muted); }
-"""
-
-DASHBOARD_BOUNCE = (
-    '<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
-    '<meta name="referrer" content="no-referrer"><title>skillm dashboard</title>'
-    "</head><body><p>Forbidden: this address needs the token skillm printed.</p>\n"
-    '<script nonce="__NONCE__">\n'
-    "try {\n"
-    "  const kept = sessionStorage.getItem('skillm-token');\n"
-    "  if (kept) location.replace('/?token=' + encodeURIComponent(kept));\n"
-    "} catch (_) { /* storage is blocked: the printed address is the way in */ }\n"
-    "</script></body></html>\n"
-)
-
-DASHBOARD_PAGE = (
-    "<!doctype html>\n"
-    '<html lang="en">\n<head>\n<meta charset="utf-8">\n'
-    '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-    '<meta name="referrer" content="no-referrer">\n'
-    "<title>skillm dashboard</title>\n"
-    '<style nonce="__NONCE__">' + _PAGE_CSS + "</style>\n</head>\n<body>\n"
-    '<header id="hdr"><div class="top"><h1>skillm dashboard</h1>'
-    '<div class="meta" id="meta"></div>'
-    '<button type="button" id="done">Done</button></div>\n'
-    '<div class="strip" id="strip"></div>\n'
-    '<nav aria-label="Tabs">'
-    '<button type="button" class="tab" data-tab="review" aria-current="page">'
-    'Review <span class="count" id="c-review"></span></button>'
-    '<button type="button" class="tab" data-tab="skills">'
-    'Skills <span class="count" id="c-skills"></span></button>'
-    '<button type="button" class="tab" data-tab="health">'
-    'Health <span class="count" id="c-health"></span></button></nav>'
-    "</header>\n"
-    '<main id="app"><p id="loading">Loading.</p></main>\n'
-    '<script nonce="__NONCE__">' + _PAGE_JS + "</script>\n</body>\n</html>\n"
-)
-
 # --- Main ---
 
 # One _add_<cmd>_parser(sub) function per command, registered by the decorator
@@ -3686,88 +2329,6 @@ def _add_schema_parser(sub: _SubParsers) -> None:
         help="command path, for example `doctor`; none prints the index",
     )
     p.set_defaults(func=cmd_schema)
-
-
-_ROW_SCHEMA: dict[str, object] = {
-    "type": "object",
-    "required": ["name", "tier", "state", "uses", "tokens", "installer", "note"],
-    "properties": {
-        "name": {"type": "string"},
-        "tier": {
-            "type": "string",
-            "enum": ["installed", "shelved", "library", "leftover"],
-        },
-        "shelf": {"type": ["string", "null"]},
-        "leftover": {"type": "boolean"},
-        "origin": {"type": "string", "enum": ["own", "third-party", "project"]},
-        "description": {"type": ["string", "null"]},
-        "folder": {"type": "string"},
-        "real_folder": {"type": "boolean"},
-        "broken": {"type": "boolean"},
-        "shared_with": {"type": "array", "items": {"type": "string"}},
-        "conflict": {"type": ["string", "null"]},
-        "suggestion": {"type": ["string", "null"]},
-        "uses": {
-            "type": "object",
-            "required": ["claude", "codex", "total"],
-            "properties": {
-                "claude": {"type": "integer"},
-                "codex": {"type": "integer"},
-                "total": {"type": "integer"},
-            },
-        },
-        "last_used": {"type": ["string", "null"]},
-        "state": {"type": "string", "enum": ["new", "active", "dormant", "unused"]},
-        "tokens": {"type": ["integer", "null"]},
-        "idle_tokens": {"type": ["integer", "null"]},
-        "installer": {
-            "type": "object",
-            "required": ["name", "evidence"],
-            "properties": {
-                "name": {"type": "string"},
-                "evidence": {"type": ["string", "null"]},
-            },
-        },
-        "installed_at": {"type": ["string", "null"]},
-        "install_folders": {"type": "array", "items": {"type": "string"}},
-        "leftover_folders": {"type": "array", "items": {"type": "string"}},
-        "note": {"type": ["string", "null"]},
-    },
-}
-
-register_command_meta(
-    "dashboard",
-    CommandMeta(
-        effects="read_only",
-        output={
-            "type": "object",
-            "required": ["generated_at", "usage", "rows", "warnings"],
-            "properties": {
-                "generated_at": {"type": "string"},
-                "usage": {"type": "object"},
-                "rows": {"type": "array", "items": _ROW_SCHEMA},
-                "warnings": {"type": "array", "items": {"type": "string"}},
-            },
-        },
-        output_description=(
-            "With --json: the Review tab's rows (R24) and the page header's usage "
-            "figures (R25b), as one document; nothing is served. Without --json the "
-            "command serves the page on 127.0.0.1 at a free port, prints its address "
-            "with a secret token as one line, and runs until the page's Done control "
-            "or Ctrl+C, then exits 0; the tier changes the owner clicks are made and "
-            "logged by the page, not by this call. --eu sends the model scans the "
-            "page starts to OpenRouter's EU endpoint (R10e). Every value from a skill "
-            "or a log is plain text."
-        ),
-        exit_codes={
-            "1": "failure: the skillm folder or the library is a link, or Ctrl+C was "
-            "pressed three times after 30 s of waiting for a change that is running"
-        },
-        # The served page is not a document: its address line stays text in a pipe
-        # (O2c); only `--json` prints the rows.
-        format_defaults=TEXT_FORMAT_DEFAULTS,
-    ),
-)
 
 
 @_parser_builder
