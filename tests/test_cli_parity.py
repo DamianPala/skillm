@@ -56,12 +56,20 @@ EDGE_FORMS = [
     ("does-not-exist",),
     ("--bogus",),
     ("list", "--bogus"),
+    ("dashboard", "--bogus"),
+    ("list", "--installed", "--project"),
+    ("path", "alpha", "extra"),
+    ("list", "--version"),
+    ("--skills-dir", "--json", "path", "alpha"),
     ("list", "--", "--json"),
     ("list", "--installed", "query"),
     ("list", "query", "--installed"),
     ("path",),
     ("path", "--from", "repo", "alpha"),
     ("path", "alpha", "--from=repo"),
+    ("path", "--from", "--json", "alpha"),
+    ("path", "--from", "-", "alpha"),
+    ("shelve", "alpha", "--shelf", "-x"),
     ("path", "--", "-alpha"),
     ("info", "--from"),
     ("info", "alpha", "--from", "repo"),
@@ -92,6 +100,36 @@ ARGV = [
     for command in COMMANDS
     for before, after in GLOBAL_FORMS
 ] + EDGE_FORMS
+
+ACCEPTED_DIFFERENCES: dict[str, tuple[tuple[tuple[str, ...], ...], str]] = {
+    "variadic-positionals-after-options": (
+        (
+            ("uninstall", "alpha", "--project", "beta"),
+            ("install", "alpha", "--force", "beta", "--eu", "gamma"),
+        ),
+        "Click accepts later positionals for variadic commands; argparse rejects them.",
+    ),
+    "negative-positionals": (
+        (("path", "-1"), ("path", "--from", "repo", "-1")),
+        "Click treats dash-prefixed positionals as options; argparse accepts them.",
+    ),
+    "usage-error-help-location": (
+        (
+            ("list", "--bogus"),
+            ("dashboard", "--bogus"),
+            ("list", "--installed", "--project"),
+            ("path", "alpha", "extra"),
+            ("list", "--version"),
+            ("apply", "decisions.json", "--confirm=0123456789ab"),
+        ),
+        "Click points usage errors at command help; argparse points them at root help.",
+    ),
+}
+OPTION_DASH_VALUE_FORMS = {
+    ("path", "--from", "--json", "alpha"),
+    ("--skills-dir", "--json", "path", "alpha"),
+    ("shelve", "alpha", "--shelf", "-x"),
+}
 
 
 @pytest.mark.parametrize(
@@ -139,9 +177,12 @@ def record_dispatch(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, ...]]
 
 @pytest.mark.parametrize("argv", ARGV, ids=[" ".join(argv) or "bare" for argv in ARGV])
 def test_argv_parity(
-    argv: tuple[str, ...], record_dispatch: list[tuple[object, ...]]
+    argv: tuple[str, ...],
+    record_dispatch: list[tuple[object, ...]],
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     outcomes = []
+    errors: list[dict[str, Any] | None] = []
     for main in (cli_argparse.main, app.main):
         record_dispatch.clear()
         try:
@@ -150,7 +191,56 @@ def test_argv_parity(
             # argparse exits directly for help and version.
             code = request.code
         outcomes.append((code, record_dispatch.copy()))
+        captured = capsys.readouterr()
+        errors.append(_last_error(captured.err) if code == 2 else None)
     assert outcomes[0] == outcomes[1]
+    if argv in OPTION_DASH_VALUE_FORMS:
+        assert outcomes[0][0] == outcomes[1][0] == 2
+    if outcomes[0][0] == outcomes[1][0] == 2:
+        assert errors[0] is not None and errors[1] is not None
+        assert errors[0]["kind"] == errors[1]["kind"]
+        location_samples = ACCEPTED_DIFFERENCES["usage-error-help-location"][0]
+        if argv in location_samples:
+            assert errors[0]["hint"] != errors[1]["hint"]
+            assert errors[0]["next"] != errors[1]["next"]
+        else:
+            assert errors[0]["hint"] == errors[1]["hint"]
+            assert errors[0]["next"] == errors[1]["next"]
+
+
+def _last_error(stderr: str) -> dict[str, Any]:
+    return json.loads(stderr.splitlines()[-1])["error"]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    ACCEPTED_DIFFERENCES["variadic-positionals-after-options"][0],
+    ids=["uninstall", "install"],
+)
+def test_click_accepts_variadic_positionals_after_options(
+    argv: tuple[str, ...], record_dispatch: list[tuple[object, ...]]
+) -> None:
+    # Click consumes later positionals for variadic commands; argparse rejects them.
+    assert cli_argparse.main(argv) == 2
+    assert not record_dispatch
+    assert app.main(argv) == 0
+    assert record_dispatch[-1][0] == argv[0]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    ACCEPTED_DIFFERENCES["negative-positionals"][0],
+    ids=["path", "path-after-option"],
+)
+def test_argparse_accepts_negative_positionals(
+    argv: tuple[str, ...], record_dispatch: list[tuple[object, ...]]
+) -> None:
+    # argparse treats negative-looking path names as positionals; click sees an option.
+    assert cli_argparse.main(argv) == 0
+    assert record_dispatch[-1][0] == "path"
+    record_dispatch.clear()
+    assert app.main(argv) == 2
+    assert not record_dispatch
 
 
 def test_flag_prefix_is_rejected_by_click(

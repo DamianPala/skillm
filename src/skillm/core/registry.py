@@ -1,6 +1,6 @@
 """Click declarations and global option handling (D5b, D6a)."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +10,44 @@ from click.core import ParameterSource
 
 class GlobalOption(click.Option):
     """An option accepted both at the root and at a command."""
+
+
+def reject_dash_prefixed_option_values(
+    ctx: click.Context, args: Sequence[str], params: Sequence[click.Parameter]
+) -> None:
+    """Keep argparse's rule that option values cannot begin with a dash."""
+    options = {
+        name: param
+        for param in params
+        if isinstance(param, click.Option)
+        for name in (*param.opts, *param.secondary_opts)
+    }
+    index = 0
+    while index < len(args):
+        token = args[index]
+        if token == "--":
+            return
+        option_name, separator, _ = token.partition("=")
+        option = options.get(option_name)
+        if option is None or option.is_flag or separator:
+            index += 1
+            continue
+        for offset in range(option.nargs):
+            value_index = index + offset + 1
+            if value_index >= len(args):
+                break
+            _reject_dash_value(ctx, option, args[value_index])
+            index = value_index
+        index += 1
+
+
+def _reject_dash_value(ctx: click.Context, option: click.Option, value: str) -> None:
+    if value.startswith("-") and value != "-":
+        names = ", ".join(option.opts)
+        raise click.UsageError(
+            f"Option {names!r} cannot take a value starting with '-': {value!r}",
+            ctx=ctx,
+        )
 
 
 def global_options() -> list[GlobalOption]:
@@ -74,6 +112,7 @@ class RegisteredCommand(click.Command):
         return super().invoke(ctx)
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        reject_dash_prefixed_option_values(ctx, args, self.get_params(ctx))
         # Click raises "requires an argument" and "does not take a value" without a
         # context; attach this one so the usage error's hint and next name the command.
         try:

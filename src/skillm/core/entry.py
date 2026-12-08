@@ -15,6 +15,7 @@ from skillm.core.errors import (
     set_run_context,
 )
 from skillm.core.output import emit_error
+from skillm.core.registry import reject_dash_prefixed_option_values
 
 
 def rewrite_confirm_ids(argv: Sequence[str]) -> list[str]:
@@ -54,6 +55,10 @@ def _silence_stdout() -> int:
 
 
 class Root(click.Group):
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        reject_dash_prefixed_option_values(ctx, args, self.get_params(ctx))
+        return super().parse_args(ctx, args)
+
     def run(self, argv: Sequence[str]) -> int:
         before_separator = argv[: argv.index("--")] if "--" in argv else argv
         set_run_context(
