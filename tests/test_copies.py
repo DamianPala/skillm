@@ -1,5 +1,6 @@
 """R34, R35, R10f, R10g, R9a: scanned copies and vetted copies."""
 
+import inspect
 import json
 import os
 import re
@@ -15,7 +16,6 @@ from typing import Any
 
 import pytest
 
-import seam
 from seam import skillm
 
 NOT_ROOT = pytest.mark.skipif(
@@ -23,6 +23,127 @@ NOT_ROOT = pytest.mark.skipif(
 )
 NEEDS_LINKS = pytest.mark.skipif(not hasattr(os, "symlink"), reason="no symlinks")
 POSIX = pytest.mark.skipif(os.name != "posix", reason="POSIX folder descriptors")
+COPY_NAMES = frozenset(
+    {
+        "CopyError",
+        "_write_all",
+        "_drop_ignorable",
+        "_is_git_name",
+        "_portable_problem",
+        "_check_component",
+        "_check_name",
+        "_check_relpath",
+        "_writable",
+        "_Dir",
+        "_remove_at",
+        "_remove_tree",
+        "_make_read_only_dir",
+        "_make_read_only",
+        "hash_folder",
+        "_hash_dir",
+        "_hash_file",
+        "scan_fingerprint",
+        "_TreeEntry",
+        "_split_target",
+        "_Budget",
+        "_Snapshot",
+        "_blocks_walk",
+        "_Deadline",
+        "_kill",
+        "_git_env",
+        "_git_exe",
+        "_git_args",
+        "_git_popen",
+        "_git_out",
+        "_config_problem",
+        "_check_git_metadata",
+        "_check_git_entries",
+        "_check_packed_state",
+        "_resolve_commit",
+        "_git_entry",
+        "_GitSnapshot",
+        "_PlainSnapshot",
+        "ScannedCopy",
+        "scan_forced_incomplete",
+        "_locate_clone",
+        "_open_snapshot",
+        "_require_real_dir",
+        "_DirTree",
+        "_copy_one",
+        "_fill_copy",
+        "make_scanned_copy",
+        "_FileLock",
+        "_file_lock",
+        "_lock_sidecar",
+        "_writer_lock",
+        "_fsync_dir",
+        "vetted_path",
+        "vetted_path_for_key",
+        "VettedCopy",
+        "_open_vetted_root",
+        "_sub_or_make",
+        "_copy_tree_into",
+        "_copy_regular",
+        "_renameat2_exchange",
+        "_publish",
+        "_move_into_place",
+        "_read_meta",
+        "_recover_tmp",
+        "_restore_parked",
+        "make_vetted_copy",
+        "_check_alias",
+        "check_key_free",
+        "_build_and_publish",
+        "_stage",
+        "drop_vetted_copy",
+        "check_vetted_copy",
+        "LockFileError",
+        "cap_scan_output",
+        "_now",
+        "_is_iso_time",
+        "RuleScanRecord",
+        "ModelScanRecord",
+        "VettedRecord",
+        "LockEntry",
+        "Lock",
+        "lock_key",
+        "_bad",
+        "_get",
+        "_strict",
+        "_arms_from_json",
+        "_opt_str",
+        "_rule_from_json",
+        "model_record_problem",
+        "_model_from_json",
+        "_vetted_from_json",
+        "_entry_from_json",
+        "lock_from_json",
+        "_no_duplicate_keys",
+        "_read_lock_bytes",
+        "load_lock",
+        "save_lock",
+        "locked_lock",
+        "_normalize_arms",
+        "incomplete_is_storable",
+        "record_model_scan",
+        "confirm_model_scan",
+        "record_vetted",
+        "clear_vetted",
+        "rule_scan_reusable",
+        "model_scan_reusable",
+        "model_scan_cleared",
+        "find_tool",
+        "ToolRunError",
+        "ToolRun",
+        "_Capture",
+        "_wait_for_tool",
+        "_end_tool",
+        "run_tool",
+        "SkillHashError",
+        "SkillHash",
+        "skill_hash",
+    }
+)
 
 
 def git(repo: Path, *args: str, text: str = "") -> str:
@@ -424,18 +545,11 @@ class TestLinksFromGit:
             assert skillm.skill_hash(copy.path).skill_sha256 == before
 
     def test_no_symlink_call_remains_in_the_scanned_copy_code_item4(self):
-        source = seam.source_text()
-        block = source[
-            source.index("# --- Copies and lock ---") : source.index(
-                "# --- Scan gate (R10 to R10k, R32c, R32e, R35, R46, R9a) ---"
-            )
-        ]
-        # Once the code is split the stretch between the banners can cross files or
-        # lose the copy code: fail then instead of checking the wrong text.
-        assert "def make_scanned_copy(" in block
-        files = [Path(f) for m in seam.modules() if (f := getattr(m, "__file__", None))]
-        assert any(block in file.read_text(encoding="utf-8") for file in files)
-        code = re.sub(r'""".*?"""|#[^\n]*', "", block, flags=re.S)
+        assert "make_scanned_copy" in COPY_NAMES
+        code = "\n".join(
+            inspect.getsource(getattr(skillm, name)) for name in COPY_NAMES
+        )
+        code = re.sub(r'""".*?"""|#[^\n]*', "", code, flags=re.S)
         assert "symlink(" not in code
         assert "rmtree" not in code  # item 8: removal goes through folder descriptors
 

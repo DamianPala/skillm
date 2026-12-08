@@ -365,6 +365,13 @@ def _isolated_home(bare_home: HomeEnv) -> HomeEnv:
     return bare_home
 
 
+@pytest.fixture(autouse=True)
+def _fresh_run_context() -> Iterator[None]:
+    skillm.set_run_context(skillm.RunContext())
+    yield
+    skillm.set_run_context(skillm.RunContext())
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _home_guard(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     """Fail any in-process path lookup outside pytest's temp root: a `monkeypatch.undo()`

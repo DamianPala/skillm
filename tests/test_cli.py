@@ -118,7 +118,7 @@ class TestRunner:
             [
                 seam.CLI[0],
                 "-c",
-                "from skillm import _monolith; print(_monolith.__file__)",
+                "import skillm; print(skillm.__file__)",
             ],
             env=spec_home.env,
             cwd=spec_home.home,
@@ -126,7 +126,7 @@ class TestRunner:
             text=True,
             check=True,
         )
-        assert Path(probe.stdout.strip()).resolve() == seam.SRC / "skillm/_monolith.py"
+        assert Path(probe.stdout.strip()).resolve() == seam.SRC / "skillm/__init__.py"
 
     def test_list_sees_the_spec_home(self, spec_home):
         result = spec_home.run("list")
