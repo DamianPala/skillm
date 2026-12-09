@@ -228,10 +228,11 @@
         "before": [],
         "error": {
           "hint": "It is a JSON object: {\"skills\": {\"<name>\": {\"decision\": \"installed\"}}}",
+          "kind": "invalid_input",
           "message": "the decisions file ~/nowhere.json does not exist; nothing was changed"
         },
-        "form": "human",
-        "lines": 2
+        "form": "object",
+        "lines": 1
       },
       "stdout": ""
     }
@@ -410,9 +411,10 @@
       "stderr": {
         "before": [],
         "error": {
+          "kind": "precondition_failed",
           "message": "'alpha' is not a library skill: only a third-party skill has a scan result to confirm"
         },
-        "form": "human",
+        "form": "object",
         "lines": 1
       },
       "stdout": ""
@@ -486,11 +488,16 @@
       "stderr": {
         "before": [],
         "error": {
+          "context": {
+            "notes": 1,
+            "problems": 1
+          },
           "hint": "Each problem with a fix names it; run it, then repeat `skillm doctor`",
+          "kind": "issues_found",
           "message": "doctor found 1 problem(s)"
         },
-        "form": "human",
-        "lines": 2
+        "form": "object",
+        "lines": 1
       },
       "stdout": "{\"checks\": [{\"severity\": \"problem\", \"group\": \"links\", \"code\": \"broken_link\", \"message\": \"broken link: global: ~/.claude/skills/ghost\", \"skill\": \"ghost\", \"folder\": \"<home>/.claude/skills/ghost\", \"fix\": [\"skillm\", \"uninstall\", \"ghost\"]}, {\"severity\": \"note\", \"group\": \"duplicates\", \"code\": \"shared_name\", \"message\": \"shared name: beta in own, lib; the shared-name rule (R3) picks one\", \"skill\": \"beta\", \"folder\": null, \"fix\": null}], \"problems\": 1, \"notes\": 1}\n"
     }
@@ -619,14 +626,15 @@
       "stderr": {
         "before": [],
         "error": {
+          "kind": "not_found",
           "message": "'nosuch' not found. Run 'skillm list' to see available.",
           "next": [
             "skillm",
             "list"
           ]
         },
-        "form": "human",
-        "lines": 2
+        "form": "object",
+        "lines": 1
       },
       "stdout": ""
     }
@@ -705,11 +713,19 @@
       "stderr": {
         "before": [],
         "error": {
+          "action": "user",
+          "context": {
+            "cost": "1 of 1 skill(s) need a paid model scan (OpenRouter, the owner's key)",
+            "would_change": [
+              "delta (from lib): needs a paid model scan"
+            ]
+          },
           "hint": "ask the owner in this conversation before re-running with `--yes`",
+          "kind": "confirmation_required",
           "message": "install needs the owner's yes: 1 of 1 skill(s) need a paid model scan (OpenRouter, the owner's key) (would change: delta (from lib): needs a paid model scan)"
         },
-        "form": "human",
-        "lines": 2
+        "form": "object",
+        "lines": 1
       },
       "stdout": ""
     }
@@ -754,14 +770,15 @@
       "stderr": {
         "before": [],
         "error": {
+          "kind": "not_found",
           "message": "'nosuch' not found. Run 'skillm list' to see available.",
           "next": [
             "skillm",
             "list"
           ]
         },
-        "form": "human",
-        "lines": 2
+        "form": "object",
+        "lines": 1
       },
       "stdout": "{\"scope\": \"global\", \"dry_run\": false, \"skills\": [{\"skill\": \"nosuch\", \"ok\": false, \"links\": [], \"error\": {\"kind\": \"not_found\", \"message\": \"'nosuch' not found. Run 'skillm list' to see available.\"}}], \"failed\": 1}\n"
     }
@@ -1723,14 +1740,15 @@
       "stderr": {
         "before": [],
         "error": {
+          "kind": "not_found",
           "message": "'nosuch' not found. Run 'skillm list' to see available.",
           "next": [
             "skillm",
             "list"
           ]
         },
-        "form": "human",
-        "lines": 2
+        "form": "object",
+        "lines": 1
       },
       "stdout": ""
     }
@@ -2019,10 +2037,11 @@
         "before": [],
         "error": {
           "hint": "Shelved skills show in `skillm list --installed`",
+          "kind": "not_found",
           "message": "'nosuch' is not on a shelf"
         },
-        "form": "human",
-        "lines": 2
+        "form": "object",
+        "lines": 1
       },
       "stdout": ""
     }
@@ -2062,10 +2081,11 @@
         "before": [],
         "error": {
           "hint": "`skillm list` shows the skills and their clones",
+          "kind": "not_found",
           "message": "'nosuch' not found in the library"
         },
-        "form": "human",
-        "lines": 2
+        "form": "object",
+        "lines": 1
       },
       "stdout": ""
     }
