@@ -160,3 +160,9 @@ Four commands behave differently:
 When `--json` is set or stderr is not a terminal, errors are written as one JSON object on the last line of stderr.
 
 Exit codes are `0` for success, `1` for failure (including `doctor` finding problems or a missing `--yes`), and `2` for usage errors.
+
+## Shell completion
+
+Click provides shell completion. For Bash, add `eval "$(_SKILLM_COMPLETE=bash_source skillm)"` to your startup file.
+For Zsh, add `eval "$(_SKILLM_COMPLETE=zsh_source skillm)"` to your startup file.
+For Fish, save `_SKILLM_COMPLETE=fish_source skillm | source` in `~/.config/fish/completions/skillm.fish`.
