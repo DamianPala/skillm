@@ -10,15 +10,13 @@ import pytest
 
 from conftest import HomeEnv, write_skill
 from seam import skillm
+from skillm.backend import frontmatter as frontmatter_module
+from skillm.backend import shelf_state as shelf_state_module
+from skillm.backend import shelves as shelves_module
+from skillm.backend.scan import gate as scan_gate_module
+from skillm.core import errors as errors_module
 from test_cli_standard import conforms, last_stderr_object
 from textrun import run_text
-
-
-@pytest.fixture(autouse=True)
-def _fresh_run_context():
-    skillm.set_run_context(skillm.RunContext())
-    yield
-    skillm.set_run_context(skillm.RunContext())
 
 
 def _state_file(env: HomeEnv) -> Path:
@@ -38,8 +36,8 @@ def _claude(env: HomeEnv, topic: str) -> Path:
 
 
 def _description(path: Path) -> str:
-    fm = skillm.parse_frontmatter(path.read_text())
-    return skillm.unquote(fm["description"])
+    fm = frontmatter_module.parse_frontmatter(path.read_text())
+    return frontmatter_module.unquote(fm["description"])
 
 
 def _links(env: HomeEnv) -> str:
@@ -213,7 +211,7 @@ class TestLibrarySkill:
     def _count_prepares(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
         """Count calls of the scan gate."""
         calls: list[str] = []
-        real = skillm.scan_gate
+        real = scan_gate_module.scan_gate
 
         def gate(skill, opts):
             calls.append(skill.name)
@@ -227,8 +225,8 @@ class TestLibrarySkill:
     ):
         _shelve(spec_home, "beta", "misc", "--from", "own")
         calls = self._count_prepares(monkeypatch)
-        req = skillm.ShelveRequest("beta", "misc", from_repo="lib")
-        assert isinstance(skillm.shelve_skill(req), skillm.CliError)  # R11b
+        req = shelf_state_module.ShelveRequest("beta", "misc", from_repo="lib")
+        assert isinstance(shelves_module.shelve_skill(req), errors_module.CliError)  # R11b
         assert calls == []
 
     def test_a_real_installed_folder_is_refused_before_any_scan(
@@ -236,22 +234,22 @@ class TestLibrarySkill:
     ):
         write_skill(spec_home.home / ".agents" / "skills" / "epsilon", "epsilon", "d")
         calls = self._count_prepares(monkeypatch)
-        result = skillm.shelve_skill(skillm.ShelveRequest("epsilon", "lib"))
-        assert isinstance(result, skillm.CliError)  # R11c
+        result = shelves_module.shelve_skill(shelf_state_module.ShelveRequest("epsilon", "lib"))
+        assert isinstance(result, errors_module.CliError)  # R11c
         assert calls == []
 
     def test_an_oversized_shelf_is_refused_before_any_scan(
         self, spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
     ):
         calls = self._count_prepares(monkeypatch)
-        req = skillm.ShelveRequest("epsilon", "lib", hint="x" * 1100)
-        assert isinstance(skillm.shelve_skill(req), skillm.CliError)  # R14
+        req = shelf_state_module.ShelveRequest("epsilon", "lib", hint="x" * 1100)
+        assert isinstance(shelves_module.shelve_skill(req), errors_module.CliError)  # R14
         assert calls == []
-        skillm.set_run_context(skillm.RunContext(yes=True))
+        errors_module.set_run_context(errors_module.RunContext(yes=True))
         try:
-            assert skillm.shelve_skill(skillm.ShelveRequest("epsilon", "lib"))
+            assert shelves_module.shelve_skill(shelf_state_module.ShelveRequest("epsilon", "lib"))
         finally:
-            skillm.set_run_context(skillm.RunContext())
+            errors_module.set_run_context(errors_module.RunContext())
         assert calls == ["epsilon"]
 
 
@@ -498,14 +496,14 @@ class TestSizeLimit:
     def test_the_limit_is_exact(self, spec_home: HomeEnv):
         lead = "L" * 10
         base = len(
-            skillm.shelf_description(
-                skillm.SHELF_FORM_SHARED,
+            shelf_state_module.shelf_description(
+                shelf_state_module.SHELF_FORM_SHARED,
                 lead,
-                [skillm.ShelfEntry("gamma", "/x", "misc", "")],
+                [shelf_state_module.ShelfEntry("gamma", "/x", "misc", "")],
             )
         )
         # One more character in the hint than the limit allows fails; one fewer passes.
-        room = skillm.SHELF_DESCRIPTION_LIMIT - base
+        room = shelf_state_module.SHELF_DESCRIPTION_LIMIT - base
         assert (
             _shelve(
                 spec_home, "gamma", "misc", "--about", lead, "--hint", "h" * (room - 3)
@@ -590,9 +588,9 @@ class TestStateFile:
         before = [f.read_bytes() for f in files]
         for f in files:
             shutil.rmtree(f.parent)
-        state = skillm.load_shelf_state()
-        assert isinstance(state, skillm.ShelfState)
-        skillm.write_shelves(state)
+        state = shelf_state_module.load_shelf_state()
+        assert isinstance(state, shelf_state_module.ShelfState)
+        shelf_state_module.write_shelves(state)
         assert [f.read_bytes() for f in files] == before
 
     def test_the_state_is_written_with_owner_only_mode(self, spec_home: HomeEnv):
@@ -664,10 +662,10 @@ class TestInterrupted:
         files = [_claude(spec_home, "misc"), _shared(spec_home, "misc")]
         old = [f.read_text() for f in files]
         seen, mend = self._break_replace(monkeypatch, fail_on)
-        req = skillm.ShelveRequest("alpha", "misc")
-        result = skillm.shelve_skill(req)
-        assert isinstance(result, skillm.CliError)
-        assert result.kind == skillm.KIND_OPERATION_FAILED
+        req = shelf_state_module.ShelveRequest("alpha", "misc")
+        result = shelves_module.shelve_skill(req)
+        assert isinstance(result, errors_module.CliError)
+        assert result.kind == errors_module.KIND_OPERATION_FAILED
         assert "again" in (result.hint or "")
         assert len(seen) == fail_on
         for f, was in zip(files, old, strict=True):
@@ -675,8 +673,8 @@ class TestInterrupted:
             assert text == was or "alpha" in text  # whole old or whole new
             assert text.startswith("---\n") and text.endswith("\n")
         mend()
-        change = skillm.shelve_skill(req)
-        assert isinstance(change, skillm.ShelfChange)
+        change = shelves_module.shelve_skill(req)
+        assert isinstance(change, shelves_module.ShelfChange)
         for f in files:
             assert "Skills: alpha, gamma." in _description(f)
         assert not list(spec_home.home.rglob("*.skillm-tmp"))
@@ -685,9 +683,9 @@ class TestInterrupted:
         self, spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
     ):
         _, mend = self._break_replace(monkeypatch, 1)
-        skillm.shelve_skill(skillm.ShelveRequest("gamma", "misc"))
+        shelves_module.shelve_skill(shelf_state_module.ShelveRequest("gamma", "misc"))
         mend()
-        skillm.shelve_skill(skillm.ShelveRequest("gamma", "misc"))
+        shelves_module.shelve_skill(shelf_state_module.ShelveRequest("gamma", "misc"))
         interrupted = [
             _shared(spec_home, "misc").read_bytes(),
             _claude(spec_home, "misc").read_bytes(),
@@ -696,7 +694,7 @@ class TestInterrupted:
         shutil.rmtree(spec_home.skillm_dir)
         shutil.rmtree(spec_home.home / ".agents" / "skills")
         shutil.rmtree(spec_home.home / ".claude" / "skills")
-        skillm.shelve_skill(skillm.ShelveRequest("gamma", "misc"))
+        shelves_module.shelve_skill(shelf_state_module.ShelveRequest("gamma", "misc"))
         clean = [
             _shared(spec_home, "misc").read_bytes(),
             _claude(spec_home, "misc").read_bytes(),
@@ -710,11 +708,11 @@ class TestInterrupted:
         _shelve(spec_home, "gamma", "misc")
         _shelve(spec_home, "alpha", "misc")
         _, mend = self._break_replace(monkeypatch, 2)
-        result = skillm.unshelve_skill("gamma")
-        assert isinstance(result, skillm.CliError)
+        result = shelves_module.unshelve_skill("gamma")
+        assert isinstance(result, errors_module.CliError)
         assert "gamma" in _state(spec_home)["entries"]  # the state goes last
         mend()
-        assert isinstance(skillm.unshelve_skill("gamma"), skillm.ShelfChange)
+        assert isinstance(shelves_module.unshelve_skill("gamma"), shelves_module.ShelfChange)
         assert "gamma" not in _description(_shared(spec_home, "misc"))
         assert not (spec_home.skillm_dir / "shelf" / "gamma").exists()
 
@@ -734,10 +732,10 @@ class TestInterrupted:
             _zeta(spec_home)
             _shelve(spec_home, "zeta", "misc")
         _, mend = self._break_replace(monkeypatch, fail_on)
-        req = skillm.ShelveRequest("gamma", "other")
-        assert isinstance(skillm.shelve_skill(req), skillm.CliError)
+        req = shelf_state_module.ShelveRequest("gamma", "other")
+        assert isinstance(shelves_module.shelve_skill(req), errors_module.CliError)
         mend()
-        assert isinstance(skillm.shelve_skill(req), skillm.ShelfChange)
+        assert isinstance(shelves_module.shelve_skill(req), shelves_module.ShelfChange)
         for shelf in (_shared, _claude):
             assert _description(shelf(spec_home, "other")).endswith("Skills: gamma.")
             if keep_zeta:
@@ -756,8 +754,8 @@ class TestInterrupted:
             return real(src, dst)
 
         monkeypatch.setattr(os, "replace", replace)
-        result = skillm.shelve_skill(skillm.ShelveRequest("alpha", "misc"))
-        assert isinstance(result, skillm.CliError)
+        result = shelves_module.shelve_skill(shelf_state_module.ShelveRequest("alpha", "misc"))
+        assert isinstance(result, errors_module.CliError)
         assert _state_file(spec_home).read_bytes() == before
         assert not list(spec_home.skillm_dir.glob("*.skillm-tmp"))
 
@@ -840,7 +838,7 @@ class TestStandard:
         assert "output" in detail
 
     def test_the_json_output_matches_its_schema(self, spec_home: HomeEnv):
-        meta = skillm.COMMAND_META["shelve"]
+        meta = errors_module.COMMAND_META["shelve"]
         spec_home.run("install", "gamma")
         first = json.loads(_shelve(spec_home, "gamma", "misc", "--json").stdout)
         conforms(first, meta.output)
@@ -852,7 +850,7 @@ class TestStandard:
             meta.output,
         )
         out = json.loads(spec_home.run("unshelve", "zeta", "--json").stdout)
-        conforms(out, skillm.COMMAND_META["unshelve"].output)
+        conforms(out, errors_module.COMMAND_META["unshelve"].output)
         assert {"removed"} <= {f["status"] for f in out["shelves"]}
 
     def test_an_error_is_one_json_object_on_stderr(self, spec_home: HomeEnv):
@@ -914,9 +912,9 @@ class TestMigration:
 
     def test_shelves_as_the_state_gives_them_are_left_alone(self, spec_home: HomeEnv):
         _shelve(spec_home, "gamma", "misc")
-        state = skillm.load_shelf_state()
-        assert isinstance(state, skillm.ShelfState)
-        assert not skillm.shelves_out_of_date(state)
+        state = shelf_state_module.load_shelf_state()
+        assert isinstance(state, shelf_state_module.ShelfState)
+        assert not shelves_module.shelves_out_of_date(state)
         result = spec_home.run("uninstall", "alpha")
         assert "Regenerated" not in result.stderr
 
