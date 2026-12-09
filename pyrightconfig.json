@@ -1,5 +1,6 @@
 {
     "include": ["src", "tests"],
     "pythonVersion": "3.12",
-    "typeCheckingMode": "basic"
+    "typeCheckingMode": "basic",
+    "strict": ["src/skillm/core"]
 }

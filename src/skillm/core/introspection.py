@@ -8,10 +8,10 @@ import click
 
 from skillm import __version__
 from skillm.core.errors import (
-    _FALLBACK_META,
     COMMAND_META,
     EXIT_CODES,
     EXIT_OK,
+    FALLBACK_META,
     KIND_INVALID_INPUT,
     SCHEMA_COMMAND,
     SCHEMA_VERSION,
@@ -75,7 +75,7 @@ def _listed_commands(root: click.Group) -> list[tuple[str, click.Command]]:
 
 
 def _entry(name: str, command: click.Command) -> dict[str, object]:
-    meta = COMMAND_META.get(name, _FALLBACK_META)
+    meta = COMMAND_META.get(name, FALLBACK_META)
     description = " ".join((command.short_help or command.help or name).split())
     entry: dict[str, object] = {
         "name": name,
@@ -125,7 +125,7 @@ def click_schema_detail(root: click.Group, path: Sequence[str]) -> dict[str, obj
         )
 
     ctx = click.Context(command)
-    meta = COMMAND_META.get(name, _FALLBACK_META)
+    meta = COMMAND_META.get(name, FALLBACK_META)
     detail = {
         **_entry(name, command),
         "args": [

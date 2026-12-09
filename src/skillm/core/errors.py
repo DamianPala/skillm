@@ -185,7 +185,7 @@ def register_command_meta(name: str, meta: CommandMeta) -> None:
 TOOL_FORMAT_DEFAULTS = {"tty": "text", "non_tty": "json"}
 TEXT_FORMAT_DEFAULTS = {"tty": "text", "non_tty": "text"}
 
-_FALLBACK_META = CommandMeta(
+FALLBACK_META = CommandMeta(
     effects="non_idempotent",
     conforming=False,
     retained="not described yet: no register_command_meta call",
@@ -195,7 +195,7 @@ _FALLBACK_META = CommandMeta(
 
 def refuse_unsupported_dry_run(command: str) -> None:
     """A mutating command that does not honor --dry-run yet must not run under it (R4b)."""
-    meta = COMMAND_META.get(command, _FALLBACK_META)
+    meta = COMMAND_META.get(command, FALLBACK_META)
     if run_context().dry_run and meta.effects != "read_only" and not meta.conforming:
         raise CliError(
             KIND_INVALID_INPUT,

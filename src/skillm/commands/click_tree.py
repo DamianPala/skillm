@@ -12,8 +12,8 @@ from skillm.backend.links import extra_agent_names
 from skillm.commands import actions
 from skillm.commands.prepare import prepare_command
 from skillm.core.errors import (
-    _FALLBACK_META,
     COMMAND_META,
+    FALLBACK_META,
     SCHEMA_COMMAND,
     TOOL_FORMAT_DEFAULTS,
     RunContext,
@@ -51,7 +51,7 @@ def _confirm_options() -> list[click.Option]:
 
 def _json_by_default(command: str) -> bool:
     """O2c: respect the command's declared output format for piped stdout."""
-    meta = COMMAND_META.get(command, _FALLBACK_META)
+    meta = COMMAND_META.get(command, FALLBACK_META)
     declared = (meta.format_defaults or TOOL_FORMAT_DEFAULTS)["non_tty"]
     return declared == "json" and not sys.stdout.isatty()
 
