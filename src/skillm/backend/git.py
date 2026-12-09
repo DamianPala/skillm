@@ -27,14 +27,17 @@ def repo_name_from_url(url: str) -> str:
 
 _HTTP_USERINFO = re.compile(r"^([\x00-\x20]*https?://)([^/?#]*@)", re.IGNORECASE)
 
+_SSH_PASSWORD = re.compile(r"^([\x00-\x20]*ssh://)([^:/?#]*:[^/?#]*@)", re.IGNORECASE)
+
 
 def redact_url_userinfo(url: str) -> str:
-    return _HTTP_USERINFO.sub(r"\g<1>***@", url, count=1)
+    masked = _HTTP_USERINFO.sub(r"\g<1>***@", url, count=1)
+    return _SSH_PASSWORD.sub(r"\g<1>***@", masked, count=1)
 
 
 def redact_source_error(text: str, source: str) -> str:
     """Remove source credentials from transport diagnostics, including echoed passwords."""
-    match = _HTTP_USERINFO.match(source)
+    match = _HTTP_USERINFO.match(source) or _SSH_PASSWORD.match(source)
     if match is None:
         return text
     clean = text.replace(source, redact_url_userinfo(source))
@@ -69,8 +72,13 @@ _GIT_CREDENTIAL_HELPER = r"""!f() {
 }; f"""
 
 
-def _git_https_origin(url: str, env: dict[str, str]) -> str:
-    """Pass HTTPS credentials through a host-scoped helper without storing them."""
+def _git_clone_origin(url: str, env: dict[str, str]) -> str:
+    """Keep passwords out of the origin passed to Git and scope HTTPS credentials."""
+    if ssh := _SSH_PASSWORD.match(url):
+        username = ssh[2].partition(":")[0]
+        userinfo = f"{username}@" if username else ""
+        return f"{ssh[1]}{userinfo}{url[ssh.end() :]}"
+
     match = _HTTP_USERINFO.match(url)
     if match is None:
         return url
@@ -105,7 +113,7 @@ def fetch_git_clone(url: str, target: Path) -> tuple[bool, str]:
         return False, "git was not found in PATH"
     env = _git_clone_env()
     try:
-        origin = _git_https_origin(url, env)
+        origin = _git_clone_origin(url, env)
     except ValueError as error:
         return False, redact_source_error(str(error), url)
     result = subprocess.run(

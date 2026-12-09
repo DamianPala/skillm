@@ -103,7 +103,7 @@ def test_add_git_r4_r4c_r5a(bare_home: HomeEnv, monkeypatch, capsys):
     assert (entry / ".git").is_dir()
 
 
-@pytest.mark.parametrize(("scheme", "code"), [("http", 2), ("https", 1)])
+@pytest.mark.parametrize(("scheme", "code"), [("http", 2), ("https", 1), ("ssh", 1)])
 def test_r4_add_git_redacts_credentials_in_diagnostics(
     bare_home: HomeEnv,
     monkeypatch: pytest.MonkeyPatch,
@@ -126,7 +126,7 @@ def test_r4_add_git_redacts_credentials_in_diagnostics(
     with caplog.at_level(logging.INFO):
         assert app_module.main(["add", source, "--json"]) == code
     output = capsys.readouterr()
-    assert calls == ([source] if scheme == "https" else [])
+    assert calls == ([source] if scheme != "http" else [])
     assert shown in output.err
     assert "fixture-secret" not in output.out + output.err + caplog.text
 

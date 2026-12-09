@@ -510,6 +510,22 @@ class TestGitUrls:
         assert env["GIT_CONFIG_GLOBAL"] == "/dev/null"
         assert env["GIT_TERMINAL_PROMPT"] == "0"
 
+    def test_r4_git_clone_preserves_ssh_username_without_the_password(
+        self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
+    ):
+        calls: list[list[str]] = []
+
+        def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        target = bare_home.library / "r"
+        source = "ssh://alice:fixture-secret@host.example:2222/o/r.git"
+        assert git_api.fetch_git_clone(source, target) == (True, "")
+        assert calls[0][-3:] == ["--", "ssh://alice@host.example:2222/o/r.git", str(target)]
+        assert "fixture-secret" not in " ".join(calls[0])
+
     @pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
     def test_the_real_clone_cannot_use_the_file_transport(self, bare_home: HomeEnv, tmp_path: Path):
         repo = tmp_path / "origin"
