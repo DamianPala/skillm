@@ -69,7 +69,10 @@ Each line splits skills installed by `skillm`, shelves, and entries it does not 
 - **Skills**: every known skill, library included, with its source, last scan result, vetted copy, and tokens idle and active.
 - **Health**: the problems `skillm doctor` finds, with a fix button where one exists.
 
-<img alt="Health tab with one problem, a broken link in ~/.claude/skills, an Uninstall button and the matching skillm uninstall command" src="docs/images/dashboard-health.png">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-health-dark.png">
+  <img alt="Health tab with one problem, a broken link in ~/.claude/skills, an Uninstall button and the matching skillm uninstall command" src="docs/images/dashboard-health-light.png">
+</picture>
 
 The suggestion follows the state: `active` (used in the last 90 days) stays installed, `dormant` (used before that) goes to `shelved`, and `unused` (never used) goes to `library`.
 A skill installed in the last 7 days is `new` and gets no suggestion.
@@ -107,7 +110,10 @@ skillm install release-notes --dry-run
 skillm install release-notes --yes
 ```
 
-<img alt="Skills tab filtered to six third-party skills: two with a pass verdict and a vetted copy, one warn with its findings and Confirm and go on button, one block with its findings and no tier buttons, two not scanned yet" src="docs/images/dashboard-skills.png">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-skills-dark.png">
+  <img alt="Skills tab filtered to six third-party skills: two with a pass verdict and a vetted copy, one warn with its findings and Confirm and go on button, one block with its findings and no tier buttons, two not scanned yet" src="docs/images/dashboard-skills-light.png">
+</picture>
 
 See [the reference manual](docs/reference.md#scan-gate-and-confirmation) for `--confirm`, `skillm confirm`, stored-scan reuse, `--force`, and the exact `--yes` rules.
 

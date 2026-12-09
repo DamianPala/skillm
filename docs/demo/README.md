@@ -7,7 +7,7 @@ The demo creates an isolated home with 25 fictional skills (13 installed, 8 shel
 From the checkout root on Linux, with the checkout's locked environment already synced:
 
 ```bash
-demo_root=$(mktemp -d /var/tmp/s27-demo.XXXXXX)
+demo_root=$(mktemp -d /var/tmp/s27-demo-XXXXXX)
 .venv/bin/python docs/demo/make_demo_home.py "$demo_root/fake-home"
 "$demo_root/fake-home/bin/demo-skillm" dashboard > "$demo_root/dashboard.log" 2>&1 &
 dashboard_pid=$!
@@ -65,14 +65,19 @@ ab click 'tr:has(button[aria-label$=" of db-snapshot"]) button[data-t=installed]
 ab wait --text 'Confirm and go on'
 ab scroll up 3000
 ab mouse move 1260 1276
-ab screenshot "$demo_root/skills.png"
+ab screenshot "$demo_root/skills-light.png"
+ab set media dark
+ab screenshot "$demo_root/skills-dark.png"
+ab set media light
 
 ln -s "$demo_root/fake-home/projects/missing/SKILL.md" "$demo_root/fake-home/.claude/skills/old-publish"
 ab set viewport 1280 480 2
 ab click 'button[data-tab=health]'
 ab wait --text old-publish
 ab mouse move 1260 475
-ab screenshot "$demo_root/health.png"
+ab screenshot "$demo_root/health-light.png"
+ab set media dark
+ab screenshot "$demo_root/health-dark.png"
 ab find role button click --name Done --exact
 wait "$dashboard_pid"
 ab close
@@ -90,7 +95,7 @@ import sys
 from PIL import Image
 
 root = Path(sys.argv[1])
-for name in ("review-light", "review-dark", "skills", "health"):
+for name in (f"{tab}-{mode}" for tab in ("review", "skills", "health") for mode in ("light", "dark")):
     with Image.open(root / f"{name}.png") as image:
         path = Path(f"docs/images/dashboard-{name}.png")
         image.convert("RGB").quantize(colors=256, dither=Image.Dither.NONE).save(
