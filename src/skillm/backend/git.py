@@ -289,12 +289,17 @@ def _download_headers(parsed: SplitResult, authority: str) -> dict[str, str]:
     return headers
 
 
+_HTTP_CREDENTIALS_PROBLEM = "Use https for URLs with credentials"
+
+
 def download_url_problem(url: str) -> str | None:
     """Validate locally knowable download refusals without resolving the host."""
     try:
         parsed = urlsplit(url)
         if parsed.scheme not in ("http", "https"):
             return "only http and https URLs can be downloaded"
+        if parsed.scheme == "http" and parsed.username is not None:
+            return _HTTP_CREDENTIALS_PROBLEM
         if not (host := parsed.hostname):
             return "the URL has no host"
         _ = parsed.port

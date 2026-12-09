@@ -19,6 +19,7 @@ from skillm.backend.discovery import (
 from skillm.backend.frontmatter import Skill, parse_frontmatter, safe_folder_name, unquote
 from skillm.backend.fsutil import _check_name, _is_git_name, _resolve_path, _same_folder
 from skillm.backend.git import (
+    _HTTP_CREDENTIALS_PROBLEM,
     download_url_problem,
     fetch_git_clone,
     fetch_url_text,
@@ -296,33 +297,37 @@ class AddPlan:
     replacing: bool
 
 
+def _git_entry_name(url: str) -> str:
+    if not allowed_git_url(url):
+        raise CliError(
+            KIND_INVALID_INPUT,
+            f"git URL not allowed: {url}",
+            hint="Use https://..., ssh://..., git@host:path or owner/repo.",
+        )
+    if "://" in url:
+        try:
+            _ = urlparse(url).port
+        except ValueError as err:
+            raise CliError(KIND_OPERATION_FAILED, f"git clone failed: {err}") from err
+    name = repo_name_from_url(url)
+    if not safe_folder_name(name):
+        raise CliError(KIND_PRECONDITION_FAILED, f"Cannot make a library folder name from '{url}'")
+    return name
+
+
 def _plan_remote_entry(kind: str, url: str) -> Path:
+    library = get_paths().library
     if kind == "git":
-        if not allowed_git_url(url):
+        return library / _git_entry_name(url)
+    if problem := download_url_problem(url):
+        if problem == "only http and https URLs can be downloaded":
             raise CliError(
-                KIND_INVALID_INPUT,
-                f"git URL not allowed: {url}",
-                hint="Use https://..., ssh://..., git@host:path or owner/repo.",
+                KIND_PRECONDITION_FAILED, f"Only http and https URLs can be downloaded: {url}"
             )
-        if "://" in url:
-            try:
-                _ = urlparse(url).port
-            except ValueError as err:
-                raise CliError(KIND_OPERATION_FAILED, f"git clone failed: {err}") from err
-        name = repo_name_from_url(url)
-        if not safe_folder_name(name):
-            raise CliError(
-                KIND_PRECONDITION_FAILED, f"Cannot make a library folder name from '{url}'"
-            )
-    else:
-        if problem := download_url_problem(url):
-            if problem == "only http and https URLs can be downloaded":
-                raise CliError(
-                    KIND_PRECONDITION_FAILED, f"Only http and https URLs can be downloaded: {url}"
-                )
-            raise CliError(KIND_OPERATION_FAILED, f"Download failed: {url} ({problem})")
-        name = url_slug(url)
-    return get_paths().library / name
+        if problem == _HTTP_CREDENTIALS_PROBLEM:
+            raise CliError(KIND_OPERATION_FAILED, f"Download failed: {problem}")
+        raise CliError(KIND_OPERATION_FAILED, f"Download failed: {url} ({problem})")
+    return library / url_slug(url)
 
 
 def plan_add(source: str, force: bool) -> AddPlan:

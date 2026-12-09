@@ -21,7 +21,7 @@ from skillm.backend import git as git_module
 from skillm.backend import library as library_module
 from skillm.backend import tools as tools_module
 from skillm.commands import actions as actions_module
-from test_add_remove_output import assert_add_pair, home_bytes
+from test_add_remove_output import assert_add_pair, home_bytes, last_stderr_object
 
 _HOST = "skills.example.com"
 _TLS = Path(__file__).parent / "fixtures" / "tls"
@@ -42,6 +42,7 @@ class _Server(ThreadingHTTPServer):
         self.address_family = socket.AF_INET6 if ":" in bind else socket.AF_INET
         self.context = context
         self.requests: list[tuple[str, str, str | None]] = []
+        self.authorization: str | None = None
         self.release = threading.Event()
         super().__init__((bind, 0), _Handler, bind_and_activate=False)
         try:
@@ -72,6 +73,7 @@ class _Handler(BaseHTTPRequestHandler):
             _Handler(tunnel, self.client_address, self.server)
 
     def do_GET(self) -> None:
+        self.server.authorization = self.headers.get("Authorization")
         self.server.requests.append((self.command, self.path, self.headers.get("Host")))
         routes = {
             "/301.md": lambda: self._redirect(301, "/ok.md"),
@@ -188,6 +190,45 @@ def test_f7_200_pins_the_address_and_sends_host(
         assert git_module.fetch_url_text(f"{scheme}://{authority}/ok.md") == (_BODY.decode(), "")
         assert server.requests == [("GET", "/ok.md", authority)]
     assert names == ([_HOST] if scheme == "https" else [])
+
+
+@pytest.mark.parametrize("credentials", ["alice", ":secret", "alice:secret"])
+def test_o26_add_refuses_http_credentials_before_download(
+    credentials: str, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    def forbidden(*args: object) -> None:
+        pytest.fail("attempted to download a plain HTTP URL with credentials")
+
+    monkeypatch.setattr(skillm, "fetch_url_text", forbidden)
+    before = home_bytes(bare_home)
+    errors = []
+    for mode in ([], ["--dry-run"]):
+        url = f"http://{credentials}@{_HOST}/ok.md"
+        assert app_module.main(["add", url, "--json", *mode]) == 1
+        output = capsys.readouterr()
+        assert output.out == ""
+        assert credentials not in output.err
+        errors.append(last_stderr_object(output.err)["error"])
+    assert errors[0] == errors[1]
+    assert errors[0]["kind"] == "operation_failed"
+    assert "Use https" in errors[0]["message"]
+    assert home_bytes(bare_home) == before
+
+
+def test_o26_fetch_refuses_http_credentials_before_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    def forbidden(*args: object) -> None:
+        raise AssertionError("resolved a plain HTTP URL with credentials")
+
+    monkeypatch.setattr(skillm, "check_download_host", forbidden)
+    text, reason = git_module.fetch_url_text(f"http://alice:secret@{_HOST}/ok.md")
+    assert text is None and "Use https" in reason
+
+
+def test_o26_https_keeps_basic_auth(pinned: None, tls_context: ssl.SSLContext) -> None:
+    with _serve(tls_context, tls=True) as server:
+        url = f"https://alice:s%40fe@{_HOST}:{server.server_port}/ok.md"
+        assert git_module.fetch_url_text(url) == (_BODY.decode(), "")
+        assert server.authorization == "Basic YWxpY2U6c0BmZQ=="
 
 
 def test_f7_https_rejects_a_certificate_for_another_hostname(
