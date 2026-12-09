@@ -16,6 +16,9 @@ import pytest
 
 from conftest import HomeEnv, write_skill
 from seam import skillm
+from skillm.backend.scan import gate as skillm_gate
+from skillm.backend.scan import rule
+from skillm.dashboard import app
 from test_dashboard import Client, cli, running
 from test_scan_gate import Gate, add_lib_skill, commit_lib
 
@@ -46,7 +49,7 @@ class TestStepsInTheResult:
         before = len(gate.scans("zeta"))
         result = served.change("zeta", "installed")
         assert result["status"] == "done", result
-        assert result["steps"] == [skillm.STEP_SCAN_REUSED]
+        assert result["steps"] == [skillm_gate.STEP_SCAN_REUSED]
         assert "nothing sent" in result["steps"][0] and "no cost" in result["steps"][0]
         assert result["message"].endswith("; stored scan reused, nothing sent")
         assert len(gate.scans("zeta")) == before  # no model call
@@ -57,7 +60,7 @@ class TestStepsInTheResult:
         stored_library_skill(spec_home, served, "zeta")
         result = served.change("zeta", "shelved", topic="web")
         assert result["status"] == "done", result
-        assert result["steps"] == [skillm.STEP_SCAN_REUSED]
+        assert result["steps"] == [skillm_gate.STEP_SCAN_REUSED]
         assert result["message"].endswith("; stored scan reused, nothing sent")
 
     def test_no_stored_result_reports_the_scan_with_cost_and_endpoint_r24e(
@@ -75,7 +78,7 @@ class TestStepsInTheResult:
         assert len(gate.scans("zeta")) == 1
 
     def test_the_eu_page_names_the_eu_endpoint(self, spec_home: HomeEnv, gate: Gate) -> None:
-        with running(skillm.DashboardApp(eu=True)) as client:
+        with running(app.DashboardApp(eu=True)) as client:
             add_lib_skill(spec_home, "zeta")
             cli(spec_home, "install", "zeta", "--yes", "--force")
             client.change("zeta", "library")
@@ -103,7 +106,7 @@ class TestStepsInTheResult:
         assert result["steps"] == [] and "reused" not in result["message"]
 
     def test_a_command_line_run_reports_nothing_and_does_not_fail(self) -> None:
-        skillm.report_step("scanning with a model")  # no dashboard change on this thread
+        skillm_gate.report_step("scanning with a model")  # no dashboard change on this thread
 
 
 class TestProgressEndpoint:
@@ -129,7 +132,7 @@ class TestProgressEndpoint:
         served.change("zeta", "library")
         inside = threading.Event()
         release = threading.Event()
-        real = skillm.run_model_scan
+        real = rule.run_model_scan
 
         def slow(*args: Any, **kwargs: Any) -> Any:
             inside.set()

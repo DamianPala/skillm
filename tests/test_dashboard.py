@@ -29,7 +29,16 @@ import send2trash
 import seam
 from conftest import HomeEnv, write_skill
 from seam import skillm
+from skillm.backend import discovery, paths, review
+from skillm.backend import links as skillm_links
+from skillm.backend import shelf_state as skillm_shelf_state
+from skillm.backend.scan import gate as skillm_gate
+from skillm.backend.scan import rule
+from skillm.core import errors
+from skillm.dashboard import app as skillm_app
+from skillm.dashboard import changes
 from skillm.dashboard import changes as dashboard_changes
+from skillm.dashboard import server as skillm_server
 from test_scan_gate import Gate, add_lib_skill, commit_lib, lock_entry, record_of
 
 TOKEN_HEADER = "X-Skillm-Token"
@@ -109,8 +118,8 @@ class Client:
 @contextmanager
 def running(app: Any | None = None) -> Iterator[Client]:
     """A dashboard in a thread of this process, stopped when the block ends."""
-    skillm.set_run_context(skillm.RunContext())
-    server = skillm.DashboardServer(app or skillm.DashboardApp(), "t" * 43)
+    errors.set_run_context(errors.RunContext())
+    server = skillm_server.DashboardServer(app or skillm_app.DashboardApp(), "t" * 43)
     thread = threading.Thread(
         target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
     )
@@ -123,7 +132,7 @@ def running(app: Any | None = None) -> Iterator[Client]:
         server.shutdown()
         server.server_close()
         thread.join(timeout=10)
-        skillm.set_run_context(skillm.RunContext())
+        errors.set_run_context(errors.RunContext())
 
 
 @pytest.fixture
@@ -145,8 +154,8 @@ def action_log(env: HomeEnv) -> list[dict[str, str]]:
 
 
 def shelf_state() -> Any:
-    state = skillm.load_shelf_state()
-    assert isinstance(state, skillm.ShelfState)
+    state = skillm_shelf_state.load_shelf_state()
+    assert isinstance(state, skillm_shelf_state.ShelfState)
     return state
 
 
@@ -241,7 +250,7 @@ class TestAccess:
         path = f"/api/note?token={served.token}"
         status, _, _ = served.call("POST", path, {"name": "alpha", "text": "x"}, token=None)
         assert status == 403
-        assert not skillm.get_paths().notes.exists()
+        assert not paths.get_paths().notes.exists()
 
     def test_a_post_from_another_origin_is_refused(self, served: Client) -> None:
         status, _ = served.post(
@@ -334,7 +343,7 @@ class TestAccess:
         )
         assert post("POST", "/api/note", raw=b"not json")[0] == 400
         assert post("POST", "/api/note", raw=b"[1, 2]")[0] == 400
-        big = json.dumps({"name": "alpha", "text": "x" * skillm.DASHBOARD_BODY_MAX})
+        big = json.dumps({"name": "alpha", "text": "x" * changes.DASHBOARD_BODY_MAX})
         assert post("POST", "/api/note", raw=big.encode())[0] == 413
 
     def test_a_request_without_a_length_is_refused(self, served: Client) -> None:
@@ -501,10 +510,10 @@ class TestData:
         assert 0 < topics[0]["lengths"]["shared"] < 1024
         assert 0 < topics[0]["lengths"]["claude"] < 1024
         expected = len(
-            skillm.shelf_description(
-                skillm.SHELF_FORM_SHARED,
+            skillm_shelf_state.shelf_description(
+                skillm_shelf_state.SHELF_FORM_SHARED,
                 "misc skills, by name.",
-                skillm.live_entries(shelf_state(), "misc"),
+                skillm_shelf_state.live_entries(shelf_state(), "misc"),
             )
         )
         assert topics[0]["lengths"]["shared"] == expected
@@ -544,7 +553,7 @@ class TestNotes:
         for body in (
             {"name": "../x", "text": "y"},
             {"name": "", "text": "y"},
-            {"name": "alpha", "text": "x" * (skillm.DASHBOARD_NOTE_MAX + 1)},
+            {"name": "alpha", "text": "x" * (changes.DASHBOARD_NOTE_MAX + 1)},
         ):
             assert served.post("/api/note", body)[1]["status"] == "refused"
         assert served.post("/api/note", {"name": "alpha"})[0] == 400
@@ -779,7 +788,7 @@ class TestRealFolder:
         assert [e["folder"] for e in logged] == [str(folder.parent)]
         assert result["undo"] is None and "trash" in result["no_undo"]
         assert result["row"]["tier"] == "library"
-        assert skillm.find_all_by_name("solo")[0].source == "local"  # counts as own
+        assert discovery.find_all_by_name("solo")[0].source == "local"  # counts as own
 
     def test_a_real_folder_can_be_shelved_after_the_same_question(
         self, served: Client, spec_home: HomeEnv
@@ -1109,7 +1118,7 @@ class TestScanGate:
     ) -> None:
         folder = add_lib_skill(spec_home, "sigma")
         head = (folder / "SKILL.md").read_text()
-        (folder / "SKILL.md").write_text(head + "x" * (skillm.DASHBOARD_TEXT_MAX * 2))
+        (folder / "SKILL.md").write_text(head + "x" * (rule.DASHBOARD_TEXT_MAX * 2))
         commit_lib(spec_home, "a long one")
         gate.judge("sigma", verdict="warn")
         cli(spec_home, "install", "sigma", "--yes", "--force")
@@ -1117,7 +1126,7 @@ class TestScanGate:
         up = served.change("sigma", "installed")
         text = served.get(f"/api/skill-text?result={up['scan']['text_id']}")["text"]
         assert text.endswith("[cut]")
-        assert len(text) <= skillm.DASHBOARD_TEXT_MAX + len("\n[cut]")
+        assert len(text) <= rule.DASHBOARD_TEXT_MAX + len("\n[cut]")
 
     def test_an_unknown_or_malformed_result_has_no_text(self, served: Client) -> None:
         for named in ("0" * 12, "rule-" + "0" * 12, "../../etc/passwd", "x", ""):
@@ -1170,7 +1179,7 @@ class TestScanGate:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         seen: list[Any] = []
-        real = skillm.scan_gate
+        real = skillm_gate.scan_gate
 
         def spy(skill: Any, opts: Any) -> Any:
             seen.append(opts)
@@ -1188,15 +1197,15 @@ class TestScanGate:
         self.vetted_row(spec_home, "zeta")
         seen: dict[bool, list[str]] = {}
         for eu in (False, True):
-            with running(skillm.DashboardApp(eu=eu)) as page:
+            with running(skillm_app.DashboardApp(eu=eu)) as page:
                 endpoint = page.get("/api/data")["scan_endpoint"]
-                assert endpoint == (skillm.EU_BASE_URL if eu else skillm.GLOBAL_BASE_URL)
+                assert endpoint == (rule.EU_BASE_URL if eu else rule.GLOBAL_BASE_URL)
                 page.change("zeta", "library")
                 (spec_home.skillm_dir / "lock.json").unlink(missing_ok=True)
                 assert page.change("zeta", "installed")["status"] == "done"
             seen[eu] = gate.scans("zeta")[-1]["args"]
         assert "--base-url" not in seen[False]
-        assert seen[True][seen[True].index("--base-url") + 1] == skillm.EU_BASE_URL
+        assert seen[True][seen[True].index("--base-url") + 1] == rule.EU_BASE_URL
 
     def test_the_page_says_which_endpoint_it_uses(self, served: Client) -> None:
         page = served.call("GET", "/")[2].decode()
@@ -1229,7 +1238,7 @@ class TestLimits:
         # Wait on the server, not on the clock: a connection's thread starts only
         # after it took a slot, and ends only after it gave the slot back.
         started, ended = threading.Semaphore(0), threading.Semaphore(0)
-        real = skillm.DashboardServer.process_request_thread
+        real = skillm_server.DashboardServer.process_request_thread
 
         def counted(server: Any, request: Any, address: Any) -> None:
             started.release()
@@ -1238,7 +1247,7 @@ class TestLimits:
             finally:
                 ended.release()
 
-        monkeypatch.setattr(skillm.DashboardServer, "process_request_thread", counted)
+        monkeypatch.setattr(skillm_server.DashboardServer, "process_request_thread", counted)
         with running() as page:
             port = page.server.server_address[1]
             held = [socket.create_connection(("127.0.0.1", port)) for _ in range(3)]
@@ -1284,7 +1293,7 @@ class TestLimits:
     ) -> None:
         cli(spec_home, "install", "alpha")
         monkeypatch.setattr(skillm, "DASHBOARD_REQUEST_SECONDS", 0.5)
-        real = skillm.uninstall_from_folders
+        real = skillm_links.uninstall_from_folders
 
         def slow(*args: Any, **kwargs: Any) -> Any:
             time.sleep(1.2)
@@ -1305,8 +1314,8 @@ class TestLimits:
             lambda _skill: pytest.fail("the page read a whole SKILL.md"),
         )
         row = served.rows()["wide"]
-        assert row["description"] == "w" * skillm.DASHBOARD_DESCRIPTION_MAX + " [cut]"
-        assert row["tokens"] == (len("- wide") + 10_000) // skillm.CHARS_PER_TOKEN
+        assert row["description"] == "w" * changes.DASHBOARD_DESCRIPTION_MAX + " [cut]"
+        assert row["tokens"] == (len("- wide") + 10_000) // paths.CHARS_PER_TOKEN
 
     def test_a_short_description_is_not_marked(self, served: Client, spec_home: HomeEnv) -> None:
         write_skill(spec_home.home / ".claude" / "skills" / "tiny", "tiny", "Short.")
@@ -1318,16 +1327,16 @@ class TestLimits:
         base = Path(os.path.realpath(tmp_path))
         real = write_skill(base / "real" / "skill", "skill", "A skill")
         (base / "alias").symlink_to(base / "real", target_is_directory=True)
-        text, problem = skillm._read_skill_md_below(str(real))
+        text, problem = rule._read_skill_md_below(str(real))
         assert text is not None and "# skill" in text and problem == ""
         through_a_link = str(base / "alias" / "skill")  # a middle component is a link
-        text, problem = skillm._read_skill_md_below(through_a_link)
+        text, problem = rule._read_skill_md_below(through_a_link)
         assert text is None and "cannot be read" in problem
         outside = base / "outside.txt"
         outside.write_text("secret", encoding="utf-8")
         (real / "SKILL.md").unlink()
         (real / "SKILL.md").symlink_to(outside)  # the file itself is a link
-        text, problem = skillm._read_skill_md_below(str(real))
+        text, problem = rule._read_skill_md_below(str(real))
         assert text is None and "secret" not in problem
 
     def test_a_folder_the_name_leads_to_is_still_shown(
@@ -1353,7 +1362,7 @@ class TestOneChangeAtATime:
         cli(spec_home, "install", "alpha")
         cli(spec_home, "install", "gamma")
         started, release = threading.Event(), threading.Event()
-        real = skillm.uninstall_from_folders
+        real = skillm_links.uninstall_from_folders
 
         def slow(*args: Any, **kwargs: Any) -> Any:
             started.set()
@@ -1379,9 +1388,9 @@ class TestOneChangeAtATime:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         cli(spec_home, "install", "alpha")
-        skillm.set_run_context(skillm.RunContext())
-        app = skillm.DashboardApp()
-        server = skillm.DashboardServer(app, "t" * 43)
+        errors.set_run_context(errors.RunContext())
+        app = skillm_app.DashboardApp()
+        server = skillm_server.DashboardServer(app, "t" * 43)
         stopped = threading.Event()
 
         def serve() -> None:
@@ -1392,7 +1401,7 @@ class TestOneChangeAtATime:
         client = Client(server)
         client.shown = {}
         started, release = threading.Event(), threading.Event()
-        real = skillm.uninstall_from_folders
+        real = skillm_links.uninstall_from_folders
 
         def slow(*args: Any, **kwargs: Any) -> Any:
             started.set()
@@ -1430,14 +1439,14 @@ class TestOneChangeAtATime:
             app.change_lock.release()
             writer.join(timeout=10)
             assert answers[0][0] == 200 and answers[0][1]["status"] == "done"
-        assert skillm.read_notes()[0] == {"alpha": "hello"}
+        assert review.read_notes()[0] == {"alpha": "hello"}
 
     def test_done_waits_for_a_note_being_written(
         self, served: Client, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         app = served.server.app
         started, release = threading.Event(), threading.Event()
-        real = skillm.save_note
+        real = changes.save_note
 
         def slow(*args: Any, **kwargs: Any) -> Any:
             started.set()
@@ -1454,13 +1463,13 @@ class TestOneChangeAtATime:
         release.set()
         writer.join(timeout=30)
         assert app.begin_stop(timeout=10) is True
-        assert skillm.read_notes()[0] == {"alpha": "x"}
+        assert review.read_notes()[0] == {"alpha": "x"}
 
     def test_after_done_a_note_is_refused_and_does_not_hang(self, served: Client) -> None:
         served.server.app.begin_stop()
         status, result = served.post("/api/note", {"name": "alpha", "text": "x"})
         assert status == 409 and result["status"] == "busy"
-        assert not skillm.get_paths().notes.exists()
+        assert not paths.get_paths().notes.exists()
 
     def test_after_done_a_new_change_is_refused(self, served: Client) -> None:
         served.server.app.begin_stop()
@@ -1498,35 +1507,35 @@ class TestCtrlCWhileAChangeRuns:
     def test_more_presses_say_it_is_still_waiting_and_print_no_traceback(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        app = skillm.DashboardApp()
+        app = skillm_app.DashboardApp()
         assert app.change_lock.acquire(timeout=5)  # the change that is running
         presses = self.press_later(0.1, 0.4)  # a wait ends only at its 0.2 s tick
         releaser = threading.Timer(1.3, app.change_lock.release)
         releaser.start()
-        code = skillm._wait_for_the_change(app)
+        code = skillm_server._wait_for_the_change(app)
         presses.join()
         releaser.join()
         err = capsys.readouterr().err
-        assert code == skillm.EXIT_OK and app.stopping
+        assert code == errors.EXIT_OK and app.stopping
         assert err.count("still waiting") == 2 and "Traceback" not in err
 
     def test_a_third_press_forces_exit_1_only_after_the_time_is_up(
         self, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(skillm, "DASHBOARD_FORCE_SECONDS", 0.9)
-        app = skillm.DashboardApp()
+        app = skillm_app.DashboardApp()
         assert app.change_lock.acquire(timeout=5)
         presses = self.press_later(0.1, 0.4, 0.7)  # the third one is still early
-        code = skillm._wait_for_the_change(app)
+        code = skillm_server._wait_for_the_change(app)
         presses.join()
         app.change_lock.release()
         err = capsys.readouterr().err
-        assert code == skillm.EXIT_FAILURE and "gave up" in err
+        assert code == errors.EXIT_FAILURE and "gave up" in err
         assert err.count("still waiting") == 2 and not app.stopping
 
     def test_without_a_running_change_ctrl_c_stops_at_once(self) -> None:
-        app = skillm.DashboardApp()
-        assert skillm._wait_for_the_change(app) == skillm.EXIT_OK and app.stopping
+        app = skillm_app.DashboardApp()
+        assert skillm_server._wait_for_the_change(app) == errors.EXIT_OK and app.stopping
 
 
 class TestTheCommand:

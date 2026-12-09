@@ -21,6 +21,16 @@ import pytest
 
 from conftest import HomeEnv, write_skill
 from seam import skillm
+from skillm import app as skillm_app
+from skillm.backend import doctor as skillm_doctor
+from skillm.backend import lock as skillm_lock
+from skillm.backend import lookup, paths, reports, shelf_state
+from skillm.backend import vetted as skillm_vetted
+from skillm.backend.scan import gate as skillm_gate
+from skillm.backend.scan import rule
+from skillm.core import errors
+from skillm.dashboard import app as skillm_dashboard_app
+from skillm.dashboard import changes, skills_tab
 from test_dashboard import (
     Client,
     action_log,
@@ -117,7 +127,7 @@ def tamper(env: HomeEnv, name: str, clone: str = "lib") -> None:
 def vetted_state(env: HomeEnv, name: str, clone: str = "lib") -> str:
     entry = lock_entry(name, clone)
     assert entry is not None and entry.vetted is not None
-    return skillm.check_vetted_copy(vetted_of(env, name, clone), entry.vetted.sha256)
+    return skillm_vetted.check_vetted_copy(vetted_of(env, name, clone), entry.vetted.sha256)
 
 
 def vetted_row(env: HomeEnv, name: str, *extra: str) -> Path:
@@ -128,7 +138,7 @@ def vetted_row(env: HomeEnv, name: str, *extra: str) -> Path:
 
 def forget_scans(name: str) -> None:
     """Drop the stored scan results of a skill, so the next gate run scans again."""
-    with skillm.locked_lock() as lock:
+    with skillm_lock.locked_lock() as lock:
         entry = lock.skills[f"lib/{name}"]
         entry.model_scan = None
         entry.rule_scan = None
@@ -245,19 +255,19 @@ class TestSkillsData:
         status, headers, body = served.call("GET", "/api/skills")
         assert status == 200
         assert headers["Content-Type"].startswith("application/json")
-        assert headers["Content-Security-Policy"] == skillm.DASHBOARD_JSON_CSP
+        assert headers["Content-Security-Policy"] == changes.DASHBOARD_JSON_CSP
         assert json.loads(body)["skills"][0]["description"] == evil
 
     def test_a_long_description_and_long_findings_are_cut(
         self, served: Client, spec_home: HomeEnv, gate: Gate
     ) -> None:
         vetted_row(spec_home, "zeta")
-        with skillm.locked_lock() as lock:
+        with skillm_lock.locked_lock() as lock:
             record = lock.skills["lib/zeta"].model_scan
             assert record is not None
             record.arms["stub"]["findings"] = ["f" * 5000] * 60
         folder = spec_home.sources / "own" / "alpha"
-        long = "d" * (skillm.DASHBOARD_DESCRIPTION_MAX * 2)
+        long = "d" * (changes.DASHBOARD_DESCRIPTION_MAX * 2)
         (folder / "SKILL.md").write_text(
             f"---\nname: alpha\ndescription: {long}\n---\n", encoding="utf-8"
         )
@@ -265,8 +275,8 @@ class TestSkillsData:
         assert len(alpha["description"]) < len(long)
         assert alpha["description"].endswith("[cut]")
         findings = row_of(served, "zeta")["scan"]["findings"]
-        assert len(findings) == skillm._FINDINGS_SHOWN + 1
-        assert findings[-1] == f"... and {60 - skillm._FINDINGS_SHOWN} more"
+        assert len(findings) == rule._FINDINGS_SHOWN + 1
+        assert findings[-1] == f"... and {60 - rule._FINDINGS_SHOWN} more"
         assert all(len(f) < 5000 for f in findings)
 
 
@@ -293,7 +303,7 @@ class TestSkillsTierControl:
     ) -> None:
         result = click(served, "alpha", "library")
         assert result["status"] == "unchanged"
-        assert not skillm.get_paths().action_log.exists()
+        assert not paths.get_paths().action_log.exists()
 
     def test_a_row_that_no_longer_matches_the_disk_is_refused(
         self, served: Client, spec_home: HomeEnv
@@ -415,7 +425,7 @@ class TestShadowedAsksFirst:
     ) -> None:
         asked = click(served, "beta", "shelved", source="lib", topic="web")
         assert asked["status"] == "confirm_replace"
-        assert "beta" not in skillm.load_shelf_state().entries  # type: ignore[union-attr]
+        assert "beta" not in shelf_state.load_shelf_state().entries  # type: ignore[union-attr]
         gate.judge("beta", verdict="pass")
         done = yes_to_replace(served, "beta", "shelved", "lib", topic="web")
         assert done["status"] == "done", done
@@ -561,7 +571,7 @@ class TestReinstall:
         self, served: Client, spec_home: HomeEnv, gate: Gate
     ) -> None:
         vetted_row(spec_home, "zeta")
-        with skillm.locked_lock() as lock:
+        with skillm_lock.locked_lock() as lock:
             vetted = lock.skills["lib/zeta"].vetted
             assert vetted is not None
             vetted.commit = "1" * 40
@@ -576,7 +586,7 @@ class TestReinstall:
         self, served: Client, spec_home: HomeEnv, gate: Gate
     ) -> None:
         vetted_row(spec_home, "zeta")
-        skillm.drop_vetted_copy("lib", "zeta")
+        skillm_vetted.drop_vetted_copy("lib", "zeta")
         assert not (spec_home.home / ".claude" / "skills" / "zeta").exists()  # broken
         assert row_of(served, "zeta")["vetted"]["state"] == "missing"
         result = reinstall(served, "zeta")
@@ -591,7 +601,7 @@ class TestReinstall:
         cli(spec_home, "shelve", "zeta", "--shelf", "web", "--yes")
         tamper(spec_home, "zeta")
         assert reinstall(served, "zeta")["status"] == "done"
-        entry = skillm.load_shelf_state().entries["zeta"]  # type: ignore[union-attr]
+        entry = shelf_state.load_shelf_state().entries["zeta"]  # type: ignore[union-attr]
         assert Path(entry.folder).resolve() == vetted_of(spec_home, "zeta").resolve()
         assert vetted_state(spec_home, "zeta") == "ok"
 
@@ -674,14 +684,14 @@ class TestReinstall:
     def test_reinstall_vetted_copy_requires_click_yes(self, spec_home: HomeEnv, gate: Gate) -> None:
         vetted_row(spec_home, "zeta")
         tamper(spec_home, "zeta")
-        request = skillm.ReinstallRequest("zeta", "lib")
-        skillm.set_run_context(skillm.RunContext())
-        refused = skillm.reinstall_vetted_copy(request)
-        assert refused.status == skillm.ST_FAILED and "yes" in refused.message
+        request = skills_tab.ReinstallRequest("zeta", "lib")
+        errors.set_run_context(errors.RunContext())
+        refused = skills_tab.reinstall_vetted_copy(request)
+        assert refused.status == changes.ST_FAILED and "yes" in refused.message
         assert vetted_state(spec_home, "zeta") == "changed"
-        with skillm._click_is_yes():
-            done = skillm.reinstall_vetted_copy(request)
-        assert done.status == skillm.ST_DONE
+        with changes._click_is_yes():
+            done = skills_tab.reinstall_vetted_copy(request)
+        assert done.status == changes.ST_DONE
         assert vetted_state(spec_home, "zeta") == "ok"
 
     def test_a_new_scan_goes_to_the_endpoint_the_page_was_started_with(
@@ -690,10 +700,10 @@ class TestReinstall:
         vetted_row(spec_home, "zeta")
         forget_scans("zeta")
         tamper(spec_home, "zeta")
-        with running(skillm.DashboardApp(eu=True)) as page:
+        with running(skillm_dashboard_app.DashboardApp(eu=True)) as page:
             assert reinstall(page, "zeta")["status"] == "done"
         args = gate.scans("zeta")[-1]["args"]
-        assert args[args.index("--base-url") + 1] == skillm.EU_BASE_URL
+        assert args[args.index("--base-url") + 1] == rule.EU_BASE_URL
 
     def test_both_tabs_offer_it_only_for_a_changed_copy(
         self, served: Client, spec_home: HomeEnv, gate: Gate
@@ -740,7 +750,7 @@ class TestHealthTab:
         groups = {g["group"]: g for g in doc["groups"]}
         assert {"links", "vetted", "duplicates"} <= set(groups)
         order = [g["group"] for g in doc["groups"]]
-        assert order == sorted(order, key=skillm.DOCTOR_GROUPS.index)
+        assert order == sorted(order, key=skills_tab.DOCTOR_GROUPS.index)
         for name, group in groups.items():
             items = [c for c in doc["checks"] if c["group"] == name]
             assert group["problems"] == sum(c["severity"] == "problem" for c in items)
@@ -808,7 +818,7 @@ class TestHealthTab:
         assert fix == ["skillm", "shelve", "zeta", "--shelf", "web", "--from=lib"]
         cli(spec_home, *fix[1:], "--yes")
         assert vetted_state(spec_home, "zeta") == "ok"
-        assert skillm.load_shelf_state().entries["zeta"].topic == "web"  # type: ignore[union-attr]
+        assert shelf_state.load_shelf_state().entries["zeta"].topic == "web"  # type: ignore[union-attr]
         assert nowhere(spec_home, "zeta")
 
     def test_a_broken_link_on_the_shelf_takes_the_skill_off_its_shelf(
@@ -816,14 +826,14 @@ class TestHealthTab:
     ) -> None:
         add_lib_skill(spec_home, "zeta")
         cli(spec_home, "shelve", "zeta", "--shelf", "web", "--yes")
-        skillm.drop_vetted_copy("lib", "zeta")
+        skillm_vetted.drop_vetted_copy("lib", "zeta")
         doc = health(served)
         shelf_links = [c for c in checks(doc, "broken_link") if "shelf" in c["message"]]
         assert len(shelf_links) == 1
         index = doc["checks"].index(shelf_links[0])
         status, result = served.post("/api/uninstall", control_body(doc["controls"][index]))
         assert status == 200 and result["status"] == "done", result
-        assert "zeta" not in skillm.load_shelf_state().entries  # type: ignore[union-attr]
+        assert "zeta" not in shelf_state.load_shelf_state().entries  # type: ignore[union-attr]
         assert not list(checks(health(served), "broken_link"))
 
     def test_only_a_broken_link_in_an_install_folder_can_be_removed(
@@ -860,9 +870,9 @@ class TestHealthTab:
         status, headers, body = served.call("GET", "/api/health")
         assert status == 200
         assert headers["Content-Type"].startswith("application/json")
-        assert headers["Content-Security-Policy"] == skillm.DASHBOARD_JSON_CSP
+        assert headers["Content-Security-Policy"] == changes.DASHBOARD_JSON_CSP
         data = json.loads(body)
-        assert data["scan_endpoint"] == skillm.GLOBAL_BASE_URL
+        assert data["scan_endpoint"] == rule.GLOBAL_BASE_URL
         assert str(link) in {c["folder"] for c in data["checks"]}
         assert body.isascii()
 
@@ -928,7 +938,7 @@ class TestNewRoutes:
             assert post("POST", path, raw=b"{}", headers=headers)[0] == 415
             assert post("POST", path, raw=b"not json")[0] == 400
             assert post("POST", path, raw=b"[1]")[0] == 400
-            big = json.dumps({"name": "x" * skillm.DASHBOARD_BODY_MAX})
+            big = json.dumps({"name": "x" * changes.DASHBOARD_BODY_MAX})
             assert post("POST", path, raw=big.encode())[0] == 413
 
     def test_a_second_change_while_one_runs_is_refused_on_both_controls(
@@ -991,7 +1001,7 @@ class TestPage:
         vetted_row(spec_home, "zeta")
         tamper(spec_home, "zeta")
         started, release = threading.Event(), threading.Event()
-        real = skillm.scan_gate
+        real = skillm_gate.scan_gate
 
         def slow(*args: Any, **kwargs: Any) -> Any:
             started.set()
@@ -1030,21 +1040,23 @@ class TestHealthFixCommands:
         item, text = fix_of(health(served), "vetted_changed")
         assert shlex.split(text) == item["fix"]  # one word per argument, as typed
         assert text != " ".join(item["fix"]) and "'ze;ta$(id)'" in text
-        assert text == skillm.render_command(item["fix"])
+        assert text == skillm_gate.render_command(item["fix"])
 
     def test_the_cli_doctor_prints_the_same_line(self, spec_home: HomeEnv, gate: Gate) -> None:
         vetted_row(spec_home, self.HOSTILE)
         tamper(spec_home, self.HOSTILE)
-        out = skillm._doctor_text(skillm.doctor_document(skillm.doctor_items()))
+        out = skillm_doctor._doctor_text(
+            skillm_doctor.doctor_document(skillm_doctor.doctor_items())
+        )
         assert "fix: skillm install --from=lib 'ze;ta$(id)'" in out
 
     def test_where_no_pasteable_line_exists_the_argument_list_is_shown(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(skillm.sys, "platform", "win32")
-        text = skillm.fix_text(["skillm", "install", "--from=lib", "a%b"])
+        monkeypatch.setattr(skillm_app.sys, "platform", "win32")
+        text = skillm_doctor.fix_text(["skillm", "install", "--from=lib", "a%b"])
         assert text == 'arguments ["skillm", "install", "--from=lib", "a%b"]'
-        assert skillm.fix_text(["skillm", "doctor"]) == '"skillm" "doctor"'
+        assert skillm_doctor.fix_text(["skillm", "doctor"]) == '"skillm" "doctor"'
 
 
 def move_zeta_away(env: HomeEnv) -> None:
@@ -1078,7 +1090,7 @@ class TestReinstallIdentity:
         self, served: Client, spec_home: HomeEnv, gate: Gate
     ) -> None:
         vetted_row(spec_home, "zeta")
-        with skillm.locked_lock() as lock:
+        with skillm_lock.locked_lock() as lock:
             vetted = lock.skills["lib/zeta"].vetted
             assert vetted is not None
             vetted.commit = None
@@ -1093,7 +1105,7 @@ class TestReinstallIdentity:
     ) -> None:
         vetted_row(spec_home, "zeta")
         for short in ("HEAD", lock_commit("zeta")[:12]):
-            with skillm.locked_lock() as lock:
+            with skillm_lock.locked_lock() as lock:
                 vetted = lock.skills["lib/zeta"].vetted
                 assert vetted is not None
                 vetted.commit = short
@@ -1148,7 +1160,7 @@ class TestLibraryMoveNamesWhatItRemoves:
 class TestBigSkillMd:
     def big_alpha(self, env: HomeEnv, extra: int) -> int:
         folder = env.sources / "own" / "alpha"
-        filler = "x" * (skillm.ESTIMATE_READ_MAX + extra)
+        filler = "x" * (paths.ESTIMATE_READ_MAX + extra)
         text = f"---\nname: alpha\ndescription: Own skill alpha\n---\n\n{filler}\n"
         (folder / "SKILL.md").write_text(text, encoding="utf-8")
         return len(text.encode())
@@ -1160,19 +1172,19 @@ class TestBigSkillMd:
         real = Path.read_text
 
         def read_text(self: Path, *a: Any, **k: Any) -> str:
-            if self.name == "SKILL.md" and self.stat().st_size > skillm.ESTIMATE_READ_MAX:
+            if self.name == "SKILL.md" and self.stat().st_size > paths.ESTIMATE_READ_MAX:
                 pytest.fail("read the whole big SKILL.md")
             return real(self, *a, **k)
 
         monkeypatch.setattr(Path, "read_text", read_text)
         row = row_of(served, "alpha")
         monkeypatch.setattr(Path, "read_text", real)
-        assert row["active_tokens"] == size // skillm.CHARS_PER_TOKEN
+        assert row["active_tokens"] == size // paths.CHARS_PER_TOKEN
         assert row["tokens_approximate"] is True
         listed = json.loads(spec_home.run("list", "--json").stdout)["skills"]
         assert next(r for r in listed if r["name"] == "alpha") == row
-        text = skillm._skills_text(skillm.skills_document(), None)
-        assert f"~{size // skillm.CHARS_PER_TOKEN}" in text
+        text = reports._skills_text(reports.skills_document(), None)
+        assert f"~{size // paths.CHARS_PER_TOKEN}" in text
 
     def test_a_file_at_the_limit_is_read_and_exact(
         self, served: Client, spec_home: HomeEnv
@@ -1180,14 +1192,14 @@ class TestBigSkillMd:
         self.big_alpha(spec_home, -80)
         row = row_of(served, "alpha")
         assert row["tokens_approximate"] is False
-        assert row["active_tokens"] > skillm.ESTIMATE_READ_MAX // 5
+        assert row["active_tokens"] > paths.ESTIMATE_READ_MAX // 5
 
 
 class TestDoctorTextLimits:
     def test_a_long_message_is_cut_and_marked_the_same_in_doctor_and_health(
         self, served: Client, spec_home: HomeEnv
     ) -> None:
-        for i in range(skillm.DOCTOR_SOURCES_SHOWN + 20):
+        for i in range(skillm_doctor.DOCTOR_SOURCES_SHOWN + 20):
             write_skill(spec_home.sources / f"src-{'n' * 200}-{i}" / "dup", "dup", "d")
         doctor = json.loads(spec_home.run("doctor", "--json").stdout)
         page = health(served)
@@ -1195,13 +1207,13 @@ class TestDoctorTextLimits:
         note = next(
             c for c in page["checks"] if c["code"] == "shared_name" and "dup" in c["message"]
         )
-        assert len(note["message"]) <= skillm.DOCTOR_MESSAGE_MAX + len(" [cut]")
+        assert len(note["message"]) <= skillm_doctor.DOCTOR_MESSAGE_MAX + len(" [cut]")
         assert note["message"].endswith("[cut]")
 
     def test_the_sources_a_note_names_are_bounded_with_a_count(
         self, served: Client, spec_home: HomeEnv
     ) -> None:
-        for i in range(skillm.DOCTOR_SOURCES_SHOWN + 20):
+        for i in range(skillm_doctor.DOCTOR_SOURCES_SHOWN + 20):
             write_skill(spec_home.sources / f"s{i:03}" / "dup", "dup", "d")
         note = next(
             c
@@ -1211,9 +1223,9 @@ class TestDoctorTextLimits:
         assert "20 more" in note["message"]
 
     def test_every_doctor_message_is_clipped(self) -> None:
-        for make in (skillm._problem, skillm._note_item):
+        for make in (skillm_doctor._problem, skillm_doctor._note_item):
             item = make("g", "c", "a" * 10_000)
-            assert len(item.message) == skillm.DOCTOR_MESSAGE_MAX + len(" [cut]")
+            assert len(item.message) == skillm_doctor.DOCTOR_MESSAGE_MAX + len(" [cut]")
             assert make("g", "c", "short").message == "short"
 
 
@@ -1224,7 +1236,7 @@ class TestBrokenLinkRemovalIsChecked:
         link = break_link(spec_home)
         monkeypatch.chdir(link.parent)
         looked: list[str] = []
-        real = skillm._is_broken_link
+        real = skills_tab._is_broken_link
         monkeypatch.setattr(skillm, "_is_broken_link", lambda e: looked.append(str(e)) or real(e))
         for folder in ("ghost", "./ghost", f"{link}\x00", "\x00"):
             _, result = served.post("/api/uninstall", {"name": "ghost", "folder": folder})
@@ -1256,7 +1268,7 @@ class TestShelfLinkRemovalReleasesTheCopy:
     ) -> None:
         add_lib_skill(spec_home, "zeta")
         cli(spec_home, "shelve", "zeta", "--shelf", "web", "--yes")
-        skillm.drop_vetted_copy("lib", "zeta")
+        skillm_vetted.drop_vetted_copy("lib", "zeta")
         before = health(served)
         assert checks(before, "vetted_missing")
         link = next(c for c in checks(before, "broken_link") if "shelf" in c["message"])
@@ -1273,11 +1285,11 @@ class TestShelfLinkRemovalReleasesTheCopy:
     ) -> None:
         add_lib_skill(spec_home, "zeta")
         cli(spec_home, "shelve", "zeta", "--shelf", "web", "--yes")
-        skillm.drop_vetted_copy("lib", "zeta")
-        state = skillm.load_shelf_state()
-        assert isinstance(state, skillm.ShelfState)
+        skillm_vetted.drop_vetted_copy("lib", "zeta")
+        state = shelf_state.load_shelf_state()
+        assert isinstance(state, shelf_state.ShelfState)
         state.entries.clear()
-        skillm.save_shelf_state(state)
+        shelf_state.save_shelf_state(state)
         link = next(c for c in checks(health(served), "broken_link") if "shelf" in c["message"])
         _, result = served.post("/api/uninstall", {"name": "zeta", "folder": link["folder"]})
         assert result["status"] == "done", result
@@ -1292,8 +1304,8 @@ class TestPathNamesTheShelvingCommand:
         add_lib_skill(spec_home, "zeta")
         cli(spec_home, "shelve", "zeta", "--shelf", "web", "--yes")
         tamper(spec_home, "zeta")
-        error = skillm.lookup_path("zeta")
-        assert isinstance(error, skillm.CliError)
+        error = lookup.lookup_path("zeta")
+        assert isinstance(error, errors.CliError)
         assert error.next_argv == [
             "skillm",
             "shelve",
@@ -1307,8 +1319,8 @@ class TestPathNamesTheShelvingCommand:
     def test_an_installed_one_still_gets_install(self, spec_home: HomeEnv, gate: Gate) -> None:
         vetted_row(spec_home, "zeta")
         tamper(spec_home, "zeta")
-        error = skillm.lookup_path("zeta")
-        assert isinstance(error, skillm.CliError)
+        error = lookup.lookup_path("zeta")
+        assert isinstance(error, errors.CliError)
         assert error.next_argv and error.next_argv[:2] == ["skillm", "install"]
 
 
