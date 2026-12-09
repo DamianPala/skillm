@@ -15,6 +15,7 @@ import pytest
 
 from conftest import HomeEnv, _zstd_compress, write_skill
 from seam import skillm
+from skillm.backend import listings as listings_module
 from test_dashboard import Client, cli, running
 
 
@@ -134,7 +135,7 @@ CODEX_LIST = (
 class TestClaudeCode:
     def test_the_initial_listing_and_the_additions_after_it_r24c(self, spec_home: HomeEnv) -> None:
         claude_transcript(spec_home, "sess-1", CLAUDE_LIST, ("- later: Added later\n",))
-        read = skillm.read_harness_listing("claude")
+        read = listings_module.read_harness_listing("claude")
         assert read.listing is not None and read.message is None
         found = read.listing
         assert [e.name for e in found.entries] == [
@@ -157,7 +158,7 @@ class TestClaudeCode:
             + "\n"
         )
         path.write_text(text)
-        names = [e.name for e in skillm.read_harness_listing("claude").listing.entries]  # type: ignore[union-attr]
+        names = [e.name for e in listings_module.read_harness_listing("claude").listing.entries]  # type: ignore[union-attr]
         assert names == ["new"]
 
     def test_the_newest_file_without_a_listing_is_walked_past_r24c(
@@ -167,7 +168,7 @@ class TestClaudeCode:
         bare = spec_home.home / ".claude" / "projects" / "proj" / "sess-new.jsonl"
         bare.write_text(json.dumps({"type": "user", "message": {}}) + "\n")
         aged(bare, 500)
-        read = skillm.read_harness_listing("claude")
+        read = listings_module.read_harness_listing("claude")
         assert read.listing is not None and read.listing.session == "sess-old"
 
     def test_only_the_newest_file_with_a_listing_is_read_r24c(
@@ -176,13 +177,13 @@ class TestClaudeCode:
         for n in range(5):
             claude_transcript(bare_home, f"s{n}", f"- e{n}: x\n", age=n)
         opened: list[str] = []
-        real = skillm.read_claude_listing
+        real = listings_module.read_claude_listing
         monkeypatch.setitem(
-            skillm._LISTING_READERS,
+            listings_module._LISTING_READERS,
             "claude",
             lambda p: (opened.append(p.stem), real(p))[1],
         )
-        read = skillm.read_harness_listing("claude")
+        read = listings_module.read_harness_listing("claude")
         assert opened == ["s4"] and read.listing is not None
 
     def test_an_unchanged_transcript_is_parsed_once_and_a_changed_one_again_r24c(
@@ -190,20 +191,20 @@ class TestClaudeCode:
     ) -> None:
         path = claude_transcript(bare_home, "live", "- one: First\n", age=10)
         parsed: list[str] = []
-        real = skillm._claude_listing_lines
+        real = listings_module._claude_listing_lines
         monkeypatch.setattr(
             skillm,
             "_claude_listing_lines",
             lambda p: (parsed.append(p.stem), real(p))[1],
         )
-        skillm._CLAUDE_LISTING_CACHE.clear()
-        first = skillm.read_harness_listing("claude")
-        second = skillm.read_harness_listing("claude")
+        listings_module._CLAUDE_LISTING_CACHE.clear()
+        first = listings_module.read_harness_listing("claude")
+        second = listings_module.read_harness_listing("claude")
         assert parsed == ["live"]  # the second page load reads no transcript
         assert second.listing == first.listing and first.listing is not None
         assert [e.name for e in first.listing.entries] == ["one"]
         claude_transcript(bare_home, "live", "- one: First\n- two: Second\n", age=20)
-        third = skillm.read_harness_listing("claude")
+        third = listings_module.read_harness_listing("claude")
         assert parsed == ["live", "live"]
         assert third.listing is not None
         assert [e.name for e in third.listing.entries] == ["one", "two"]
@@ -213,23 +214,23 @@ class TestClaudeCode:
         self, bare_home: HomeEnv
     ) -> None:
         claude_transcript(bare_home, "live", "- aaa: Same size\n", age=10)
-        skillm._CLAUDE_LISTING_CACHE.clear()
-        before = skillm.read_harness_listing("claude").listing
+        listings_module._CLAUDE_LISTING_CACHE.clear()
+        before = listings_module.read_harness_listing("claude").listing
         claude_transcript(bare_home, "live", "- bbb: Same size\n", age=20)
-        after = skillm.read_harness_listing("claude").listing
+        after = listings_module.read_harness_listing("claude").listing
         assert before is not None and after is not None
         assert [e.name for e in before.entries] == ["aaa"]
         assert [e.name for e in after.entries] == ["bbb"]
 
     def test_no_transcript_says_no_session_yet_r24c(self, bare_home: HomeEnv) -> None:
-        read = skillm.read_harness_listing("claude")
+        read = listings_module.read_harness_listing("claude")
         assert read.listing is None and "no session yet" in (read.message or "")
 
 
 class TestCodex:
     def test_the_catalog_runs_to_the_next_heading_r24c(self, spec_home: HomeEnv) -> None:
         codex_rollout(spec_home, "rollout-1", CODEX_LIST)
-        found = skillm.read_harness_listing("codex").listing
+        found = listings_module.read_harness_listing("codex").listing
         assert found is not None
         assert [e.name for e in found.entries] == ["alpha", "imagegen", "shelf-misc"]
         assert "not a skill" not in "".join(e.name for e in found.entries)
@@ -257,13 +258,13 @@ class TestCodex:
         }
         lines = path.read_text().splitlines()
         path.write_text("\n".join([lines[0], json.dumps(quoted), *lines[1:]]) + "\n")
-        found = skillm.read_harness_listing("codex").listing
+        found = listings_module.read_harness_listing("codex").listing
         assert found is not None
         assert [e.name for e in found.entries] == ["alpha", "imagegen", "shelf-misc"]
 
     def test_a_compressed_session_is_read_too_r24c(self, spec_home: HomeEnv) -> None:
         codex_rollout(spec_home, "rollout-2", CODEX_LIST, zst=True)
-        found = skillm.read_harness_listing("codex").listing
+        found = listings_module.read_harness_listing("codex").listing
         assert found is not None and found.session == "rollout-2"
         assert len(found.entries) == 3
 
@@ -271,7 +272,7 @@ class TestCodex:
         path = codex_rollout(spec_home, "rollout-3", CODEX_LIST)
         filler = json.dumps({"type": "event_msg", "payload": {}}) + "\n"
         path.write_text(filler * 40 + path.read_text())
-        assert skillm.read_harness_listing("codex").listing is None
+        assert listings_module.read_harness_listing("codex").listing is None
 
 
 class TestAntigravity:
@@ -289,7 +290,7 @@ class TestAntigravity:
             ],
         )
         before = (db.read_bytes(), db.stat().st_mtime_ns)
-        found = skillm.read_harness_listing("antigravity").listing
+        found = listings_module.read_harness_listing("antigravity").listing
         assert found is not None and found.session == "conv-1"
         assert [e.name for e in found.entries] == ["alpha", "browser"]
         assert (db.read_bytes(), db.stat().st_mtime_ns) == before
@@ -315,7 +316,7 @@ class TestAntigravity:
         assert wal.stat().st_size > 0
         before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in folder.iterdir()}
         try:
-            found = skillm.read_harness_listing("antigravity").listing
+            found = listings_module.read_harness_listing("antigravity").listing
             assert found is not None
             assert [e.name for e in found.entries] == ["fresh"]
             after = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in folder.iterdir()}
@@ -326,15 +327,15 @@ class TestAntigravity:
     def count_copies(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
         """The files `skillm` copies, by name; a `-wal` that does not exist is no copy."""
         copied: list[str] = []
-        real = skillm.shutil.copyfile
+        real = listings_module.shutil.copyfile
 
         def counting(src: Any, dst: Any, **kwargs: Any) -> Any:
             if Path(src).exists():
                 copied.append(Path(src).name)
             return real(src, dst, **kwargs)
 
-        monkeypatch.setattr(skillm.shutil, "copyfile", counting)
-        skillm._ANTIGRAVITY_LISTING_CACHE.clear()
+        monkeypatch.setattr(listings_module.shutil, "copyfile", counting)
+        listings_module._ANTIGRAVITY_LISTING_CACHE.clear()
         return copied
 
     def test_unchanged_databases_are_copied_once_with_and_without_a_list_r24c(
@@ -343,9 +344,9 @@ class TestAntigravity:
         antigravity_db(spec_home, "has", [ag_row("alpha (/a/SKILL.md): A")], age=10)
         antigravity_db(spec_home, "none", [b"a row without the marker"], age=20)
         copied = self.count_copies(monkeypatch)
-        first = skillm.read_harness_listing("antigravity")
+        first = listings_module.read_harness_listing("antigravity")
         assert sorted(copied) == ["has.db", "none.db"]  # walked past the newest
-        second = skillm.read_harness_listing("antigravity")
+        second = listings_module.read_harness_listing("antigravity")
         assert sorted(copied) == ["has.db", "none.db"]  # nothing copied again
         assert first.listing is not None and second.listing == first.listing
         assert [e.name for e in first.listing.entries] == ["alpha"]
@@ -366,14 +367,14 @@ class TestAntigravity:
         aged(db, 100)
         copied = self.count_copies(monkeypatch)
         try:
-            first = skillm.read_harness_listing("antigravity").listing
+            first = listings_module.read_harness_listing("antigravity").listing
             assert first is not None and [e.name for e in first.entries] == ["one"]
             assert copied.count("live.db") == 1 and "live.db-wal" in copied
-            skillm.read_harness_listing("antigravity")
+            listings_module.read_harness_listing("antigravity")
             assert copied.count("live.db") == 1  # unchanged: no copy
             app.execute(insert, (ag_row("two (/t): 2"),))
             app.commit()
-            third = skillm.read_harness_listing("antigravity").listing
+            third = listings_module.read_harness_listing("antigravity").listing
             assert copied.count("live.db") == 2  # the -wal grew: copied again
             assert third is not None and [e.name for e in third.entries] == ["two"]
         finally:
@@ -384,15 +385,15 @@ class TestAntigravity:
     ) -> None:
         antigravity_db(spec_home, "conv-1", [ag_row("alpha (/a/SKILL.md): A")])
         made: list[Path] = []
-        real = skillm.tempfile.TemporaryDirectory
+        real = listings_module.tempfile.TemporaryDirectory
 
         def tracked(*args: Any, **kwargs: Any) -> Any:
             directory = real(*args, **kwargs)
             made.append(Path(directory.name))
             return directory
 
-        monkeypatch.setattr(skillm.tempfile, "TemporaryDirectory", tracked)
-        assert skillm.read_harness_listing("antigravity").listing is not None
+        monkeypatch.setattr(listings_module.tempfile, "TemporaryDirectory", tracked)
+        assert listings_module.read_harness_listing("antigravity").listing is not None
         assert len(made) == 1 and not made[0].exists()
 
     def test_only_the_gen_metadata_data_column_is_read_r28(
@@ -408,7 +409,7 @@ class TestAntigravity:
             return con
 
         monkeypatch.setattr(sqlite3, "connect", traced)
-        assert skillm.read_harness_listing("antigravity").listing is not None
+        assert listings_module.read_harness_listing("antigravity").listing is not None
         assert statements and all("gen_metadata" in s for s in statements)
         assert not any("other" in s for s in statements)
 
@@ -417,14 +418,14 @@ class TestAntigravity:
         bad = spec_home.home / ".gemini" / "antigravity-cli" / "conversations" / "bad.db"
         bad.write_bytes(b"this is not a database" * 50)
         aged(bad, 900)
-        read = skillm.read_harness_listing("antigravity")
+        read = listings_module.read_harness_listing("antigravity")
         assert read.listing is not None and read.listing.session == "conv-ok"
         assert read.message == "1 unreadable file(s) skipped"
 
     def test_nothing_that_parses_says_so_r24c(self, spec_home: HomeEnv) -> None:
         bad = antigravity_db(spec_home, "bad", [])
         bad.write_bytes(b"garbage" * 100)
-        read = skillm.read_harness_listing("antigravity")
+        read = listings_module.read_harness_listing("antigravity")
         assert read.listing is None and "could not be read" in (read.message or "")
 
 
@@ -537,6 +538,8 @@ def test_a_shelf_and_a_skill_of_a_listing_do_not_need_their_folders_r24c(
     cli(spec_home, "shelve", "tiny", "--shelf", "web")
     claude_transcript(spec_home, "s", "- shelf-web: Web skills\n- tiny: gone\n")
     rows = [{"name": "tiny", "tier": "shelved", "install_folders": []}]
-    document = skillm.listing_document(rows, {"claude": skillm.read_harness_listing("claude")})
+    document = listings_module.listing_document(
+        rows, {"claude": listings_module.read_harness_listing("claude")}
+    )
     line = document["lines"][0]  # type: ignore[index]
     assert line["shelves"]["entries"] == 1 and line["other"]["entries"] == 1  # type: ignore[index]
