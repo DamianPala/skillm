@@ -7,9 +7,7 @@ import shutil
 import socket
 import stat
 import subprocess
-import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -351,32 +349,6 @@ class TestMakeWritable:
 # --- F7: downloads ---
 
 
-class _Handler(BaseHTTPRequestHandler):
-    def do_GET(self) -> None:
-        if self.path == "/redirect.md":
-            self.send_response(302)
-            self.send_header("Location", "http://169.254.169.254/latest/x.md")
-            self.end_headers()
-            return
-        body = b"---\nname: served\ndescription: d\n---\n"
-        self.send_response(200 if self.path == "/ok.md" else 404)
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, *args: object) -> None:
-        pass
-
-
-@pytest.fixture
-def http_server():
-    server = HTTPServer(("127.0.0.1", 0), _Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    yield f"http://127.0.0.1:{server.server_address[1]}"
-    server.shutdown()
-    thread.join()
-
-
 def _resolving_to(monkeypatch: pytest.MonkeyPatch, *addresses: str) -> None:
     def fake(host: str, port: int, **kw: object) -> list[tuple]:
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, port)) for a in addresses]
@@ -425,72 +397,15 @@ class TestDownloadHost:
         monkeypatch.setattr(socket, "getaddrinfo", boom)
         assert "cannot resolve" in skillm.check_download_host("http://x.invalid/a.md")[1]
 
-    def test_add_url_refuses_a_loopback_host_before_curl(
+    def test_add_url_refuses_a_loopback_host_before_connecting(
         self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
     ):
         _resolving_to(monkeypatch, "127.0.0.1")
-        monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("curl ran"))
+        monkeypatch.setattr(
+            skillm._DownloadConnection, "connect", lambda self: pytest.fail("connected")
+        )
         assert skillm._add_url("http://evil.example/a.md") == 1
         assert not bare_home.library.exists()
-
-    def test_curl_is_pinned_to_the_checked_address(
-        self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
-    ):
-        _resolving_to(monkeypatch, "93.184.216.34")
-        seen: list[list[str]] = []
-
-        def fake_run(cmd: list[str], **kw: object) -> subprocess.CompletedProcess:
-            seen.append(cmd)
-            return subprocess.CompletedProcess(
-                cmd, 0, b"---\nname: s\n---\n", b"\nSKILLM-STATUS 200 \n"
-            )
-
-        monkeypatch.setattr(subprocess, "run", fake_run)
-        text, error = skillm.fetch_url_text("https://example.com/a.md")
-        assert error == "" and text is not None
-        cmd = seen[0]
-        assert cmd[cmd.index("--resolve") + 1] == "example.com:443:93.184.216.34"
-        assert cmd[cmd.index("--max-redirs") + 1] == "0"
-        assert "-L" not in cmd and "-fsSL" not in cmd
-
-
-@pytest.mark.skipif(shutil.which("curl") is None, reason="curl is not installed")
-class TestRealDownload:
-    @pytest.fixture(autouse=True)
-    def _allow_loopback(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(skillm, "check_download_host", lambda url: ([], ""))
-
-    def test_a_200_gives_the_body(self, http_server: str):
-        text, error = skillm.fetch_url_text(f"{http_server}/ok.md")
-        assert error == ""
-        assert text is not None and "name: served" in text
-
-    def test_a_redirect_is_not_followed_and_names_the_location(
-        self, bare_home: HomeEnv, http_server: str
-    ):
-        text, error = skillm.fetch_url_text(f"{http_server}/redirect.md")
-        assert text is None
-        assert "http://169.254.169.254/latest/x.md" in error
-        assert "add that URL directly" in error
-
-    def test_add_url_exits_1_on_a_redirect_and_saves_nothing(
-        self, bare_home: HomeEnv, http_server: str, caplog: pytest.LogCaptureFixture
-    ):
-        with caplog.at_level(logging.ERROR):
-            assert skillm._add_url(f"{http_server}/redirect.md") == 1
-        assert "169.254.169.254" in caplog.text
-        assert not bare_home.library.exists()
-
-    def test_an_http_error_status_fails(self, http_server: str):
-        text, error = skillm.fetch_url_text(f"{http_server}/missing.md")
-        assert text is None
-        assert "HTTP 404" in error
-
-
-def test_real_fetch_refuses_a_loopback_server(http_server: str):
-    text, error = skillm.fetch_url_text(f"{http_server}/ok.md")
-    assert text is None
-    assert "not a public address" in error
 
 
 # --- F8: git URLs ---
@@ -905,47 +820,6 @@ class TestRound2Remove:
         assert "trash-put" in result.stderr
         assert (old / "lib" / "delta").is_dir()
         assert not bare_home.skillm_dir.exists()
-
-
-class TestRound2Download:
-    def _run_capture(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-        _resolving_to(monkeypatch, "93.184.216.34")
-        seen: list[list[str]] = []
-
-        def fake_run(cmd: list[str], **kw: object) -> subprocess.CompletedProcess:
-            seen.append(cmd)
-            return subprocess.CompletedProcess(
-                cmd, 0, b"---\nname: s\n---\n", b"\nSKILLM-STATUS 200 \n"
-            )
-
-        monkeypatch.setattr(subprocess, "run", fake_run)
-        skillm.fetch_url_text("https://example.com/a.md")
-        return seen[0]
-
-    def test_curl_ignores_its_config_file_and_globbing(self, monkeypatch: pytest.MonkeyPatch):
-        cmd = self._run_capture(monkeypatch)
-        assert os.path.isabs(cmd[0]) and os.path.basename(cmd[0]) == "curl"
-        assert cmd[1] == "-q"
-        assert "--globoff" in cmd
-
-    def test_a_proxy_is_reported_in_verbose_output_without_its_value(
-        self, monkeypatch: pytest.MonkeyPatch, caplog
-    ):
-        # Assembled from parts so no credential-shaped URL sits in the file.
-        monkeypatch.setenv("HTTPS_PROXY", "http://user:" + "secret" + "@proxy.invalid:3128")
-        with caplog.at_level(logging.DEBUG):
-            self._run_capture(monkeypatch)
-        assert "https_proxy" in caplog.text
-        assert "pinning do not apply" in caplog.text
-        assert "secret" not in caplog.text
-
-    def test_no_proxy_no_message(self, monkeypatch: pytest.MonkeyPatch, caplog):
-        for name in ("http_proxy", "https_proxy", "all_proxy"):
-            monkeypatch.delenv(name, raising=False)
-            monkeypatch.delenv(name.upper(), raising=False)
-        with caplog.at_level(logging.DEBUG):
-            self._run_capture(monkeypatch)
-        assert "proxy" not in caplog.text
 
 
 class TestRound2Git:

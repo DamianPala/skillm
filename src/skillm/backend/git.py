@@ -1,16 +1,24 @@
+import base64
+import http.client
 import ipaddress
 import os
 import re
 import socket
+import ssl
 import subprocess
 import threading
-from collections.abc import Sequence
+import time
+import urllib.request
+from collections.abc import Callable, Sequence
+from concurrent.futures import Future
+from contextlib import ExitStack, suppress
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import SplitResult, urljoin, urlparse, urlsplit
+from urllib.parse import unquote as url_unquote
 
 from skillm.backend.fsutil import CopyError
 from skillm.backend.tools import _kill, find_tool
-from skillm.core.output import escape_controls, log
+from skillm.core.output import log, scanner_text
 
 
 def repo_name_from_url(url: str) -> str:
@@ -110,67 +118,212 @@ def check_download_host(url: str) -> tuple[list[str], str]:
     return addresses, ""
 
 
-_STATUS_MARK = "SKILLM-STATUS"
+_DOWNLOAD_LIMIT = 1024 * 1024
 
 
-def _curl_resolve_arg(url: str, addresses: list[str]) -> str:
-    """`--resolve` value that pins curl to the addresses that passed the check."""
-    parsed = urlparse(url)
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    listed = ",".join(f"[{a}]" if ":" in a else a for a in addresses)
-    return f"{parsed.hostname}:{port}:{listed}"
+def _download_ssl_context() -> ssl.SSLContext:
+    return ssl.create_default_context()
 
 
-def _proxy_variables() -> list[str]:
-    """Names of the proxy environment variables that are set (not their values)."""
-    names = ("https_proxy", "http_proxy", "all_proxy")
-    return [n for n in names if os.environ.get(n) or os.environ.get(n.upper())]
+def _time_left(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    return remaining
 
 
-def fetch_url_text(url: str) -> tuple[str | None, str]:
-    """Download a small text file over http or https. Returns (text, error text).
+def _resolve_before[T](resolve: Callable[[], T], deadline: float) -> T:
+    # The system resolver has no timeout argument and may outlive the download.
+    result: Future[T] = Future()
 
-    A redirect is not followed: it fails and names where it led, so the owner can
-    add that URL directly. The host must resolve to public addresses only, and
-    curl is pinned to those (F7).
-    """
-    addresses, problem = check_download_host(url)
-    if problem:
-        return None, problem
-    curl = find_tool("curl")  # never one in the current directory
-    if curl is None:
-        return None, "curl was not found in PATH"
-    proxies = _proxy_variables()
-    if proxies:
-        log.debug(
-            f"A proxy is set ({', '.join(proxies)}): the proxy resolves the host, "
-            "so the address check and pinning do not apply to this download"
-        )
-    result = subprocess.run(
-        [curl, "-q", "--globoff", "-sS", "--proto", "=http,https"]
-        + ["--max-redirs", "0"]
-        + ["--max-time", "60", "--max-filesize", "1048576"]
-        + (["--resolve", _curl_resolve_arg(url, addresses)] if addresses else [])
-        + ["-w", f"%{{stderr}}\n{_STATUS_MARK} %{{http_code}} %{{redirect_url}}\n"]
-        + ["--url", url],
-        capture_output=True,
-        check=False,
+    def resolve_in_background() -> None:
+        try:
+            result.set_result(resolve())
+        except Exception as error:
+            result.set_exception(error)
+
+    threading.Thread(target=resolve_in_background, daemon=True).start()
+    return result.result(timeout=_time_left(deadline))
+
+
+class _DownloadConnection(http.client.HTTPConnection):
+    def __init__(
+        self,
+        endpoint: tuple[str, int],
+        addresses: list[str],
+        *,
+        tls_host: str | None,
+        deadline: float,
+        cleanup: ExitStack,
+    ) -> None:
+        super().__init__(*endpoint)
+        self.addresses = addresses
+        self.tls_host = tls_host
+        self.deadline = deadline
+        self.cleanup = cleanup
+
+    def _dial(self) -> socket.socket:
+        last_error = OSError("no address is available for the download")
+        for address in self.addresses:
+            family = socket.AF_INET6 if ":" in address else socket.AF_INET
+            remaining = _time_left(self.deadline)
+            sock = None
+            try:
+                sock = socket.socket(family, socket.SOCK_STREAM)
+                sock.settimeout(remaining)
+                sock.connect((address, self.port))
+            except OSError as error:
+                last_error = error
+                if sock is not None:
+                    sock.close()
+            else:
+                return sock
+        raise last_error
+
+    def connect(self) -> None:
+        self.sock = self._dial()
+        # Keep an independent handle for shutdown across TLS wrapping and when
+        # HTTPConnection hands the socket over to a connection-close response.
+        interrupt = self.cleanup.enter_context(self.sock.dup())
+
+        def stop_io() -> None:
+            with suppress(OSError):
+                interrupt.shutdown(socket.SHUT_RDWR)
+
+        timer = threading.Timer(_time_left(self.deadline), stop_io)
+        timer.daemon = True
+        self.cleanup.callback(timer.cancel)
+        timer.start()
+        # http.client's set_tunnel state and CONNECT implementation are private.
+        if self._tunnel_host:  # pyright: ignore[reportAttributeAccessIssue]
+            self._tunnel()  # pyright: ignore[reportAttributeAccessIssue]
+        if self.tls_host:
+            self.sock = _download_ssl_context().wrap_socket(
+                self.sock, server_hostname=self.tls_host
+            )
+
+
+def _download_proxy(scheme: str, authority: str) -> tuple[str, int] | None:
+    proxies = urllib.request.getproxies()
+    key = scheme if proxies.get(scheme) else "all"
+    value = proxies.get(key)
+    if not value or urllib.request.proxy_bypass(authority):
+        return None
+
+    variable = f"{key}_proxy"
+    log.debug(
+        f"A proxy is set ({variable}): the proxy resolves the host, "
+        "so the address check and pinning do not apply to this download"
     )
-    err_lines = result.stderr.decode("utf-8", errors="replace").splitlines()
-    status = [ln for ln in err_lines if ln.startswith(_STATUS_MARK)]
-    if result.returncode != 0 or not status:
-        text = " ".join(ln for ln in err_lines if ln and ln not in status)
-        return None, escape_controls(text.strip() or "curl failed")
-    _, code, location = ([*status[-1].split(" ", 2), ""])[:3]
-    if code.startswith("3"):
-        where = escape_controls(location.strip()) or "another address"
-        return None, f"redirected (HTTP {code}) to {where}; add that URL directly"
-    if not code.startswith("2"):
-        return None, f"HTTP {code}"
     try:
-        return result.stdout.decode("utf-8"), ""
+        proxy = urlsplit(value if "://" in value else f"http://{value}")
+        host, port = proxy.hostname, proxy.port
+    except ValueError:
+        raise ValueError(f"{variable} has an invalid proxy address") from None
+    if proxy.scheme != "http":
+        raise ValueError(f"{variable} uses an unsupported proxy scheme; use an HTTP proxy")
+    if proxy.username is not None:
+        raise ValueError(f"{variable} supplies proxy credentials, which are unsupported")
+    if not host:
+        raise ValueError(f"{variable} has no proxy host")
+    return host, port or 80
+
+
+def _proxy_addresses(endpoint: tuple[str, int]) -> list[str]:
+    return list(
+        dict.fromkeys(
+            str(info[4][0]) for info in socket.getaddrinfo(*endpoint, type=socket.SOCK_STREAM)
+        )
+    )
+
+
+def _download_body(response: http.client.HTTPResponse, url: str) -> tuple[str | None, str]:
+    code = response.status
+    if 300 <= code < 400:
+        where = scanner_text(response.getheader("Location", "").strip())
+        if where:
+            with suppress(ValueError):
+                where = urljoin(url, where)
+        destination = where or "another address"
+        return None, f"redirected (HTTP {code}) to {destination}; add that URL directly"
+    if not 200 <= code < 300:
+        return None, f"HTTP {code}"
+
+    # HTTPResponse disregards Content-Length when Transfer-Encoding is chunked.
+    length = response.getheader("Content-Length", "")
+    with suppress(ValueError):
+        if int(length) > _DOWNLOAD_LIMIT:
+            return None, "the file exceeds the 1 MiB download limit"
+    body = response.read(_DOWNLOAD_LIMIT + 1)
+    if len(body) > _DOWNLOAD_LIMIT:
+        return None, "the file exceeds the 1 MiB download limit"
+    if response.length:
+        return None, "the download ended before the declared Content-Length"
+    return body.decode("utf-8"), ""
+
+
+def _download_headers(parsed: SplitResult, authority: str) -> dict[str, str]:
+    headers = {"Host": authority}
+    if parsed.username is not None:
+        credentials = f"{url_unquote(parsed.username)}:{url_unquote(parsed.password or '')}"
+        headers["Authorization"] = "Basic " + base64.b64encode(credentials.encode()).decode("ascii")
+    return headers
+
+
+def _download(url: str, deadline: float) -> tuple[str | None, str]:
+    parsed = urlsplit(url)
+    if parsed.scheme not in ("http", "https"):
+        return None, "only http and https URLs can be downloaded"
+    if not parsed.hostname:
+        return None, "the URL has no host"
+    host = parsed.hostname.encode("idna").decode("ascii")
+    tls = parsed.scheme == "https"
+    default_port = 443 if tls else 80
+    port = parsed.port or default_port
+    authority = f"[{host}]" if ":" in host else host
+    if port != default_port:
+        authority = f"{authority}:{port}"
+
+    proxy = _download_proxy(parsed.scheme, authority)
+    if proxy:
+        addresses = _resolve_before(lambda: _proxy_addresses(proxy), deadline)
+    else:
+        addresses, problem = _resolve_before(lambda: check_download_host(url), deadline)
+        if problem:
+            return None, scanner_text(problem)
+
+    target = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
+    with ExitStack() as cleanup:
+        connection = _DownloadConnection(
+            proxy or (host, port),
+            addresses,
+            tls_host=host if tls else None,
+            deadline=deadline,
+            cleanup=cleanup,
+        )
+        cleanup.callback(connection.close)
+        if proxy and tls:
+            connection.set_tunnel(host, port)
+        elif proxy:
+            target = f"{parsed.scheme}://{authority}{target}"
+        connection.request("GET", target, headers=_download_headers(parsed, authority))
+        with connection.getresponse() as response:
+            return _download_body(response, url)
+
+
+def fetch_url_text(url: str, *, timeout: float = 60) -> tuple[str | None, str]:
+    """Download UTF-8 text with a single deadline and checked addresses (F7)."""
+    deadline = time.monotonic() + timeout
+    try:
+        result = _download(url, deadline)
+        _time_left(deadline)
+        return result
     except UnicodeDecodeError:
         return None, "the file is not UTF-8 text"
+    except (OSError, http.client.HTTPException, ValueError) as error:
+        if isinstance(error, TimeoutError) or time.monotonic() >= deadline:
+            return None, f"download timed out after {timeout:g} seconds"
+        return None, scanner_text(str(error).strip() or "download failed")
 
 
 # Git, hardened: the clone's own metadata is not trusted (R34)

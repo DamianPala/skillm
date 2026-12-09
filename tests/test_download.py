@@ -1,0 +1,360 @@
+"""F7: single-file downloads over real loopback connections."""
+
+import logging
+import os
+import socket
+import ssl
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from conftest import HomeEnv
+from seam import skillm
+
+_HOST = "skills.example.com"
+_TLS = Path(__file__).parent / "fixtures" / "tls"
+_BODY = b"---\nname: served\ndescription: d\n---\n"
+_LIMIT = 1024 * 1024
+
+
+class _Server(ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        # The test server has no need to reverse-resolve its loopback address.
+        self.socket.bind(self.server_address)
+        self.server_address = self.socket.getsockname()
+        self.server_name = str(self.server_address[0])
+        self.server_port = self.server_address[1]
+
+    def __init__(self, bind: str, context: ssl.SSLContext, *, tls: bool) -> None:
+        self.address_family = socket.AF_INET6 if ":" in bind else socket.AF_INET
+        self.context = context
+        self.requests: list[tuple[str, str, str | None]] = []
+        self.release = threading.Event()
+        super().__init__((bind, 0), _Handler, bind_and_activate=False)
+        try:
+            self.server_bind()
+            if tls:
+                self.socket = context.wrap_socket(self.socket, server_side=True)
+            self.server_activate()
+        except BaseException:
+            self.server_close()
+            raise
+
+    def handle_error(self, request: object, client_address: object) -> None:
+        raise
+
+
+class _Handler(BaseHTTPRequestHandler):
+    server: _Server
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+    def do_CONNECT(self) -> None:
+        self.server.requests.append((self.command, self.path, self.headers.get("Host")))
+        self.send_response(200, "Connection established")
+        self.end_headers()
+        # Act as the target inside the tunnel, so no onward connection is needed.
+        with self.server.context.wrap_socket(self.connection, server_side=True) as tunnel:
+            _Handler(tunnel, self.client_address, self.server)
+
+    def do_GET(self) -> None:
+        self.server.requests.append((self.command, self.path, self.headers.get("Host")))
+        routes = {
+            "/301.md": lambda: self._redirect(301, "/ok.md"),
+            "/302.md": lambda: self._redirect(302, "/ok.md"),
+            "/redirect.md": lambda: self._redirect(302, "http://169.254.169.254/latest/x.md"),
+            "/no-location.md": lambda: self._redirect(302, ""),
+            "/escaped.md": lambda: self._redirect(302, "/ok\t.md\x1b"),
+            "/oversize.md": self._oversize,
+            "/chunked.md": self._chunked,
+            "/exact.md": lambda: self._send(200, b"x" * _LIMIT),
+            "/invalid.md": lambda: self._send(200, b"\xff"),
+            "/slow.md": self._slow,
+        }
+        if self.path in routes:
+            routes[self.path]()
+        elif self.path in ("/ok.md", "/[one].md?key=[two]") or self.path.startswith("http://"):
+            self._send(200, _BODY)
+        else:
+            self._send(404, _BODY)
+
+    def _send(self, code: int, body: bytes) -> None:
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _redirect(self, code: int, location: str) -> None:
+        self.send_response(code)
+        if location:
+            self.send_header("Location", location)
+        self.end_headers()
+
+    def _oversize(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Length", str(_LIMIT + 1))
+        self.end_headers()
+        self.server.release.wait(3)
+
+    def _chunked(self) -> None:
+        self.send_response(200)
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        self.wfile.write(b"100000\r\n" + b"x" * _LIMIT + b"\r\n1\r\ny\r\n0\r\n\r\n")
+
+    def _slow(self) -> None:
+        self.send_response(200)
+        self.end_headers()
+        with suppress(OSError):
+            while not self.server.release.wait(0.05):
+                self.wfile.write(b"x")
+
+
+@pytest.fixture(autouse=True)
+def _clear_proxy_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in list(os.environ):
+        if name.lower().endswith("_proxy"):
+            monkeypatch.delenv(name)
+
+
+@pytest.fixture
+def tls_context(monkeypatch: pytest.MonkeyPatch) -> ssl.SSLContext:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(_TLS / "server.pem", _TLS / "server-key.pem")
+    monkeypatch.setattr(
+        skillm, "_download_ssl_context", lambda: ssl.create_default_context(cafile=_TLS / "ca.pem")
+    )
+    return context
+
+
+@contextmanager
+def _serve(
+    context: ssl.SSLContext, *, tls: bool = False, bind: str = "127.0.0.1"
+) -> Iterator[_Server]:
+    with _Server(bind, context, tls=tls) as server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.release.set()
+            server.shutdown()
+            thread.join()
+
+
+@pytest.fixture
+def pinned(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_dns(*args: object, **kwargs: object) -> None:
+        pytest.fail("tried to resolve a checked address or hostname again")
+
+    monkeypatch.setattr(socket, "getaddrinfo", no_dns)
+    monkeypatch.setattr(skillm, "check_download_host", lambda url: (["127.0.0.1"], ""))
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_f7_200_pins_the_address_and_sends_host(
+    scheme: str, pinned: None, tls_context: ssl.SSLContext
+) -> None:
+    names: list[str | None] = []
+    tls_context.set_servername_callback(lambda sock, name, context: names.append(name))
+    with _serve(tls_context, tls=scheme == "https") as server:
+        authority = f"{_HOST}:{server.server_port}"
+        assert skillm.fetch_url_text(f"{scheme}://{authority}/ok.md") == (_BODY.decode(), "")
+        assert server.requests == [("GET", "/ok.md", authority)]
+    assert names == ([_HOST] if scheme == "https" else [])
+
+
+def test_f7_https_rejects_a_certificate_for_another_hostname(
+    pinned: None, tls_context: ssl.SSLContext
+) -> None:
+    with _serve(tls_context, tls=True) as server:
+        text, error = skillm.fetch_url_text(f"https://other.example.com:{server.server_port}/ok.md")
+        assert text is None and "Hostname mismatch" in error
+        assert server.requests == []
+
+
+@pytest.mark.parametrize("code", [301, 302])
+def test_f7_redirect_names_the_destination_without_following_it(
+    code: int, pinned: None, tls_context: ssl.SSLContext
+) -> None:
+    with _serve(tls_context) as server:
+        base = f"http://{_HOST}:{server.server_port}"
+        assert skillm.fetch_url_text(f"{base}/{code}.md") == (
+            None,
+            f"redirected (HTTP {code}) to {base}/ok.md; add that URL directly",
+        )
+        assert server.requests == [("GET", f"/{code}.md", f"{_HOST}:{server.server_port}")]
+
+
+def test_f7_missing_and_escaped_locations(pinned: None, tls_context: ssl.SSLContext) -> None:
+    with _serve(tls_context) as server:
+        base = f"http://{_HOST}:{server.server_port}"
+        assert skillm.fetch_url_text(f"{base}/no-location.md") == (
+            None,
+            "redirected (HTTP 302) to another address; add that URL directly",
+        )
+        assert skillm.fetch_url_text(f"{base}/escaped.md") == (
+            None,
+            f"redirected (HTTP 302) to {base}/ok\\t.md\\x1b; add that URL directly",
+        )
+
+
+def test_f7_add_url_exits_1_on_redirect_and_saves_nothing(
+    bare_home: HomeEnv, pinned: None, tls_context: ssl.SSLContext, caplog: pytest.LogCaptureFixture
+) -> None:
+    with _serve(tls_context) as server, caplog.at_level(logging.ERROR):
+        assert skillm._add_url(f"http://{_HOST}:{server.server_port}/redirect.md") == 1
+    assert "169.254.169.254" in caplog.text
+    assert not bare_home.library.exists()
+
+
+def test_f7_real_fetch_refuses_a_loopback_server(tls_context: ssl.SSLContext) -> None:
+    with _serve(tls_context) as server:
+        text, error = skillm.fetch_url_text(f"http://127.0.0.1:{server.server_port}/ok.md")
+        assert text is None and "not a public address" in error
+        assert server.requests == []
+
+
+@pytest.mark.parametrize(
+    ("path", "message"),
+    [
+        ("missing.md", "HTTP 404"),
+        ("invalid.md", "the file is not UTF-8 text"),
+        ("oversize.md", "the file exceeds the 1 MiB download limit"),
+        ("chunked.md", "the file exceeds the 1 MiB download limit"),
+    ],
+)
+def test_f7_download_errors(
+    path: str, message: str, pinned: None, tls_context: ssl.SSLContext
+) -> None:
+    with _serve(tls_context) as server:
+        assert skillm.fetch_url_text(f"http://{_HOST}:{server.server_port}/{path}", timeout=1) == (
+            None,
+            message,
+        )
+
+
+def test_f7_exactly_one_mib_is_allowed(pinned: None, tls_context: ssl.SSLContext) -> None:
+    with _serve(tls_context) as server:
+        assert skillm.fetch_url_text(f"http://{_HOST}:{server.server_port}/exact.md") == (
+            "x" * _LIMIT,
+            "",
+        )
+
+
+def test_f7_deadline_stops_a_trickling_response(pinned: None, tls_context: ssl.SSLContext) -> None:
+    with _serve(tls_context) as server:
+        start = time.monotonic()
+        assert skillm.fetch_url_text(
+            f"http://{_HOST}:{server.server_port}/slow.md", timeout=0.5
+        ) == (None, "download timed out after 0.5 seconds")
+        assert time.monotonic() - start < 1.5
+
+
+def test_f7_ipv6_falls_back_to_the_next_checked_address(
+    pinned: None, tls_context: ssl.SSLContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect = socket.socket.connect
+    attempts: list[tuple] = []
+
+    def connect_to_checked(sock: socket.socket, address: tuple) -> None:
+        attempts.append(address)
+        if address[0] == "::1":
+            raise ConnectionRefusedError
+        connect(sock, address)
+
+    monkeypatch.setattr(socket.socket, "connect", connect_to_checked)
+    loopback = "::ffff:127.0.0.1"
+    monkeypatch.setattr(skillm, "check_download_host", lambda url: (["::1", loopback], ""))
+    with _serve(tls_context, bind=loopback) as server:
+        assert skillm.fetch_url_text(f"http://{_HOST}:{server.server_port}/ok.md") == (
+            _BODY.decode(),
+            "",
+        )
+        assert attempts == [("::1", server.server_port), (loopback, server.server_port)]
+
+
+def _unexpected_origin_check() -> None:
+    raise AssertionError("checked the origin")
+
+
+@pytest.mark.parametrize(("scheme", "variable"), [("http", "HtTp_PrOxY"), ("https", "ALL_PROXY")])
+def test_f7_proxy_routes_without_checking_the_origin(
+    scheme: str,
+    variable: str,
+    tls_context: ssl.SSLContext,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(skillm, "check_download_host", lambda url: _unexpected_origin_check())
+    with _serve(tls_context) as proxy, caplog.at_level(logging.DEBUG):
+        monkeypatch.setenv(variable, f"http://127.0.0.1:{proxy.server_port}")
+        url = f"{scheme}://{_HOST}/ok.md"
+        assert skillm.fetch_url_text(url) == (_BODY.decode(), "")
+        if scheme == "https":
+            assert proxy.requests[0][:2] == ("CONNECT", f"{_HOST}:443")
+            assert proxy.requests[1:] == [("GET", "/ok.md", _HOST)]
+        else:
+            assert proxy.requests == [("GET", url, _HOST)]
+    assert variable.lower() in caplog.text and "pinning do not apply" in caplog.text
+    assert "127.0.0.1" not in caplog.text
+
+
+def test_f7_no_proxy_uses_checked_address(
+    pinned: None,
+    tls_context: ssl.SSLContext,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with _serve(tls_context) as server, caplog.at_level(logging.DEBUG):
+        monkeypatch.setenv("http_proxy", "http://unused.invalid:3128")
+        monkeypatch.setenv("no_proxy", _HOST)
+        assert skillm.fetch_url_text(f"http://{_HOST}:{server.server_port}/ok.md") == (
+            _BODY.decode(),
+            "",
+        )
+    assert "proxy" not in caplog.text
+
+
+@pytest.mark.parametrize("proxy", ["https://proxy.invalid", "http://user:secret@proxy.invalid"])
+def test_f7_unsupported_proxy_names_the_variable_without_its_value(
+    proxy: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", proxy)
+    with caplog.at_level(logging.DEBUG):
+        text, error = skillm.fetch_url_text(f"https://{_HOST}/ok.md")
+    assert text is None and "https_proxy" in error
+    assert "https_proxy" in caplog.text and "pinning do not apply" in caplog.text
+    assert "proxy.invalid" not in error + caplog.text and "secret" not in error + caplog.text
+
+
+def test_f7_download_without_external_tools_or_url_globbing(
+    bare_home: HomeEnv,
+    pinned: None,
+    tls_context: ssl.SSLContext,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setenv("PATH", str(bare_home.bin_dir))
+    assert skillm.find_tool("curl") is None
+    with _serve(tls_context) as server, caplog.at_level(logging.DEBUG):
+        path = "/[one].md?key=[two]"
+        assert skillm.fetch_url_text(f"http://{_HOST}:{server.server_port}{path}") == (
+            _BODY.decode(),
+            "",
+        )
+        assert server.requests == [("GET", path, f"{_HOST}:{server.server_port}")]
+    assert "proxy" not in caplog.text
+
+
+def test_f7_unsupported_scheme_is_refused_before_resolving(pinned: None) -> None:
+    assert skillm.fetch_url_text("file:///SKILL.md") == (
+        None,
+        "only http and https URLs can be downloaded",
+    )
