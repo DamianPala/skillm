@@ -407,8 +407,7 @@ register_command_meta(
             "skill failed."
         ),
         exit_codes={
-            "1": "failure: a change failed, no trash command, or a library skill "
-            "needs the owner's yes (R46)",
+            "1": "failure: a change failed or a library skill needs the owner's yes (R46)",
             "2": "usage error: the decisions file or one of its entries is refused "
             "(R27d); nothing was changed",
         },
