@@ -291,30 +291,45 @@ def test_f7_ipv6_falls_back_to_the_next_checked_address(
         assert attempts == [("::1", server.server_port), (loopback, server.server_port)]
 
 
-def _unexpected_origin_check() -> None:
-    raise AssertionError("checked the origin")
-
-
 @pytest.mark.parametrize(("scheme", "variable"), [("http", "HtTp_PrOxY"), ("https", "ALL_PROXY")])
-def test_f7_proxy_routes_without_checking_the_origin(
+def test_f7_proxy_routes_after_checking_the_origin(
     scheme: str,
     variable: str,
     tls_context: ssl.SSLContext,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    monkeypatch.setattr(skillm, "check_download_host", lambda url: _unexpected_origin_check())
+    checked: list[str] = []
+
+    def check(url: str) -> tuple[list[str], str]:
+        checked.append(url)
+        return ["93.184.216.34"], ""
+
+    monkeypatch.setattr(skillm, "check_download_host", check)
     with _serve(tls_context) as proxy, caplog.at_level(logging.DEBUG):
         monkeypatch.setenv(variable, f"http://127.0.0.1:{proxy.server_port}")
         url = f"{scheme}://{_HOST}/ok.md"
         assert skillm.fetch_url_text(url) == (_BODY.decode(), "")
+        assert checked == [url]
         if scheme == "https":
             assert proxy.requests[0][:2] == ("CONNECT", f"{_HOST}:443")
             assert proxy.requests[1:] == [("GET", "/ok.md", _HOST)]
         else:
             assert proxy.requests == [("GET", url, _HOST)]
-    assert variable.lower() in caplog.text and "pinning do not apply" in caplog.text
+    assert variable.lower() in caplog.text and "pinning does not apply" in caplog.text
     assert "127.0.0.1" not in caplog.text
+
+
+def test_f7_proxy_receives_no_request_if_the_origin_is_refused(
+    tls_context: ssl.SSLContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _serve(tls_context) as proxy:
+        monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{proxy.server_port}")
+        assert skillm.fetch_url_text("http://127.0.0.1/ok.md") == (
+            None,
+            "127.0.0.1 resolves to 127.0.0.1, which is not a public address",
+        )
+        assert proxy.requests == []
 
 
 def test_f7_no_proxy_uses_checked_address(
@@ -335,13 +350,13 @@ def test_f7_no_proxy_uses_checked_address(
 
 @pytest.mark.parametrize("proxy", ["https://proxy.invalid", "http://user:secret@proxy.invalid"])
 def test_f7_unsupported_proxy_names_the_variable_without_its_value(
-    proxy: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    proxy: str, pinned: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setenv("HTTPS_PROXY", proxy)
     with caplog.at_level(logging.DEBUG):
         text, error = skillm.fetch_url_text(f"https://{_HOST}/ok.md")
     assert text is None and "https_proxy" in error
-    assert "https_proxy" in caplog.text and "pinning do not apply" in caplog.text
+    assert "https_proxy" in caplog.text and "pinning does not apply" in caplog.text
     assert "proxy.invalid" not in error + caplog.text and "secret" not in error + caplog.text
 
 

@@ -213,7 +213,7 @@ def _download_proxy(scheme: str, authority: str) -> tuple[str, int] | None:
     variable = f"{key}_proxy"
     log.debug(
         f"A proxy is set ({variable}): the proxy resolves the host, "
-        "so the address check and pinning do not apply to this download"
+        "so address pinning does not apply to this download"
     )
     try:
         proxy = urlsplit(value if "://" in value else f"http://{value}")
@@ -276,6 +276,10 @@ def _download(url: str, deadline: float) -> tuple[str | None, str]:
         return None, "only http and https URLs can be downloaded"
     if not parsed.hostname:
         return None, "the URL has no host"
+    addresses, problem = _resolve_before(lambda: check_download_host(url), deadline)
+    if problem:
+        return None, scanner_text(problem)
+
     host = parsed.hostname.encode("idna").decode("ascii")
     tls = parsed.scheme == "https"
     default_port = 443 if tls else 80
@@ -287,10 +291,6 @@ def _download(url: str, deadline: float) -> tuple[str | None, str]:
     proxy = _download_proxy(parsed.scheme, authority)
     if proxy:
         addresses = _resolve_before(lambda: _proxy_addresses(proxy), deadline)
-    else:
-        addresses, problem = _resolve_before(lambda: check_download_host(url), deadline)
-        if problem:
-            return None, scanner_text(problem)
 
     target = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
     with ExitStack() as cleanup:

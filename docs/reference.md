@@ -43,8 +43,8 @@ Install folders and shelves always point to the vetted copy, so a manual `git pu
 `skillm` downloads single-file HTTP/HTTPS `.md` URLs itself with a 60-second deadline and a 1 MiB size cap.
 Redirects are never followed.
 Instead, `skillm` fails and prints the redirect target so you can add it directly.
-For direct downloads, `skillm` connects only to the public IP addresses it checked.
-When an HTTP proxy applies (`http_proxy`, `https_proxy`, or `all_proxy`, subject to `no_proxy`), the proxy resolves the host.
+`skillm` checks that the host resolves to public IP addresses before every download and pins direct connections to those addresses.
+When an HTTP proxy applies (`http_proxy`, `https_proxy`, or `all_proxy`, subject to `no_proxy`), the proxy resolves the host independently.
 
 `skillm update` fetches git library clones with hooks, submodules, tags, and `file`/`ext` protocols disabled.
 It refuses any clone whose `.git` is a link or gitfile, or whose config holds unexpected keys.
