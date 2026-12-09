@@ -13,6 +13,8 @@ import send2trash.plat_other as freedesktop_trash
 import seam
 from conftest import write_skill
 from seam import skillm
+from skillm import app as app_module
+from skillm.backend import trash as trash_module
 
 
 class TestSpecHomeFixture:
@@ -100,7 +102,7 @@ class TestTrash:
     def test_send2trash_moves_a_folder_into_the_fake_system_trash(self, spec_home):
         """R27b: the package moves a folder and writes its trash metadata."""
         victim = spec_home.sources / "gamma"
-        assert skillm.trash_path(victim)
+        assert trash_module.trash_path(victim)
         assert not victim.exists()
         trashed = spec_home.trashed_file(victim)
         assert trashed is not None
@@ -113,7 +115,7 @@ class TestTrash:
         real_trash = freedesktop_trash.HOMETRASH_B
         monkeypatch.setattr(freedesktop_trash, "HOMETRASH_B", b"/nonexistent/.local/share/Trash")
         with pytest.raises(pytest.fail.Exception, match="the home trash is /nonexistent"):
-            skillm.trash_path(victim)
+            trash_module.trash_path(victim)
         monkeypatch.setattr(freedesktop_trash, "HOMETRASH_B", real_trash)
         real_lstat = os.lstat
 
@@ -125,7 +127,7 @@ class TestTrash:
 
         monkeypatch.setattr(os, "lstat", other_device)
         with pytest.raises(pytest.fail.Exception, match="another filesystem"):
-            skillm.trash_path(victim)
+            trash_module.trash_path(victim)
         assert (victim / "SKILL.md").is_file()
         assert spec_home.trashed_sources() == []
 
@@ -144,7 +146,7 @@ class TestTrash:
         link.symlink_to(target, target_is_directory=True)
 
         try:
-            assert skillm.trash_path(link)
+            assert trash_module.trash_path(link)
 
             assert not os.path.lexists(link)
             assert stat.S_IMODE(target.stat().st_mode) == 0o555
@@ -161,7 +163,7 @@ class TestTrash:
         link = spec_home.sources / "dangling"
         link.symlink_to(spec_home.home / "missing", target_is_directory=True)
 
-        assert skillm.trash_path(link)
+        assert trash_module.trash_path(link)
 
         assert not os.path.lexists(link)
         assert spec_home.trashed_sources() == []
@@ -232,7 +234,7 @@ class TestParserRegistry:
 
     def test_each_command_has_a_handler(self, monkeypatch):
         monkeypatch.setattr(skillm, "cmd_doctor", lambda: 37)
-        assert skillm.main(["doctor"]) == 37
+        assert app_module.main(["doctor"]) == 37
 
 
 class TestRouterRemoved:
@@ -247,11 +249,14 @@ class TestRouterRemoved:
         assert "router" not in spec_home.run("--help").stdout.lower()
 
     def test_no_router_symbols(self):
-        assert not hasattr(skillm, "cmd_router")
-        assert not [n for n in dir(skillm) if n.startswith("ROUTER_")]
+        modules = seam.modules()
+        assert not any(hasattr(module, "cmd_router") for module in modules)
+        assert not [
+            name for module in modules for name in vars(module) if name.startswith("ROUTER_")
+        ]
 
     def test_main_takes_an_argv_in_process(self, spec_home, capsys):
-        assert skillm.main(["list", "gamma"]) == 0
+        assert app_module.main(["list", "gamma"]) == 0
         assert "gamma" in capsys.readouterr().out
 
 

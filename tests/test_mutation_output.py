@@ -6,8 +6,9 @@ import pytest
 import send2trash
 
 from conftest import write_skill
-from seam import skillm
+from skillm import app as app_module
 from skillm.commands import actions
+from skillm.core import errors as errors_module
 from skillm.core.errors import COMMAND_META
 from test_apply_update import (
     IN,
@@ -234,9 +235,9 @@ def test_apply_reports_a_new_rescue_when_trash_fails(own, where, monkeypatch, ca
 
     monkeypatch.setattr(send2trash, "send2trash", fail)
     path = decisions(own, {"solo": {"decision": LI}})
-    skillm.set_run_context(skillm.RunContext(json_output=True))
+    errors_module.set_run_context(errors_module.RunContext(json_output=True))
     for changed in (True, False):
-        assert skillm.cmd_apply(file=path, go=True, eu=False, confirm=False) == 1
+        assert actions.cmd_apply(file=path, go=True, eu=False, confirm=False) == 1
         assert_real(json.loads(capsys.readouterr().out), changed=changed)
         assert folder.is_dir()
         assert (own.skillm_dir / "rescued" / "solo" / "SKILL.md").is_file()
@@ -254,7 +255,7 @@ def test_apply_reports_release_as_the_only_change(home, gate, monkeypatch, capsy
         return run_apply(items, options)
 
     monkeypatch.setattr(actions, "run_apply", remove_links_before_execution)
-    assert skillm.main(["apply", file, "--go", "--json"]) == 0
+    assert app_module.main(["apply", file, "--go", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["results"][0]["links"] == []
     assert_real(data, changed=True)

@@ -6,7 +6,9 @@ from typing import Any
 
 import pytest
 
-from seam import skillm
+from skillm.commands import click_tree as click_tree_module
+from skillm.core import errors as errors_module
+from skillm.core import output as output_module
 from test_cli_standard import last_stderr_object
 
 JSON_COMMANDS = (
@@ -45,13 +47,13 @@ class TestDeclaredDefaults:
         }
 
     def test_the_default_follows_the_declaration(self, monkeypatch):
-        monkeypatch.setattr(skillm.sys.stdout, "isatty", lambda: False, raising=False)
+        monkeypatch.setattr(output_module.sys.stdout, "isatty", lambda: False, raising=False)
         for name in JSON_COMMANDS:
-            assert skillm._json_by_default(name), name
+            assert click_tree_module._json_by_default(name), name
         for name in ("path", "no-such-command"):
-            assert not skillm._json_by_default(name), name
-        monkeypatch.setattr(skillm.sys.stdout, "isatty", lambda: True, raising=False)
-        assert not skillm._json_by_default("install")
+            assert not click_tree_module._json_by_default(name), name
+        monkeypatch.setattr(output_module.sys.stdout, "isatty", lambda: True, raising=False)
+        assert not click_tree_module._json_by_default("install")
 
 
 class TestActionCommandsPrintJsonInAPipe:
@@ -96,7 +98,7 @@ class TestARefusalStaysReadableInJson:
         error = last_stderr_object(result.stderr)["error"]
         assert error["kind"] == "confirmation_required"
         assert error["action"] == "user"
-        assert skillm.ASK_OWNER_LINE in error["hint"]
+        assert errors_module.ASK_OWNER_LINE in error["hint"]
         assert "next" not in error  # a refusal never hands over the consent
         assert error["context"]["would_change"] and error["context"]["cost"]
         assert "delta" in error["message"]
