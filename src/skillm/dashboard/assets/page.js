@@ -908,7 +908,6 @@ function build() {
     for (const w of data.warnings) list.append(el('li', '', w));
     app.append(list);
   }
-  if (!data.trash_available) app.append(el('p', 'small warnings', 'No trash-put command: moves that send a real folder to the trash are refused.'));
   const holder = el('div');
   holder.id = 'table';
   const empty = el('p', 'empty', 'No skill matches.');

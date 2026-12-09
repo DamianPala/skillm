@@ -989,7 +989,7 @@ class TestDoctorShelves:
         note = next(i for i in items if i["code"] == "unknown_shelf")
         assert code == 0 and note["severity"] == "note"
         assert note["skill"] == "shelf-experiment" and note["folder"] == str(old)
-        assert note["fix"] is None and "trash" in note["message"]
+        assert note["fix"] is None and "agents still list it" in note["message"]
 
     def test_an_unreadable_shelf_state_is_one_problem(self, spec_home):
         spec_home.skillm_dir.mkdir(parents=True, exist_ok=True)

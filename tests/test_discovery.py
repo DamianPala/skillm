@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import send2trash
 
 from conftest import HomeEnv, write_skill
 from seam import skillm
@@ -211,7 +212,7 @@ class TestAddLocal:
         repo = write_skill(tmp_path / "mine" / "sk", "sk", "d").parent
         assert skillm.cmd_add(source=str(repo), force=False) == 0
         assert skillm.cmd_add(source=str(repo), force=False) == 1
-        assert bare_home.trash_calls() == []
+        assert bare_home.trashed_sources() == []
 
     def test_force_replaces_through_the_trash(self, bare_home: HomeEnv, tmp_path: Path):
         old = write_skill(tmp_path / "a" / "mine" / "sk", "sk", "d").parent
@@ -220,21 +221,13 @@ class TestAddLocal:
         assert skillm.cmd_add(source=str(new), force=True) == 0
         link = bare_home.sources / "mine"
         assert link.resolve() == new.resolve()
-        assert bare_home.trash_calls() == [["--", str(link)]]
+        assert bare_home.trashed_sources() == [link]
 
     def test_force_over_a_real_folder_trashes_it_whole(self, bare_home: HomeEnv, tmp_path: Path):
         write_skill(bare_home.sources / "mine" / "sk", "sk", "real")
         repo = write_skill(tmp_path / "mine" / "sk", "sk", "d").parent
         assert skillm.cmd_add(source=str(repo), force=True) == 0
         assert (bare_home.trash / "mine" / "sk" / "SKILL.md").is_file()
-
-    def test_force_without_trash_command_changes_nothing(self, bare_home: HomeEnv, tmp_path: Path):
-        write_skill(bare_home.sources / "mine" / "sk", "sk", "real")
-        (bare_home.bin_dir / "trash-put").unlink()
-        os.environ["PATH"] = str(bare_home.bin_dir)
-        repo = write_skill(tmp_path / "mine" / "sk", "sk", "d").parent
-        assert skillm.cmd_add(source=str(repo), force=True) == 1
-        assert (bare_home.sources / "mine" / "sk" / "SKILL.md").is_file()
 
     def test_not_a_directory(self, bare_home: HomeEnv, tmp_path: Path):
         assert skillm.cmd_add(source=str(tmp_path / "nope"), force=False) == 1
@@ -408,7 +401,7 @@ class TestRemove:
         _link(spec_home.home / ".agents" / "skills" / "delta", vetted)
         assert _remove("lib") == 1
         assert (spec_home.library / "lib" / "delta").is_dir()
-        assert spec_home.trash_calls() == []
+        assert spec_home.trashed_sources() == []
 
     def test_names_the_skill_in_the_refusal(self, spec_home: HomeEnv):
         vetted = _vetted_copy(spec_home, "lib", "delta")
@@ -465,7 +458,7 @@ class TestRemove:
         target_dir = spec_home.sources / "own"
         assert _remove("own") == 0
         assert not target_dir.exists()
-        assert spec_home.trash_calls() == [["--", str(target_dir)]]
+        assert spec_home.trashed_sources() == [target_dir]
 
     def test_a_clone_goes_to_the_trash_and_its_vetted_copy_and_lock_entries_go(
         self, spec_home: HomeEnv
@@ -520,20 +513,41 @@ class TestRemove:
             ("remove", "epsilon"),
         ]
 
-    def test_without_trash_command_nothing_changes(self, spec_home: HomeEnv):
-        (spec_home.bin_dir / "trash-put").unlink()
-        os.environ["PATH"] = str(spec_home.bin_dir)
-        assert _remove("lib") == 1
-        assert (spec_home.library / "lib" / "delta").is_dir()
-        assert not (spec_home.skillm_dir / "actions.jsonl").exists()
-
     def test_never_deletes_for_good_when_the_trash_fails(
         self, spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
     ):
-        stub = spec_home.bin_dir / "trash-put"
-        stub.write_text("#!/bin/sh\nexit 1\n")
+        """R27b: a failed Send2Trash call leaves the clone in place."""
+
+        def fail(_path: str) -> None:
+            raise OSError("trash is unavailable")
+
+        monkeypatch.setattr(send2trash, "send2trash", fail)
         assert _remove("lib") == 1
         assert (spec_home.library / "lib" / "delta").is_dir()
+        assert spec_home.trashed_sources() == []
+
+    def test_trash_failure_logs_one_control_escaped_line(
+        self,
+        spec_home: HomeEnv,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ):
+        """R27b: failures name the shortened path and escaped error on one line."""
+
+        def fail(_path: str) -> None:
+            raise OSError("trash unavailable\n\x1b")
+
+        monkeypatch.setattr(send2trash, "send2trash", fail)
+        target = spec_home.home / "bad\npath"
+        with caplog.at_level(logging.ERROR, logger="skillm.core.output"):
+            assert not skillm.trash_path(target)
+        errors = [
+            record.getMessage() for record in caplog.records if record.name == "skillm.core.output"
+        ]
+        assert len(errors) == 1
+        assert "~/bad\\npath" in errors[0]
+        assert "trash unavailable\\n\\x1b" in errors[0]
+        assert "\n" not in errors[0]
 
     def test_unknown_and_unsafe_names(self, spec_home: HomeEnv):
         assert _remove("no-such") == 1

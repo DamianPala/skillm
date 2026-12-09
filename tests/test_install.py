@@ -481,7 +481,7 @@ class TestRemoveSeesProjectInstalls:
         refused = spec_home.run("remove", "own", cwd=project_b)
         assert refused.returncode == 1
         assert (spec_home.sources / "own").is_dir()
-        assert spec_home.trash_calls() == []
+        assert spec_home.trashed_sources() == []
 
     def test_after_the_uninstall_the_remove_goes_through(self, spec_home: HomeEnv):
         project_a = _project(spec_home, "proj-a")

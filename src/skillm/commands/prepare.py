@@ -1,10 +1,8 @@
 import logging
 from pathlib import Path
 
-from skillm.backend.apply import apply_trash_problem
 from skillm.backend.discovery import managed_folder_problems
 from skillm.backend.fsutil import _resolve_path
-from skillm.backend.library import library_trash_problem
 from skillm.backend.migration import _refuse_unsafe_managed_folders, migrate_old_layout
 from skillm.backend.paths import set_sources_dir
 from skillm.core.errors import (
@@ -38,8 +36,6 @@ def prepare_command(
             raise CliError(KIND_OPERATION_FAILED, f"{command}: {err}") from err
     if writes and _refuse_unsafe_managed_folders():
         return 1
-    if command == "apply" and go and (problem := apply_trash_problem()):
-        raise problem  # R27b, R41: before the migration moves anything
     # R48: only a command that writes moves old folders.
     # A preview (--dry-run) writes nothing, the migration included.
     if writes and migrate_old_layout(dry_run=run_context().dry_run):
@@ -55,7 +51,5 @@ def _prepare_library_command(command: str) -> int:
             f"Refusing to write: {problems[0]}. Resolve it by hand.",
             context={"problems": problems},
         )
-    if command == "remove" and (problem := library_trash_problem("remove")):
-        raise problem  # R27b: before the migration moves anything
     # The command applies the migration only after its own read-only checks pass.
     return migrate_old_layout(dry_run=True, structured=True)

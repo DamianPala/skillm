@@ -48,7 +48,6 @@ from skillm.backend.scan.rule import (
 )
 from skillm.backend.shelf_state import ShelfState, _single_line
 from skillm.backend.shelves import _expected_target, unshelve_skill
-from skillm.backend.trash import trash_available
 from skillm.backend.usage.progress import Progress
 from skillm.backend.vetted import check_vetted_copy, vetted_path
 from skillm.core.errors import KIND_NOT_FOUND, KIND_OPERATION_FAILED, CliError
@@ -118,7 +117,6 @@ def skills_page_data(eu: bool = False, progress: Progress | None = None) -> dict
         "warnings": document["warnings"],
         "filters": _skill_filters(rows),
         "topics": shelf_topics(),
-        "trash_available": trash_available(),
         "scan_endpoint": EU_BASE_URL if eu else GLOBAL_BASE_URL,
     }
 

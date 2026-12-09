@@ -1,9 +1,9 @@
 """R5a and R4c: mutation outcomes and R46 confirmation in structured CLI results."""
 
 import json
-import sys
 
 import pytest
+import send2trash
 
 from conftest import write_skill
 from seam import skillm
@@ -222,17 +222,22 @@ def test_apply_preview_keeps_targets_for_other_decisions(home):
 
 
 @pytest.mark.parametrize("where", ["install_folder", "leftover"])
-def test_apply_reports_a_new_rescue_when_trash_fails(own, where):
+def test_apply_reports_a_new_rescue_when_trash_fails(own, where, monkeypatch, capsys):
     """R27b, R5a: the rescue survives a failed removal, including on retries."""
     if where == "leftover":
         folder = write_skill(own.home / ".codex" / "skills" / "solo", "solo", "Old solo")
     else:
         folder = real_folder(own, "solo")
-    (own.bin_dir / "trash-put").write_text(f"#!{sys.executable}\nraise SystemExit(1)\n")
+
+    def fail(_path: str) -> None:
+        raise OSError("trash is unavailable")
+
+    monkeypatch.setattr(send2trash, "send2trash", fail)
+    path = decisions(own, {"solo": {"decision": LI}})
+    skillm.set_run_context(skillm.RunContext(json_output=True))
     for changed in (True, False):
-        call = apply_args(own, {"solo": {"decision": LI}}, "--go", "--json")
-        assert call.returncode == 1
-        assert_real(json.loads(call.stdout), changed=changed)
+        assert skillm.cmd_apply(file=path, go=True, eu=False, confirm=False) == 1
+        assert_real(json.loads(capsys.readouterr().out), changed=changed)
         assert folder.is_dir()
         assert (own.skillm_dir / "rescued" / "solo" / "SKILL.md").is_file()
 
@@ -267,7 +272,7 @@ def test_apply_reports_a_rescue_and_trash_as_a_change(own, where):
     preview = result(apply_args(own, skills, "--go", "--json", "--dry-run"))
     actual = result(apply_args(own, skills, "--go", "--json"))
     assert_preview(preview, [f"solo: {c['text']}" for c in actual["plan"][0]["changes"]])
-    assert own.trash_calls()
+    assert own.trashed_sources()
     assert_real(actual, changed=True)
     assert_real(result(apply_args(own, skills, "--go", "--json")), changed=False)
 

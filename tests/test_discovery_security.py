@@ -150,7 +150,7 @@ class TestRemoveLinks:
         write_skill(clone / "hello", "goodbye", "d")  # a later pull renames it
         assert _remove("evil") == 1
         assert (clone / "hello").is_dir()
-        assert bare_home.trash_calls() == []
+        assert bare_home.trashed_sources() == []
 
     @pytest.mark.parametrize("name", ["../hello", "hello/../../x", "a\nb", "skills"])
     def test_an_unsafe_frontmatter_name_does_not_hide_it_either(
@@ -809,16 +809,6 @@ class TestRound2Remove:
         _link(bare_home.home / ".agents" / "skills" / "gone", clone / "missing")
         assert _remove("lib") == 1
 
-    def test_remove_checks_the_trash_before_the_migration(self, bare_home: HomeEnv):
-        old = _old_library(bare_home)
-        (bare_home.bin_dir / "trash-put").unlink()
-        bare_home.env["PATH"] = str(bare_home.bin_dir)
-        result = bare_home.run("remove", "lib")
-        assert result.returncode == 1
-        assert "trash-put" in result.stderr
-        assert (old / "lib" / "delta").is_dir()
-        assert not bare_home.skillm_dir.exists()
-
 
 class TestRound2Git:
     def test_injected_git_settings_never_reach_the_clone(
@@ -929,7 +919,7 @@ class TestRound2ManagedFolders:
         assert result.returncode == 1
         assert "Refusing to write" in result.stderr
         assert (store / "x" / "delta" / "SKILL.md").is_file()
-        assert bare_home.trash_calls() == []
+        assert bare_home.trashed_sources() == []
 
     def test_a_linked_clone_root_refuses_writing(self, bare_home: HomeEnv):
         outside = write_skill(bare_home.home / "elsewhere" / "s", "s", "d").parent

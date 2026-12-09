@@ -43,7 +43,7 @@ class TestSpecHomeFixture:
         assert bare_home.env["PATH"].startswith(str(bare_home.bin_dir))
 
 
-class TestStubs:
+class TestStubTools:
     def _run(self, spec_home, *argv):
         return subprocess.run(list(argv), env=spec_home.env, capture_output=True, text=True)
 
@@ -91,13 +91,17 @@ class TestStubs:
         empty.mkdir()
         assert self._run(spec_home, "skilljudge", "hash", str(empty)).returncode == 4
 
-    def test_trash_put_records_and_moves(self, spec_home):
+
+class TestTrash:
+    def test_send2trash_moves_a_folder_into_the_fake_system_trash(self, spec_home):
+        """R27b: the package moves a folder and writes its trash metadata."""
         victim = spec_home.sources / "gamma"
-        result = self._run(spec_home, "trash-put", str(victim))
-        assert result.returncode == 0
+        assert skillm.trash_path(victim)
         assert not victim.exists()
-        assert (spec_home.trash / "gamma" / "SKILL.md").is_file()
-        assert spec_home.trash_calls() == [[str(victim)]]
+        trashed = spec_home.trashed_file(victim)
+        assert trashed is not None
+        assert (trashed / "SKILL.md").is_file()
+        assert (spec_home.trash_info / f"{trashed.name}.trashinfo").is_file()
 
 
 class TestRunner:

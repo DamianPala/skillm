@@ -373,7 +373,7 @@ from skillm.app import main
 assert main({argv!r}) == 0
 roots = {{name.split(".")[0] for name in sys.modules.keys() - startup_modules}}
 third_party = roots - sys.stdlib_module_names - {{"__main__", "skillm"}}
-assert third_party <= {{"click", "colorama"}}, third_party
+assert third_party <= {{"click", "colorama", "send2trash"}}, third_party
 assert not any(name == "skillm.dashboard" or name.startswith("skillm.dashboard.")
                for name in sys.modules)
 """

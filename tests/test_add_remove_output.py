@@ -4,12 +4,16 @@ import json
 from pathlib import Path
 
 import pytest
+import send2trash
 
-from conftest import HomeEnv, _git, _write_stub, write_skill
+from conftest import HomeEnv, _git, write_skill
 from seam import skillm
 from skillm.core.errors import COMMAND_META
 from test_cli_standard import conforms, last_stderr_object
 from test_mutation_output import assert_preview, assert_real, result
+
+# Send2Trash's reason, on one line with its control characters escaped.
+TRASH_REASON = "to the trash: trash refused\\x1b[31m\\nby a test"
 
 
 def home_bytes(env: HomeEnv) -> dict[Path, bytes | str | int]:
@@ -53,14 +57,14 @@ def test_add_local_r4_r4c_r5a(bare_home: HomeEnv, force: bool):
     before = home_bytes(bare_home)
     preview = result(bare_home.run(*args, "--dry-run"))
     assert home_bytes(bare_home) == before
-    assert bare_home.trash_calls() == []
+    assert bare_home.trashed_sources() == []
     actual = result(bare_home.run(*args))
     assert_add_pair(preview, actual, str(source), "local", entry)
     assert actual["skills"] == ["alpha"]
     assert entry.resolve() == source
     if force:
         assert preview["replaced"] == actual["replaced"] == actual["entry"]
-        assert bare_home.trash_calls() == [["--", str(entry)]]
+        assert bare_home.trashed_sources() == [entry]
         assert (bare_home.trash / "own" / "SKILL.md").is_file()
     else:
         assert "replaced" not in preview and "replaced" not in actual
@@ -115,7 +119,7 @@ def test_remove_r50_r4c_r5a(spec_home: HomeEnv, name: str):
     before = home_bytes(spec_home)
     preview = library_document("remove", result(spec_home.run(*args, "--dry-run")))
     assert home_bytes(spec_home) == before
-    assert spec_home.trash_calls() == []
+    assert spec_home.trashed_sources() == []
     actual = library_document("remove", result(spec_home.run(*args)))
     assert_real(actual, changed=True)
     assert_preview(preview, [*actual["trashed"], *actual["vetted_copies"], *actual["lock_entries"]])
@@ -124,7 +128,7 @@ def test_remove_r50_r4c_r5a(spec_home: HomeEnv, name: str):
         assert document["trashed"] == [str(entry)]
         assert document["vetted_copies"] == vetted
         assert document["lock_entries"] == keys
-    assert spec_home.trash_calls() == [["--", str(entry)]]
+    assert spec_home.trashed_sources() == [entry]
     assert not entry.exists()
     if name == "lib":
         assert not copy.exists()
@@ -142,7 +146,7 @@ def refusal_pair(home: HomeEnv, args: tuple[str, ...], kind: str, code: int) -> 
     assert error["kind"] == kind
     assert "completed" not in error.get("context", {})
     assert home_bytes(home) == before
-    assert home.trash_calls() == []
+    assert home.trashed_sources() == []
     return error
 
 
@@ -191,17 +195,6 @@ def test_remove_legacy_entry_preview_names_the_post_migration_target_r48_r50(bar
     assert actual["trashed"] == [str(bare_home.library / "lib")]
 
 
-@pytest.mark.parametrize("command", ["add", "remove"])
-def test_missing_trash_is_a_refusal_in_both_modes_r27b_r4b(spec_home: HomeEnv, command: str):
-    (spec_home.bin_dir / "trash-put").unlink()
-    spec_home.env["PATH"] = str(spec_home.bin_dir)
-    args = ("add", "https://example.invalid/team/lib.git", "--force")
-    if command == "remove":
-        args = ("remove", "lib")
-    error = refusal_pair(spec_home, args, "precondition_failed", 1)
-    assert "trash-put" in error["message"]
-
-
 @pytest.mark.parametrize("kind", ["git", "url"])
 def test_force_add_reports_the_old_entry_when_fetch_fails_f4b(
     spec_home: HomeEnv, monkeypatch, capsys, kind: str
@@ -223,7 +216,7 @@ def test_force_add_reports_the_old_entry_when_fetch_fails_f4b(
     error = last_stderr_object(output.err)["error"]
     assert error["kind"] == "operation_failed"
     assert error["context"]["completed"] == [str(entry)]
-    assert spec_home.trash_calls() == [["--", str(entry)]]
+    assert spec_home.trashed_sources() == [entry]
     assert (spec_home.trash / name / "delta" / "SKILL.md").is_file()
     assert not entry.exists()
 
@@ -239,44 +232,43 @@ def clone_extras(spec_home: HomeEnv) -> tuple[Path, Path]:
 
 
 @pytest.fixture
-def failing_trash(spec_home: HomeEnv) -> None:
-    _write_stub(
-        spec_home.bin_dir,
-        "trash-put",
-        "#!{python}\nprint('output from trash-put')\nraise SystemExit(1)\n",
-    )
+def failing_trash(spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(_path: str) -> None:
+        raise OSError("trash refused\x1b[31m\nby a test")
+
+    monkeypatch.setattr(send2trash, "send2trash", refuse)
 
 
 def test_remove_reports_dropped_extras_when_trash_fails_f4b(
-    spec_home: HomeEnv, clone_extras: tuple[Path, Path], failing_trash: None
+    spec_home: HomeEnv, clone_extras: tuple[Path, Path], failing_trash: None, capsys
 ):
     copy, lock = clone_extras
-    result = spec_home.run("remove", "lib", "--json")
-    assert result.returncode == 1
-    assert result.stdout == ""
-    error = last_stderr_object(result.stderr)["error"]
+    assert skillm.main(["remove", "lib", "--json"]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    error = last_stderr_object(output.err)["error"]
     assert error["kind"] == "operation_failed"
     assert error["context"]["completed"] == [str(copy), "lib/delta"]
-    assert len(result.stderr.splitlines()) == 1
-    assert "trash-put failed for" in error["message"]
+    assert len(output.err.splitlines()) == 1
+    assert error["message"].endswith(TRASH_REASON)
     assert not copy.exists()
     assert json.loads(lock.read_text())["skills"] == {}
     assert (spec_home.library / "lib").is_dir()
 
 
 def test_add_trash_failure_emits_one_error_without_completed_f4b(
-    spec_home: HomeEnv, failing_trash: None
+    spec_home: HomeEnv, failing_trash: None, capsys
 ):
     source = write_skill(spec_home.home / "own", "new", "replacement")
     before = home_bytes(spec_home)
-    result = spec_home.run("add", str(source), "--force", "--json")
-    assert result.returncode == 1
-    assert result.stdout == ""
-    error = last_stderr_object(result.stderr)["error"]
+    assert skillm.main(["add", str(source), "--force", "--json"]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    error = last_stderr_object(output.err)["error"]
     assert error["kind"] == "operation_failed"
     assert "completed" not in error.get("context", {})
-    assert "trash-put failed for" in error["message"]
-    assert result.stderr.count("trash-put failed for") == 1
+    assert error["message"].endswith(TRASH_REASON)
+    assert output.err.count("trash refused") == 1
     assert home_bytes(spec_home) == before
 
 
@@ -300,7 +292,7 @@ def test_remove_reports_the_trashed_clone_when_the_action_log_fails_f4b(
     assert not copy.exists()
     assert json.loads(lock.read_text())["skills"] == {}
     assert not entry.exists()
-    assert spec_home.trash_calls() == [["--", str(entry)]]
+    assert spec_home.trashed_sources() == [entry]
 
 
 def test_remove_reports_dropped_copies_when_saving_the_lock_fails_f4b(
@@ -323,4 +315,4 @@ def test_remove_reports_dropped_copies_when_saving_the_lock_fails_f4b(
     assert not copy.exists()
     assert lock.read_bytes() == before
     assert (spec_home.library / "lib").is_dir()
-    assert spec_home.trash_calls() == []
+    assert spec_home.trashed_sources() == []

@@ -22,7 +22,6 @@ from skillm.backend.scan.gate import _CHANGE_STEPS, ChangeSteps
 from skillm.backend.scan.rule import EU_BASE_URL, GLOBAL_BASE_URL
 from skillm.backend.shelf_state import ShelfState, _single_line, load_shelf_state
 from skillm.backend.shelves import _expected_target
-from skillm.backend.trash import trash_available
 from skillm.backend.usage.progress import Progress
 from skillm.backend.usage.readers import UsageData, usage_collect
 from skillm.dashboard.changes import (
@@ -159,7 +158,6 @@ class DashboardApp:
         with self._cache_lock:
             self.listing_reads = reads
         document["listing"] = listing_document(rows, reads)
-        document["trash_available"] = trash_available()
         document["scan_endpoint"] = EU_BASE_URL if self.eu else GLOBAL_BASE_URL
         return document
 

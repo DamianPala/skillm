@@ -26,7 +26,6 @@ from skillm.backend.library import (
     _uninstall_one,
     _vetted_skills_of,
     execute_add,
-    library_trash_problem,
     plan_add,
     skills_in_folder,
 )
@@ -67,7 +66,7 @@ from skillm.backend.scan.release import (
 )
 from skillm.backend.shelf_state import ShelveRequest
 from skillm.backend.shelves import shelve_skill, unshelve_skill
-from skillm.backend.trash import trash_path
+from skillm.backend.trash import trash_problem
 from skillm.backend.update import (
     SKILL_KEPT,
     _clone_lines,
@@ -215,8 +214,8 @@ def _finish_removal(
         dropped, keys = _drop_clone_extras(entry.name, completed) if is_clone else ([], [])
     except (CopyError, LockFileError, OSError) as err:
         raise CliError(KIND_OPERATION_FAILED, f"remove: {err}; the clone is kept") from err
-    if not trash_path(entry, quiet=True):
-        raise CliError(KIND_OPERATION_FAILED, f"trash-put failed for {home_short(entry)}")
+    if problem := trash_problem(entry):
+        raise CliError(KIND_OPERATION_FAILED, problem)
     completed.append(str(entry))
     for skill_name in names:
         append_action_log("remove", skill_name, entry.parent, entry)
@@ -230,8 +229,6 @@ def _plan_removal(name: str) -> tuple[Path, bool, list[str], list[str]]:
     if not found:
         raise CliError(KIND_NOT_FOUND, f"'{name}' not found in the sources folder or the library")
     entry, _, is_clone = found
-    if problem := library_trash_problem("remove"):
-        raise problem
     paths = get_paths()
     target = paths.library / name if is_clone else entry
     roots = _removal_roots(entry, paths.vetted / name if is_clone else None)

@@ -1,42 +1,30 @@
 import os
 import stat
-import subprocess
 from pathlib import Path
 
+import send2trash
+
 from skillm.backend.paths import get_paths, home_short
-from skillm.backend.tools import find_tool
-from skillm.core.output import log
-
-# --- Trash and folder names ---
+from skillm.core.output import log, scanner_text
 
 
-def trash_available() -> bool:
-    return find_tool("trash-put") is not None
+def trash_problem(path: Path) -> str | None:
+    """Send a file, folder or link to the trash; None on success, else the failure
+    on one escaped line, so the caller reports it once. Never deletes for good (R27b)."""
+    try:
+        send2trash.send2trash(str(path))
+    except Exception as err:
+        reason = scanner_text(str(err) or type(err).__name__)
+        return f"could not send {scanner_text(home_short(path))} to the trash: {reason}"
+    return None
 
 
-def require_trash(action: str) -> bool:
-    """Log the refusal and return False when there is no trash command (R27b, R41)."""
-    if trash_available():
-        return True
-    log.error(
-        f"{action}: no 'trash-put' command found, so nothing was changed. "
-        "Install trash-cli (it keeps removed folders restorable)."
-    )
-    return False
-
-
-def trash_path(path: Path, *, quiet: bool = False) -> bool:
-    """Trash a path (R27b). In quiet mode the caller owns the error and output."""
-    exe = find_tool("trash-put")  # never one in the current directory
-    if exe is None:
-        if not quiet:
-            log.error(f"no 'trash-put' command found, so {home_short(path)} stays")
-        return False
-    output = subprocess.DEVNULL if quiet else None
-    result = subprocess.run([exe, "--", str(path)], check=False, stdout=output, stderr=output)
-    if result.returncode != 0 and not quiet:
-        log.error(f"trash-put failed for {home_short(path)}")
-    return result.returncode == 0
+def trash_path(path: Path) -> bool:
+    """`trash_problem` that logs the failure and returns whether the path went."""
+    problem = trash_problem(path)
+    if problem is not None:
+        log.error(problem)
+    return problem is None
 
 
 def link_free_problem(path: Path, home: Path) -> str | None:

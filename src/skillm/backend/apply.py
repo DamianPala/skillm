@@ -40,7 +40,7 @@ from skillm.backend.shelves import (
     shelve_skill,
     unshelve_skill,
 )
-from skillm.backend.trash import link_free_problem, trash_available, trash_path
+from skillm.backend.trash import link_free_problem, trash_path
 from skillm.backend.update import _tree_digest
 from skillm.backend.usage.readers import SHELF_PREFIX
 from skillm.core.errors import (
@@ -490,9 +490,7 @@ def _rescue_copy(name: str, entry: Path) -> tuple[Path | None, CliError | None, 
 def _trash_entry(name: str, entry: Path, *, action: str, notes: list[str]) -> CliError | None:
     """Send a folder or link to the trash and log it (R26a)."""
     if not trash_path(entry):
-        return CliError(
-            KIND_OPERATION_FAILED, f"'{name}': trash-put failed for {home_short(entry)}"
-        )
+        return CliError(KIND_OPERATION_FAILED, f"'{name}': trash failed for {home_short(entry)}")
     notes.append(f"sent {home_short(entry)} to the trash")
     problem = _log_change(action, name, entry.parent, entry)
     if problem:
@@ -714,23 +712,10 @@ def _apply_release_targets(item: ApplyItem) -> list[str]:
     return release_vetted_targets(name, removing)
 
 
-def apply_trash_problem() -> CliError | None:
-    if not trash_available():
-        return CliError(
-            KIND_PRECONDITION_FAILED,
-            "apply --go needs the 'trash-put' command, so nothing was changed",
-            hint="Install trash-cli: it keeps removed folders restorable",
-        )
-    return None
-
-
 def run_apply(items: list[ApplyItem], options: ApplyOptions) -> list[SkillResult] | CliError:
     """Make the planned changes, one decision after another; a decision that fails
-    does not stop the others (R27). Before any change: the trash command (R27b), the
-    managed folders, and the owner's yes for the library skills it scans (R46)."""
-    problem = apply_trash_problem()
-    if problem:
-        return problem
+    does not stop the others (R27). Before any change: the managed folders and the
+    owner's yes for the library skills it scans (R46)."""
     problems = managed_folder_problems()
     if problems:
         return CliError(KIND_PRECONDITION_FAILED, f"{problems[0]}; nothing was changed")

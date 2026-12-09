@@ -2,8 +2,8 @@
 
 Every test that touches skillm paths goes through `bare_home` or `spec_home`.
 Both set HOME to a folder under pytest's tmp_path, clear the env variables that
-move skill folders, and put stub `uvx`, `skilljudge` and `trash-put` first on
-PATH, so no test reads or writes the real home, the real trash or the network.
+move skill folders, and put stub `uvx` and `skilljudge` first on PATH. Send2Trash
+uses a trash under the fake home, so no test writes to the real home or trash.
 
 The suite must pass on a non-tmpfs filesystem too (the owner's home is Btrfs, where a
 folder descriptor opened before a write can list the old state): run it once with
@@ -20,8 +20,10 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import pytest
+import send2trash
 
 import seam
 from seam import skillm
@@ -132,35 +134,6 @@ print(json.dumps({{
     "arms": {{"stub": arm}},
 }}))
 sys.exit(VERDICT_EXIT[verdict])
-"""
-
-TRASH_PUT_STUB = """\
-#!{python}
-\"\"\"Stub trash-put: record the arguments, move each path into the trash folder.\"\"\"
-import json
-import os
-import shutil
-import sys
-from pathlib import Path
-
-trash = Path(os.environ["SKILLM_TEST_TRASH"])
-trash.mkdir(parents=True, exist_ok=True)
-args = sys.argv[1:]
-with open(trash.parent / "trash-put.log", "a", encoding="utf-8") as record:
-    record.write(json.dumps(args) + "\\n")
-for arg in args:
-    if arg.startswith("-"):
-        continue
-    src = Path(arg)
-    if not (src.exists() or src.is_symlink()):
-        print(f"trash-put: cannot trash '{{arg}}'", file=sys.stderr)
-        sys.exit(1)
-    dest = trash / src.name
-    n = 0
-    while dest.exists() or dest.is_symlink():
-        n += 1
-        dest = trash / f"{{src.name}}.{{n}}"
-    shutil.move(str(src), str(dest))
 """
 
 
@@ -287,13 +260,24 @@ class HomeEnv:
         return self.skillm_dir / "library"
 
     @property
-    def trash_log(self) -> Path:
-        return self.scratch / "trash-put.log"
+    def trash_info(self) -> Path:
+        return self.trash.parent / "info"
 
-    def trash_calls(self) -> list[list[str]]:
-        if not self.trash_log.is_file():
-            return []
-        return [json.loads(line) for line in self.trash_log.read_text().splitlines()]
+    def trashed_sources(self) -> list[Path]:
+        paths = []
+        for info in self.trash_info.glob("*.trashinfo"):
+            for line in info.read_text(encoding="utf-8").splitlines():
+                if line.startswith("Path="):
+                    paths.append(Path(unquote(line.removeprefix("Path="))))
+                    break
+        return paths
+
+    def trashed_file(self, source: Path) -> Path | None:
+        for info in self.trash_info.glob("*.trashinfo"):
+            for line in info.read_text(encoding="utf-8").splitlines():
+                if line.startswith("Path=") and Path(unquote(line.removeprefix("Path="))) == source:
+                    return self.trash / info.name.removesuffix(".trashinfo")
+        return None
 
     def argv(self, *args: str) -> list[str]:
         """The command line of the code under test, never the skillm on PATH."""
@@ -323,12 +307,11 @@ def bare_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> HomeEnv:
     scratch = tmp_path / "scratch"
     home = scratch / "home"
     bin_dir = scratch / "bin"
-    trash = scratch / "trash"
+    trash = home / ".local" / "share" / "Trash" / "files"
     for folder in (home, bin_dir):
         folder.mkdir(parents=True)
     _write_stub(bin_dir, "uvx", UVX_STUB)
     _write_stub(bin_dir, "skilljudge", SKILLJUDGE_STUB)
-    _write_stub(bin_dir, "trash-put", TRASH_PUT_STUB)
 
     for var in CLEARED_ENV:
         monkeypatch.delenv(var, raising=False)
@@ -336,8 +319,16 @@ def bare_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> HomeEnv:
     # Path.home() reads USERPROFILE on Windows; unset, it falls back to the real
     # HOMEDRIVE/HOMEPATH, so point it at the fake home instead of clearing it.
     monkeypatch.setenv("USERPROFILE", str(home))
+    xdg_data_home = home / ".local" / "share"
+    monkeypatch.setenv("XDG_DATA_HOME", str(xdg_data_home))
+    send2trash_globals = send2trash.send2trash.__globals__
+    if "HOMETRASH_B" in send2trash_globals:
+        xdg_data_home_bytes = os.fsencode(xdg_data_home)
+        trash_bytes = os.path.join(xdg_data_home_bytes, b"Trash")
+        monkeypatch.setitem(send2trash_globals, "XDG_DATA_HOME", xdg_data_home_bytes)
+        monkeypatch.setitem(send2trash_globals, "HOMETRASH_B", trash_bytes)
+        monkeypatch.setitem(send2trash_globals, "HOMETRASH", os.fsdecode(trash_bytes))
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
-    monkeypatch.setenv("SKILLM_TEST_TRASH", str(trash))
     monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
     monkeypatch.setattr(skillm, "_sources_override", None)
     child_env = {**os.environ, "PYTHONPATH": str(seam.SRC)}
@@ -364,11 +355,21 @@ def _fresh_run_context() -> Iterator[None]:
     skillm.set_run_context(skillm.RunContext())
 
 
-@pytest.fixture(autouse=True, scope="session")
-def _home_guard(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
-    """Fail any in-process path lookup outside pytest's temp root: a `monkeypatch.undo()`
-    or a thread that outlives its test would otherwise read the real home."""
+@pytest.fixture(autouse=True)
+def _home_guard(
+    bare_home: HomeEnv,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[None]:
+    """Guard trash routing and in-process path lookups for each test."""
     root = tmp_path_factory.getbasetemp().resolve()
+    for variable in ("HOME", "XDG_DATA_HOME"):
+        value = os.environ.get(variable)
+        if value is None or not Path(value).resolve().is_relative_to(root):
+            raise AssertionError(f"{variable} is outside the test's temp root {root}: {value}")
+    trash_home = send2trash.send2trash.__globals__.get("HOMETRASH_B")
+    if trash_home is not None and not Path(os.fsdecode(trash_home)).resolve().is_relative_to(root):
+        raise AssertionError(f"Send2Trash is outside the test's temp root {root}: {trash_home}")
     real = skillm.get_paths
 
     def guarded() -> Any:
@@ -377,9 +378,8 @@ def _home_guard(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
             raise AssertionError(f"a test reached a home outside {root}: {home}")
         return real()
 
-    skillm.get_paths = guarded
+    monkeypatch.setattr(skillm, "get_paths", guarded)
     yield
-    skillm.get_paths = real
 
 
 @pytest.fixture

@@ -16,6 +16,7 @@ from typing import Any
 from unittest import mock
 
 import pytest
+import send2trash
 
 import seam
 from conftest import HomeEnv, _git, write_skill
@@ -287,7 +288,6 @@ class TestApplyLibrary:
             "git": shutil.which("git"),
             "uvx": home.bin_dir / "uvx",
             "skilljudge": home.bin_dir / "skilljudge",
-            "trash-put": home.bin_dir / "trash-put",
         }
         for tool, target in tools.items():
             if tool != missing:
@@ -409,7 +409,7 @@ class TestApplyTrash:
         assert not claude(own, "solo").exists()
         rescued = own.skillm_dir / "rescued" / "solo"
         assert (rescued / "SKILL.md").is_file()
-        assert any(str(claude(own, "solo")) in call for call in own.trash_calls())
+        assert claude(own, "solo") in own.trashed_sources()
         assert gate.calls() == []  # a rescued skill is the owner's own: never scanned
         found = skillm.find_all_by_name("solo")
         assert [s.source for s in found] == ["local"]  # not third-party
@@ -418,10 +418,10 @@ class TestApplyTrash:
     def test_the_rescue_copy_is_made_before_the_trash(self, own):
         real_folder(own, "solo")
         apply_args(own, {"solo": {"decision": LI}}, "--go")
-        calls = own.trash_calls()
-        assert len(calls) == 1
+        assert len(own.trashed_sources()) == 1
         # the trash holds the original; the copy stayed behind
-        assert (own.trash / "solo" / "SKILL.md").is_file()
+        trashed = own.trashed_file(claude(own, "solo"))
+        assert trashed is not None and (trashed / "SKILL.md").is_file()
         assert (own.skillm_dir / "rescued" / "solo" / "SKILL.md").is_file()
 
     def test_shelving_a_copy_only_skill_shelves_the_rescued_copy(self, own):
@@ -437,7 +437,7 @@ class TestApplyTrash:
         real_folder(own, "solo")
         result = apply_args(own, {"solo": {"decision": IN}}, "--go")
         assert result.returncode == 0
-        assert claude(own, "solo").is_dir() and own.trash_calls() == []
+        assert claude(own, "solo").is_dir() and own.trashed_sources() == []
 
     def test_a_real_folder_with_a_source_behind_it_is_trashed_without_a_rescue(self, own):
         real_folder(own, "alpha")  # `alpha` also exists in the sources
@@ -445,25 +445,6 @@ class TestApplyTrash:
         assert result.returncode == 0, result.stderr
         assert not (own.skillm_dir / "rescued").exists()
         assert not claude(own, "alpha").exists()
-
-    def test_no_trash_command_fails_before_any_change(self, own):
-        """R27b, R4b: an apply --go preview checks the real call's trash dependency."""
-        apply_args(own, {"alpha": {"decision": IN}}, "--go")
-        empty = own.scratch / "empty-bin"
-        empty.mkdir()
-        own.env["PATH"] = str(empty)
-        before = snapshot(own)
-        decisions = {"alpha": {"decision": LI}}
-        result = apply_args(own, decisions, "--go", "--json")
-        preview = apply_args(own, decisions, "--go", "--dry-run", "--json")
-        assert result.returncode == preview.returncode == 1
-        error = error_of(result)
-        assert error == error_of(preview)
-        assert error["kind"] == "precondition_failed"
-        assert "trash-put" in error["message"]
-        assert result.stdout == preview.stdout == ""
-        assert snapshot(own) == before and own.trash_calls() == []
-        assert apply_args(own, {"alpha": {"decision": LI}}).returncode == 0  # a plan
 
     def test_preview_of_go_refuses_an_unsafe_managed_folder(self, own):
         """R4b: apply --go checks managed paths in both modes."""
@@ -477,20 +458,23 @@ class TestApplyTrash:
         assert "Refusing to write" in result.stderr
         assert snapshot(own) == before
 
-    def test_a_stopped_trash_is_finished_by_a_rerun(self, own):
+    def test_a_failed_trash_is_finished_by_a_rerun(self, own, monkeypatch, capsys):
         real_folder(own, "solo")
-        good = (own.bin_dir / "trash-put").read_text()
-        (own.bin_dir / "trash-put").write_text(f"#!{sys.executable}\nraise SystemExit(1)\n")
-        first = apply_text(own, {"solo": {"decision": LI}}, "--go")
-        assert first.returncode == 1
+        original = send2trash.send2trash
+
+        def fail(_path: str) -> None:
+            raise OSError("trash is unavailable")
+
+        monkeypatch.setattr(send2trash, "send2trash", fail)
+        path = decisions(own, {"solo": {"decision": LI}})
+        assert skillm.cmd_apply(file=path, go=True, eu=False, confirm=False) == 1
         assert claude(own, "solo").is_dir()  # still there
         assert (own.skillm_dir / "rescued" / "solo" / "SKILL.md").is_file()
-        (own.bin_dir / "trash-put").write_text(good)
-        second = apply_text(own, {"solo": {"decision": LI}}, "--go")
-        assert second.returncode == 0, second.stderr
+        monkeypatch.setattr(send2trash, "send2trash", original)
+        assert skillm.cmd_apply(file=path, go=True, eu=False, confirm=False) == 0
         assert not claude(own, "solo").exists()
-        third = apply_text(own, {"solo": {"decision": LI}})
-        assert "Nothing to change" in third.stdout
+        assert skillm.cmd_apply(file=path, go=True, eu=False, confirm=False) == 0
+        assert "Nothing to change" in capsys.readouterr().out
 
     def test_a_different_copy_in_the_rescued_folder_blocks_the_trash(self, own):
         real_folder(own, "solo")
@@ -498,7 +482,7 @@ class TestApplyTrash:
         result = apply_args(own, {"solo": {"decision": LI}}, "--go")
         assert result.returncode == 1
         assert claude(own, "solo").is_dir()
-        assert own.trash_calls() == []
+        assert own.trashed_sources() == []
 
     def test_a_folder_that_is_no_skill_is_not_trashed_for_a_shelf(self, own):
         folder = claude(own, "junk")

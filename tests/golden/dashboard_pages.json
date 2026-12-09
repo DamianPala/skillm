@@ -7,10 +7,10 @@
     "status": 403
   },
   "page": {
-    "bytes": 75985,
+    "bytes": 75836,
     "content_type": "text/html; charset=utf-8",
     "csp": "default-src 'none'; script-src 'nonce-<nonce>'; style-src 'nonce-<nonce>'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-    "sha256": "d225ba61b7f2c43b5d3e9c62a796e9f66b19c9077a6d458ea3e0e84487bc8c08",
+    "sha256": "78396095df9820eb74ecc4cfcfcd405836d16c08f035f79d6c9e20eb6e4ae156",
     "status": 200
   }
 }

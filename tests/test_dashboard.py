@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import send2trash
 
 import seam
 from conftest import HomeEnv, write_skill
@@ -760,7 +761,7 @@ class TestRealFolder:
         result = served.change("solo", "library")
         assert result["status"] == "confirm_trash"
         assert "trash" in result["message"] and "rescued" in result["message"]
-        assert folder.is_dir() and spec_home.trash_calls() == []
+        assert folder.is_dir() and spec_home.trashed_sources() == []
         assert not (spec_home.skillm_dir / "rescued").exists()
 
     def test_after_yes_a_copy_is_kept_and_the_folder_goes_to_the_trash(
@@ -772,7 +773,7 @@ class TestRealFolder:
         assert not folder.exists()
         kept = spec_home.skillm_dir / "rescued" / "solo"
         assert (kept / "SKILL.md").is_file() and (kept / "extra.txt").read_text() == "kept"
-        assert [Path(c[-1]).name for c in spec_home.trash_calls()] == ["solo"]
+        assert [source.name for source in spec_home.trashed_sources()] == ["solo"]
         logged = log_of(spec_home, "solo", "uninstall")
         assert [e["folder"] for e in logged] == [str(folder.parent)]
         assert result["undo"] is None and "trash" in result["no_undo"]
@@ -795,18 +796,6 @@ class TestRealFolder:
         self.make(spec_home)
         assert served.change("solo", "installed")["status"] == "unchanged"
 
-    def test_without_a_trash_command_it_is_refused_before_any_change(
-        self,
-        served: Client,
-        spec_home: HomeEnv,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        folder = self.make(spec_home)
-        monkeypatch.setattr(skillm, "trash_available", lambda: False)
-        result = served.change("solo", "library", trash_ok=True)
-        assert result["status"] == "refused" and "trash-put" in result["message"]
-        assert folder.is_dir() and not (spec_home.skillm_dir / "rescued").exists()
-
     def test_an_existing_rescued_copy_refuses_the_move(
         self, served: Client, spec_home: HomeEnv
     ) -> None:
@@ -821,13 +810,17 @@ class TestRealFolder:
         folder = self.make(spec_home, "gamma")
         result = served.change("gamma", "library", trash_ok=True)
         assert result["status"] == "refused" and folder.is_dir()
-        assert spec_home.trash_calls() == []
+        assert spec_home.trashed_sources() == []
 
     def test_a_failed_trash_keeps_the_folder_and_names_the_copy(
         self, served: Client, spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         folder = self.make(spec_home)
-        monkeypatch.setattr(skillm, "trash_path", lambda path: False)
+
+        def fail(_path: str) -> None:
+            raise OSError("trash is unavailable")
+
+        monkeypatch.setattr(send2trash, "send2trash", fail)
         result = served.change("solo", "library", trash_ok=True)
         assert result["status"] == "failed" and "rescued" in result["message"]
         assert folder.is_dir()
@@ -847,7 +840,7 @@ class TestLeftovers:
         )
         assert status == 200 and result["status"] == "done" and result["removed"] is True
         assert not old.exists()
-        assert [Path(c[-1]).name for c in spec_home.trash_calls()] == ["old"]
+        assert [source.name for source in spec_home.trashed_sources()] == ["old"]
         assert len(log_of(spec_home, "old", "remove_leftover")) == 1
         assert "old" not in served.rows() and result["no_undo"]
 
@@ -858,14 +851,6 @@ class TestLeftovers:
         assert result["status"] == "refused" and is_installed(spec_home, "alpha")
         _, bad = served.post("/api/leftover", {"name": "alpha"})
         assert "error" in bad
-
-    def test_without_a_trash_command_nothing_is_removed(
-        self, served: Client, spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        old = write_skill(spec_home.home / ".codex" / "skills" / "old", "old", "Left")
-        monkeypatch.setattr(skillm, "trash_available", lambda: False)
-        _, result = served.post("/api/leftover", {"name": "old", "folder": str(old.parent)})
-        assert result["status"] == "refused" and old.is_dir()
 
 
 # --- R24e, R10 to R10k, R46: third-party skills through the gate ---

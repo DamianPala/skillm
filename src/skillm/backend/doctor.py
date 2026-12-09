@@ -246,8 +246,7 @@ def _unknown_shelves(ctx: _ReportContext) -> list[DoctorItem]:
                         "shelves",
                         "unknown_shelf",
                         f"{_short(home_short(entry))} looks like a topic shelf, but the "
-                        "shelf state does not know it; agents still list it (an old "
-                        "experiment shelf can go to the trash with trash-put)",
+                        "shelf state does not know it; agents still list it",
                         skill=entry.name,
                         folder=str(entry),
                     )

@@ -45,7 +45,7 @@ from skillm.backend.scan.release import release_vetted_targets
 from skillm.backend.shelf_state import ShelfState, load_shelf_state
 from skillm.backend.shelves import take_off_shelf
 from skillm.backend.tools import find_tool
-from skillm.backend.trash import trash_available, trash_path
+from skillm.backend.trash import trash_problem
 from skillm.backend.vetted import _open_vetted_root, drop_vetted_copy, vetted_path
 from skillm.core.errors import (
     EXIT_OK,
@@ -242,16 +242,6 @@ def url_slug(url: str) -> str:
     return f"{words or 'skill'}-{hashlib.sha256(key.encode()).hexdigest()[:8]}"
 
 
-def library_trash_problem(action: str) -> CliError | None:
-    if not trash_available():
-        return CliError(
-            KIND_PRECONDITION_FAILED,
-            f"{action}: no 'trash-put' command found, so nothing was changed.",
-            hint="Install trash-cli (it keeps removed folders restorable).",
-        )
-    return None
-
-
 def _replacement_problem(target: Path, force: bool, where: str) -> CliError | None:
     if not force:
         return CliError(
@@ -259,13 +249,13 @@ def _replacement_problem(target: Path, force: bool, where: str) -> CliError | No
             f"'{target.name}' already exists in {where}.",
             hint="Use --force to replace it.",
         )
-    return library_trash_problem("add --force")
+    return None
 
 
 def _trash_replacement(target: Path) -> CliError | None:
     log.info(f"Moving the existing '{target.name}' to the trash...")
-    if not trash_path(target, quiet=True):
-        return CliError(KIND_OPERATION_FAILED, f"trash-put failed for {home_short(target)}")
+    if problem := trash_problem(target):
+        return CliError(KIND_OPERATION_FAILED, problem)
     return None
 
 

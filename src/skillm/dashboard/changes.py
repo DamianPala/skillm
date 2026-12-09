@@ -57,7 +57,7 @@ from skillm.backend.shelf_state import (
     shelf_description,
 )
 from skillm.backend.shelves import _expected_target, shelve_skill, unshelve_skill
-from skillm.backend.trash import trash_available, trash_path
+from skillm.backend.trash import trash_path
 from skillm.backend.update import _tree_digest
 from skillm.backend.usage.readers import SHELF_PREFIX
 from skillm.core.errors import (
@@ -358,8 +358,6 @@ def _trash_gate(req: ChangeRequest, real: Sequence[_Place]) -> ChangeResult | No
             f"the SKILL.md in {home_short(real[0].entry)} names the skill "
             f"'{skill.name if skill else '?'}', not '{req.name}': move it by hand"
         )
-    if not trash_available():
-        return _refused("no 'trash-put' command found, so nothing was changed (install trash-cli)")
     dest = get_paths().rescued / req.name
     if os.path.lexists(dest) and _tree_digest(dest) != _tree_digest(real[0].resolved):
         return _refused(f"{home_short(dest)} already holds a different copy; nothing was changed")
@@ -619,8 +617,6 @@ def skill_text(name: str, folder: str) -> tuple[str | None, str]:
 
 def remove_leftover(name: str, folder: str) -> ChangeResult:
     """R24g: send a leftover's link or folder to the trash and log it (R26a)."""
-    if not trash_available():
-        return _refused("no 'trash-put' command found, so nothing was changed")
     for left in find_leftovers():
         if left.name != name or not _same_folder(left.folder, folder):
             continue
