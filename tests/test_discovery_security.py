@@ -15,6 +15,16 @@ import pytest
 
 from conftest import HomeEnv, write_skill
 from seam import skillm
+from skillm.backend import discovery as discovery_api
+from skillm.backend import frontmatter as frontmatter_api
+from skillm.backend import git as git_api
+from skillm.backend import library as library_api
+from skillm.backend import links as links_api
+from skillm.backend import migration as migration_api
+from skillm.backend import paths as paths_api
+from skillm.backend import trash as trash_api
+from skillm.commands import actions as commands_actions_api
+from skillm.core import errors as core_errors_api
 
 
 @pytest.fixture(autouse=True)
@@ -28,7 +38,7 @@ def _link(link: Path, target: Path | str) -> None:
 
 
 def _remove(name: str) -> int:
-    return skillm.cmd_remove(name=name)
+    return commands_actions_api.cmd_remove(name=name)
 
 
 def _readonly_vetted(env: HomeEnv, clone: str, skill: str) -> Path:
@@ -56,7 +66,7 @@ class TestMigrationLinks:
         (bare_home.home / ".agents").mkdir()
         (bare_home.home / ".agents" / "_library").symlink_to(victim)
         with caplog.at_level(logging.ERROR):
-            assert skillm.migrate_old_layout() == 1
+            assert migration_api.migrate_old_layout() == 1
         assert (bare_home.home / ".agents" / "_library").is_symlink()
         assert not bare_home.skillm_dir.exists()
         assert "_library is a link" in caplog.text
@@ -70,7 +80,7 @@ class TestMigrationLinks:
         (bare_home.home / ".claude").mkdir()
         (bare_home.home / ".claude" / "skills").symlink_to(victim)
         with caplog.at_level(logging.ERROR):
-            assert skillm.migrate_old_layout() == 1
+            assert migration_api.migrate_old_layout() == 1
         assert os.readlink(victim / "delta") == str(old / "lib" / "delta")
         assert (old / "lib" / "delta").is_dir()
         assert "skills is a link" in caplog.text
@@ -80,14 +90,14 @@ class TestMigrationLinks:
         victim = bare_home.home / "victim"
         victim.mkdir()
         bare_home.skillm_dir.symlink_to(victim)
-        assert skillm.migrate_old_layout() == 1
+        assert migration_api.migrate_old_layout() == 1
         assert list(victim.iterdir()) == []
 
     def test_a_link_above_the_skillm_folder_is_refused(self, bare_home: HomeEnv):
         real = bare_home.home / "real-agents"
         write_skill(real / "_library" / "lib" / "delta", "delta", "old")
         (bare_home.home / ".agents").symlink_to(real)
-        assert skillm.migrate_old_layout() == 1
+        assert migration_api.migrate_old_layout() == 1
         assert (real / "_library").is_dir()
 
     def test_linked_install_folder_without_work_is_left_alone(self, bare_home: HomeEnv):
@@ -96,7 +106,7 @@ class TestMigrationLinks:
         dotfiles.mkdir()
         (bare_home.home / ".claude").mkdir()
         (bare_home.home / ".claude" / "skills").symlink_to(dotfiles)
-        assert skillm.migrate_old_layout() == 0
+        assert migration_api.migrate_old_layout() == 0
 
 
 # --- F2: an interrupted migration is finished ---
@@ -118,12 +128,12 @@ class TestMigrationPartial:
             return real_rename(self, target)
 
         monkeypatch.setattr(Path, "rename", flaky)
-        assert skillm.migrate_old_layout() == 1
+        assert migration_api.migrate_old_layout() == 1
         link = bare_home.home / ".agents" / "skills" / "delta"
         assert os.readlink(link) == str(bare_home.library / "lib" / "delta")
         assert old_shelf.is_dir()
         monkeypatch.setattr(Path, "rename", real_rename)
-        assert skillm.migrate_old_layout() == 0
+        assert migration_api.migrate_old_layout() == 0
         assert (bare_home.skillm_dir / "shelf").is_dir()
         assert not old_shelf.exists()
 
@@ -134,7 +144,7 @@ class TestMigrationPartial:
         _link(link, old_lib_path)
         (bare_home.home / ".agents" / "shelf").mkdir()
         (bare_home.skillm_dir / "shelf").mkdir()
-        assert skillm.migrate_old_layout() == 1
+        assert migration_api.migrate_old_layout() == 1
         assert os.readlink(link) == str(old_lib_path)
         assert (bare_home.home / ".agents" / "shelf").is_dir()
 
@@ -215,7 +225,7 @@ class TestRemoveProjects:
     def test_a_project_folder_from_the_action_log_blocks(self, bare_home: HomeEnv, tmp_path: Path):
         write_skill(bare_home.library / "lib" / "delta", "delta", "d")
         folder = self._project_link(bare_home, tmp_path)
-        skillm.append_action_log("install", "delta", folder, bare_home.library)
+        paths_api.append_action_log("install", "delta", folder, bare_home.library)
         assert _remove("lib") == 1
         assert (bare_home.library / "lib").is_dir()
 
@@ -228,7 +238,7 @@ class TestRemoveProjects:
 
     def test_a_missing_logged_folder_is_skipped(self, bare_home: HomeEnv, tmp_path: Path):
         write_skill(bare_home.library / "lib" / "delta", "delta", "d")
-        skillm.append_action_log("install", "delta", tmp_path / "gone" / "skills", "x")
+        paths_api.append_action_log("install", "delta", tmp_path / "gone" / "skills", "x")
         (bare_home.skillm_dir / "actions.jsonl").open("a").write("not json\n")
         assert _remove("lib") == 0
 
@@ -322,7 +332,7 @@ class TestMakeWritable:
         write_skill(real / "lib" / "delta", "delta", "d")
         bare_home.skillm_dir.mkdir(parents=True)
         (bare_home.skillm_dir / "vetted").symlink_to(real)
-        assert skillm.make_writable(bare_home.skillm_dir / "vetted" / "lib") is False
+        assert trash_api.make_writable(bare_home.skillm_dir / "vetted" / "lib") is False
 
     def test_a_link_to_an_outside_file_keeps_its_mode(self, bare_home: HomeEnv):
         outside = bare_home.home / "outside.txt"
@@ -334,14 +344,14 @@ class TestMakeWritable:
         (folder / "evil").symlink_to(outside)
         folder.chmod(0o555)
         folder.parent.chmod(0o555)
-        assert skillm.make_writable(bare_home.skillm_dir / "vetted" / "lib") is True
+        assert trash_api.make_writable(bare_home.skillm_dir / "vetted" / "lib") is True
         assert stat.S_IMODE(outside.stat().st_mode) == 0o444
         assert os.access(folder / "SKILL.md", os.W_OK)
 
     def test_it_restores_the_write_bit_on_the_tree(self, bare_home: HomeEnv):
         folder = _readonly_vetted(bare_home, "lib", "delta")
         assert not os.access(folder, os.W_OK)
-        assert skillm.make_writable(folder.parent) is True
+        assert trash_api.make_writable(folder.parent) is True
         assert os.access(folder, os.W_OK)
         assert os.access(folder / "SKILL.md", os.W_OK)
 
@@ -375,17 +385,17 @@ class TestDownloadHost:
     )
     def test_non_public_addresses_are_refused(self, monkeypatch: pytest.MonkeyPatch, address: str):
         _resolving_to(monkeypatch, address)
-        addresses, problem = skillm.check_download_host("https://example.com/a.md")
+        addresses, problem = git_api.check_download_host("https://example.com/a.md")
         assert addresses == []
         assert "not a public address" in problem
 
     def test_one_private_result_among_public_ones_refuses(self, monkeypatch: pytest.MonkeyPatch):
         _resolving_to(monkeypatch, "93.184.216.34", "10.0.0.1")
-        assert skillm.check_download_host("https://example.com/a.md")[0] == []
+        assert git_api.check_download_host("https://example.com/a.md")[0] == []
 
     def test_public_addresses_pass(self, monkeypatch: pytest.MonkeyPatch):
         _resolving_to(monkeypatch, "93.184.216.34", "93.184.216.34")
-        assert skillm.check_download_host("https://example.com/a.md") == (
+        assert git_api.check_download_host("https://example.com/a.md") == (
             ["93.184.216.34"],
             "",
         )
@@ -395,16 +405,16 @@ class TestDownloadHost:
             raise socket.gaierror("no such host")
 
         monkeypatch.setattr(socket, "getaddrinfo", boom)
-        assert "cannot resolve" in skillm.check_download_host("http://x.invalid/a.md")[1]
+        assert "cannot resolve" in git_api.check_download_host("http://x.invalid/a.md")[1]
 
     def test_add_url_refuses_a_loopback_host_before_connecting(
         self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
     ):
         _resolving_to(monkeypatch, "127.0.0.1")
         monkeypatch.setattr(
-            skillm._DownloadConnection, "connect", lambda self: pytest.fail("connected")
+            git_api._DownloadConnection, "connect", lambda self: pytest.fail("connected")
         )
-        assert skillm.cmd_add(source="http://evil.example/a.md", force=False) == 1
+        assert commands_actions_api.cmd_add(source="http://evil.example/a.md", force=False) == 1
         assert not bare_home.library.exists()
 
 
@@ -422,7 +432,7 @@ class TestGitUrls:
         ],
     )
     def test_allowed(self, url: str):
-        assert skillm.allowed_git_url(url)
+        assert library_api.allowed_git_url(url)
 
     @pytest.mark.parametrize(
         "url",
@@ -441,14 +451,14 @@ class TestGitUrls:
         ],
     )
     def test_refused(self, url: str):
-        assert not skillm.allowed_git_url(url)
+        assert not library_api.allowed_git_url(url)
 
     @pytest.mark.parametrize("url", ["file:///home/u/repo", "http://host.example/r.git"])
     def test_add_refuses_with_a_usage_exit_and_runs_nothing(
         self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch, url: str
     ):
         monkeypatch.setattr(skillm, "fetch_git_clone", lambda u, t: pytest.fail("ran"))
-        rc = skillm.cmd_add(source=url, force=False)
+        rc = commands_actions_api.cmd_add(source=url, force=False)
         assert rc == 2
         assert not bare_home.library.exists()
 
@@ -458,7 +468,7 @@ class TestGitUrls:
         assert "not allowed" in result.stderr
 
     def test_scp_like_form_is_a_git_source(self):
-        assert skillm.classify_source("git@github.com:o/r.git") == (
+        assert discovery_api.classify_source("git@github.com:o/r.git") == (
             "git",
             "git@github.com:o/r.git",
         )
@@ -474,7 +484,7 @@ class TestGitUrls:
             return True, ""
 
         monkeypatch.setattr(skillm, "fetch_git_clone", fake)
-        assert skillm.cmd_add(source="git@github.com:o/r.git", force=False) == 0
+        assert commands_actions_api.cmd_add(source="git@github.com:o/r.git", force=False) == 0
         assert seen == ["git@github.com:o/r.git"]
 
     def test_clone_command_line_and_environment(
@@ -488,7 +498,7 @@ class TestGitUrls:
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
         monkeypatch.setattr(subprocess, "run", fake_run)
-        ok, _ = skillm.fetch_git_clone("https://host.example/o/r.git", Path("/x/r"))
+        ok, _ = git_api.fetch_git_clone("https://host.example/o/r.git", Path("/x/r"))
         cmd, env = seen["cmd"], seen["env"]
         assert ok and isinstance(cmd, list) and isinstance(env, dict)
         for flag in ("--no-local", "--no-recurse-submodules", "--depth"):
@@ -505,7 +515,7 @@ class TestGitUrls:
         repo = tmp_path / "origin"
         write_skill(repo / "one", "one", "d")
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
-        ok, error = skillm.fetch_git_clone(f"file://{repo}", tmp_path / "out")
+        ok, error = git_api.fetch_git_clone(f"file://{repo}", tmp_path / "out")
         assert not ok
         assert "not allowed" in error
         assert not (tmp_path / "out" / "one").exists()
@@ -519,7 +529,7 @@ class TestNames:
         folder = tmp_path / "folder-name"
         folder.mkdir()
         (folder / "SKILL.md").write_text(f"---\n{header}\n---\n# x\n", encoding="utf-8")
-        skill = skillm.find_skill(folder)
+        skill = discovery_api.find_skill(folder)
         assert skill is not None
         return skill
 
@@ -546,7 +556,7 @@ class TestNames:
         folder = tmp_path / "f"
         folder.mkdir()
         (folder / "SKILL.md").write_bytes(b"---\nname: a\x1bb\n---\n")
-        skill = skillm.find_skill(folder)
+        skill = discovery_api.find_skill(folder)
         assert skill is not None
         assert (skill.name, skill.name_rejected) == ("f", True)
 
@@ -559,7 +569,7 @@ class TestNames:
         assert (skill.name, skill.name_rejected) == ("folder-name", False)
 
     def test_safe_folder_name_rules(self):
-        assert skillm.safe_folder_name("good-name_1")
+        assert frontmatter_api.safe_folder_name("good-name_1")
         for bad in (
             "",
             ".x",
@@ -571,7 +581,7 @@ class TestNames:
             "a\x7fb",
             "x" * 256,
         ):
-            assert not skillm.safe_folder_name(bad)
+            assert not frontmatter_api.safe_folder_name(bad)
 
 
 # --- F10: parsing limits ---
@@ -582,39 +592,39 @@ class TestParsingLimits:
         lines = ['name: "start'] + ["filler line of text"] * 200_000 + ['end"']
         content = "---\n" + "\n".join(lines) + "\n---\n"
         began = time.perf_counter()
-        fm = skillm.parse_frontmatter(content)
+        fm = frontmatter_api.parse_frontmatter(content)
         assert time.perf_counter() - began < 3
         assert fm == {} or "name" in fm
 
     def test_a_closing_quote_inside_the_cap_still_joins(self):
         content = '---\nname: n\ndescription: "a\n  b\n  c"\n---\n'
-        fm = skillm.parse_frontmatter(content)
-        assert skillm.unquote(fm["description"]) == "a b c"
+        fm = frontmatter_api.parse_frontmatter(content)
+        assert frontmatter_api.unquote(fm["description"]) == "a b c"
 
     def test_frontmatter_that_ends_past_the_byte_cap_is_no_frontmatter(self):
         filler = "x: " + "y" * 100 + "\n"
         content = "---\nname: n\n" + filler * 700 + "---\n"
-        assert len(content) > skillm.FRONTMATTER_MAX_BYTES
-        assert skillm.parse_frontmatter(content) == {}
+        assert len(content) > frontmatter_api.FRONTMATTER_MAX_BYTES
+        assert frontmatter_api.parse_frontmatter(content) == {}
 
     def test_a_block_closing_past_the_line_cap_is_no_frontmatter(self):
-        keys = skillm.FRONTMATTER_MAX_LINES + 5
+        keys = frontmatter_api.FRONTMATTER_MAX_LINES + 5
         content = "---\n" + "\n".join(f"k{i}: v" for i in range(keys)) + "\n---\n"
-        assert skillm.parse_frontmatter(content) == {}
+        assert frontmatter_api.parse_frontmatter(content) == {}
 
     def test_a_block_closing_at_the_line_cap_is_read(self):
-        keys = skillm.FRONTMATTER_MAX_LINES - 1
+        keys = frontmatter_api.FRONTMATTER_MAX_LINES - 1
         content = "---\n" + "\n".join(f"k{i}: v" for i in range(keys)) + "\n---\n"
-        assert len(skillm.parse_frontmatter(content)) == keys
+        assert len(frontmatter_api.parse_frontmatter(content)) == keys
 
     def test_a_non_utf8_skill_md_is_read_with_replacement(self, tmp_path: Path):
         folder = tmp_path / "bin"
         folder.mkdir()
         (folder / "SKILL.md").write_bytes(b"---\nname: bin\ndescription: caf\xe9\n---\n")
-        skill = skillm.find_skill(folder)
+        skill = discovery_api.find_skill(folder)
         assert skill is not None
         assert skill.description == "caf�"
-        assert skillm.estimate_tokens(skill)[1] > 0
+        assert discovery_api.estimate_tokens(skill)[1] > 0
 
     @pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
     def test_an_unreadable_skill_md_is_no_skill(self, tmp_path: Path):
@@ -622,7 +632,7 @@ class TestParsingLimits:
         folder.mkdir()
         (folder / "SKILL.md").write_text("---\nname: locked\n---\n")
         (folder / "SKILL.md").chmod(0)
-        assert skillm.find_skill(folder) is None
+        assert discovery_api.find_skill(folder) is None
 
     def test_remove_does_not_trace_back_on_a_non_utf8_skill(self, bare_home: HomeEnv):
         clone = bare_home.library / "lib" / "bin"
@@ -642,8 +652,8 @@ class TestLibraryLinks:
         outside = self._outside(bare_home)
         write_skill(bare_home.library / "lib" / "real", "real", "d")
         (bare_home.library / "lib" / "evil").symlink_to(outside)
-        assert [s.name for s in skillm.scan_all_marked()] == ["real"]
-        assert isinstance(skillm.resolve_skill("evil", None), skillm.CliError)
+        assert [s.name for s in discovery_api.scan_all_marked()] == ["real"]
+        assert isinstance(links_api.resolve_skill("evil", None), core_errors_api.CliError)
 
     def test_a_link_deeper_in_a_clone_is_not_descended_into(self, bare_home: HomeEnv):
         write_skill(bare_home.home / "elsewhere" / "pack" / "evil", "evil", "d")
@@ -651,14 +661,14 @@ class TestLibraryLinks:
         (bare_home.library / "lib" / "group" / "pack").symlink_to(
             bare_home.home / "elsewhere" / "pack"
         )
-        assert skillm.scan_all_marked() == []
+        assert discovery_api.scan_all_marked() == []
 
     def test_a_linked_clone_in_the_library_is_not_a_skill_source(self, bare_home: HomeEnv):
         self._outside(bare_home)
         bare_home.library.mkdir(parents=True)
         (bare_home.library / "lib").symlink_to(bare_home.home / "elsewhere")
-        assert skillm.scan_all_marked() == []
-        assert skillm.skills_in_folder(bare_home.library / "lib") == []
+        assert discovery_api.scan_all_marked() == []
+        assert library_api.skills_in_folder(bare_home.library / "lib") == []
 
     def test_a_skill_md_link_in_a_clone_is_not_a_skill(self, bare_home: HomeEnv):
         secret = bare_home.home / "secret.txt"
@@ -666,19 +676,19 @@ class TestLibraryLinks:
         folder = bare_home.library / "lib" / "trick"
         folder.mkdir(parents=True)
         (folder / "SKILL.md").symlink_to(secret)
-        assert skillm.find_skill(folder) is None
+        assert discovery_api.find_skill(folder) is None
 
     def test_a_source_link_into_a_clone_still_counts_as_library(self, bare_home: HomeEnv):
         write_skill(bare_home.library / "lib" / "d", "d", "x")
         _link(bare_home.sources / "viasrc", bare_home.library / "lib")
-        skill = skillm.find_skill(bare_home.sources / "viasrc" / "d")
+        skill = discovery_api.find_skill(bare_home.sources / "viasrc" / "d")
         assert skill is not None and skill.origin == "third-party"
 
     def test_own_sources_still_follow_links(self, bare_home: HomeEnv, tmp_path: Path):
         repo = tmp_path / "repo"
         write_skill(repo / "inner" / "sk", "sk", "d")
         _link(bare_home.sources / "mine", repo)
-        found = skillm.scan_all_marked()
+        found = discovery_api.scan_all_marked()
         assert [(s.name, s.origin) for s in found] == [("sk", "own")]
 
     def test_install_finds_nothing_for_the_link(self, spec_home: HomeEnv):
@@ -710,7 +720,7 @@ class TestRound2Migration:
             return real_iterdir(self)
 
         monkeypatch.setattr(Path, "iterdir", spy)
-        assert skillm.migrate_old_layout() == 0
+        assert migration_api.migrate_old_layout() == 0
         assert dotfiles not in listed
         assert bare_home.home / ".claude" / "skills" not in listed
 
@@ -723,7 +733,7 @@ class TestRound2Migration:
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(bare_home.scratch / "alias" / "cfg"))
         _old_library(bare_home)
         with caplog.at_level(logging.ERROR):
-            assert skillm.migrate_old_layout() == 1
+            assert migration_api.migrate_old_layout() == 1
         assert "alias is a link" in caplog.text
         assert (bare_home.home / ".agents" / "_library").is_dir()
 
@@ -733,13 +743,13 @@ class TestRound2Migration:
         (bare_home.scratch / "cfg" / "skills").mkdir(parents=True)
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(bare_home.scratch / "cfg"))
         _old_library(bare_home)
-        assert skillm.migrate_old_layout() == 0
+        assert migration_api.migrate_old_layout() == 0
 
     def test_a_stale_link_is_not_rewritten_to_a_missing_target(self, bare_home: HomeEnv):
         link = bare_home.home / ".agents" / "skills" / "ghost"
         text = bare_home.home / ".agents" / "_library" / "lib" / "ghost"
         _link(link, text)
-        assert skillm.migrate_old_layout() == 0
+        assert migration_api.migrate_old_layout() == 0
         assert os.readlink(link) == str(text)
 
 
@@ -791,7 +801,7 @@ class TestRound2Remove:
                 else real_readlink(p, *a, **k)
             ),
         )
-        assert skillm._is_link_entry(junction)
+        assert library_api._is_link_entry(junction)
         assert _remove("lib") == 1
 
     def test_a_link_through_an_alias_is_found_by_its_real_path(self, bare_home: HomeEnv):
@@ -825,7 +835,7 @@ class TestRound2Git:
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
         monkeypatch.setattr(subprocess, "run", fake_run)
-        skillm.fetch_git_clone("https://host.example/o/r.git", Path("/x/r"))
+        git_api.fetch_git_clone("https://host.example/o/r.git", Path("/x/r"))
         env, cmd = seen["env"], seen["cmd"]
         assert isinstance(env, dict) and isinstance(cmd, list)
         assert not [
@@ -847,29 +857,29 @@ class TestRound2Names:
         ["D:notes", "a:b", "con", "NUL", "com1.txt", "LPT9", "name.", "name ", "Aux.md", "prn"],
     )
     def test_windows_unsafe_names_are_rejected(self, bad: str):
-        assert not skillm.safe_folder_name(bad)
+        assert not frontmatter_api.safe_folder_name(bad)
 
     @pytest.mark.parametrize("good", ["console", "com10", "nullable", "my.skill", "a b"])
     def test_similar_safe_names_pass(self, good: str):
-        assert skillm.safe_folder_name(good)
+        assert frontmatter_api.safe_folder_name(good)
 
     def test_the_folder_name_fallback_is_validated_too(self, tmp_path: Path):
         folder = tmp_path / "con"
         folder.mkdir()
         (folder / "SKILL.md").write_text("---\ndescription: d\n---\n")
-        assert skillm.find_skill(folder) is None
+        assert discovery_api.find_skill(folder) is None
 
     def test_an_unsafe_declared_name_with_an_unsafe_folder_is_no_skill(self, tmp_path: Path):
         folder = tmp_path / "bad:folder"
         folder.mkdir()
         (folder / "SKILL.md").write_text("---\nname: D:notes\n---\n")
-        assert skillm.find_skill(folder) is None
+        assert discovery_api.find_skill(folder) is None
 
     def test_a_declared_reserved_name_falls_back_to_the_folder(self, tmp_path: Path):
         folder = tmp_path / "ok-folder"
         folder.mkdir()
         (folder / "SKILL.md").write_text("---\nname: nul\n---\n")
-        skill = skillm.find_skill(folder)
+        skill = discovery_api.find_skill(folder)
         assert skill is not None
         assert (skill.name, skill.name_rejected) == ("ok-folder", True)
 
@@ -878,18 +888,18 @@ class TestRound2Frontmatter:
     def test_blank_lines_without_a_closing_line_are_linear(self):
         content = "---" + "\n" * 60_000
         began = time.perf_counter()
-        assert skillm.parse_frontmatter(content) == {}
+        assert frontmatter_api.parse_frontmatter(content) == {}
         assert time.perf_counter() - began < 1
 
     def test_the_closing_line_is_found_in_one_pass(self):
         content = "---\r\nname: n\r\ndescription: d\r\n---\r\nbody"
-        assert skillm.parse_frontmatter(content) == {"name": "n", "description": "d"}
+        assert frontmatter_api.parse_frontmatter(content) == {"name": "n", "description": "d"}
 
     def test_a_closing_line_may_carry_more_dashes(self):
-        assert skillm.parse_frontmatter("---\nname: n\n----\n") == {"name": "n"}
+        assert frontmatter_api.parse_frontmatter("---\nname: n\n----\n") == {"name": "n"}
 
     def test_the_opening_line_must_stand_alone(self):
-        assert skillm.parse_frontmatter("--- x\nname: n\n---\n") == {}
+        assert frontmatter_api.parse_frontmatter("--- x\nname: n\n---\n") == {}
 
 
 class TestRound2ManagedFolders:
@@ -902,15 +912,15 @@ class TestRound2ManagedFolders:
 
     def test_a_linked_library_finds_nothing(self, bare_home: HomeEnv):
         self._linked_library(bare_home)
-        assert skillm.scan_all_marked() == []
-        assert skillm.find_skill(bare_home.library / "x" / "delta") is None
+        assert discovery_api.scan_all_marked() == []
+        assert discovery_api.find_skill(bare_home.library / "x" / "delta") is None
 
     def test_a_linked_skillm_folder_finds_nothing(self, bare_home: HomeEnv):
         store = bare_home.home / "store"
         write_skill(store / "library" / "x" / "delta", "delta", "d")
         (bare_home.home / ".agents").mkdir()
         bare_home.skillm_dir.symlink_to(store)
-        assert skillm.scan_all_marked() == []
+        assert discovery_api.scan_all_marked() == []
 
     @pytest.mark.parametrize("command", [["remove", "x"], ["add", "o/r"]])
     def test_writing_commands_refuse_a_linked_library(self, bare_home: HomeEnv, command: list[str]):
@@ -955,7 +965,7 @@ class TestRound2MakeWritable:
         folder.chmod(0o555)
         folder.parent.chmod(0o555)
         monkeypatch.delattr(os, "fwalk")
-        assert skillm.make_writable(bare_home.skillm_dir / "vetted" / "lib") is True
+        assert trash_api.make_writable(bare_home.skillm_dir / "vetted" / "lib") is True
         assert os.access(folder / "SKILL.md", os.W_OK)
         assert os.access(folder, os.W_OK)
         assert stat.S_IMODE(outside.stat().st_mode) == 0o444
