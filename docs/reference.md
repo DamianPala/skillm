@@ -180,6 +180,9 @@ If an installed or shelved skill blocks removal, both modes exit with code `1` a
 Both commands report `requires_confirmation: false` on successful previews.
 
 When stdout gets JSON (`--json`, or a JSON default with stdout not a terminal) or stderr is not a terminal, errors are written as one JSON object on the last line of stderr.
+If `add` or `remove` fails after completing one of its reported changes, `error.context.completed` lists the affected paths and lock keys using the same identifiers as the result.
+For example, if `add --force` sends the old entry to trash and the download then fails, the list contains the path of the old entry.
+A failure before any effect omits `completed`.
 
 Exit codes are `0` for success, `1` for failure (including `doctor` finding problems or a missing `--yes`), and `2` for usage errors.
 
