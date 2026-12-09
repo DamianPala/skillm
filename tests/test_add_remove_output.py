@@ -136,9 +136,10 @@ def test_remove_r50_r4c_r5a(spec_home: HomeEnv, name: str):
     entry = (spec_home.library if name == "lib" else spec_home.sources) / name
     vetted = []
     keys = []
+    copy = spec_home.skillm_dir / "vetted" / name / "delta"
+    lock = spec_home.skillm_dir / "lock.json"
     if name == "lib":
-        copy = write_skill(spec_home.skillm_dir / "vetted" / name / "delta", "delta", "vetted")
-        lock = spec_home.skillm_dir / "lock.json"
+        write_skill(copy, "delta", "vetted")
         keys = ["lib/delta"]
         lock.write_text(
             json.dumps(
