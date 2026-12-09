@@ -125,7 +125,8 @@ def test_r4_add_git_redacts_credentials_and_configures_a_clean_origin(
         assert argv[-2] == origin
         assert env["GIT_CONFIG_KEY_0"] == f"url.{source}.insteadOf"
         assert env["GIT_CONFIG_VALUE_0"] == origin
-        return subprocess.CompletedProcess(argv, 1, "", f"could not fetch {source}")
+        stderr = f"could not fetch {source}\nauthentication failed for alice:fixture-secret"
+        return subprocess.CompletedProcess(argv, 1, "", stderr)
 
     monkeypatch.setattr(git_module.subprocess, "run", clone)
     with caplog.at_level(logging.INFO):
@@ -368,6 +369,21 @@ def test_remove_previews_and_finishes_an_interrupted_removal_o27_r50(
     assert spec_home.trashed_sources() == []
     assert not copy.exists()
     assert spec_home.run(*args).returncode == 1
+
+
+def test_remove_refuses_an_interrupted_removal_in_use_o27_r50(
+    spec_home: HomeEnv, clone_extras: tuple[Path, Path]
+):
+    copy, lock = clone_extras
+    before = lock.read_bytes()
+    (spec_home.library / "lib").rename(spec_home.home / "interrupted-removal")
+    folder = spec_home.home / ".agents" / "skills"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "delta").symlink_to(copy, target_is_directory=True)
+    error = refusal_pair(spec_home, ("remove", "lib"), "precondition_failed", 1)
+    assert error["context"]["skills_in_use"] == ["delta"]
+    assert copy.is_dir()
+    assert lock.read_bytes() == before
 
 
 def test_remove_reports_dropped_copies_when_saving_the_lock_fails_f4b(
