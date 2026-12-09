@@ -2125,7 +2125,7 @@
         "form": "empty",
         "lines": 0
       },
-      "stdout": "skillm 0.1.0\n"
+      "stdout": "skillm 0.2.0\n"
     },
     "pipes": {
       "exit": 0,
@@ -2133,7 +2133,7 @@
         "form": "empty",
         "lines": 0
       },
-      "stdout": "skillm 0.1.0\n"
+      "stdout": "skillm 0.2.0\n"
     },
     "pty": {
       "exit": 0,
@@ -2141,7 +2141,7 @@
         "form": "empty",
         "lines": 0
       },
-      "stdout": "skillm 0.1.0\n"
+      "stdout": "skillm 0.2.0\n"
     }
   },
   "version-short": {
@@ -2151,7 +2151,7 @@
         "form": "empty",
         "lines": 0
       },
-      "stdout": "skillm 0.1.0\n"
+      "stdout": "skillm 0.2.0\n"
     },
     "pipes": {
       "exit": 0,
@@ -2159,7 +2159,7 @@
         "form": "empty",
         "lines": 0
       },
-      "stdout": "skillm 0.1.0\n"
+      "stdout": "skillm 0.2.0\n"
     },
     "pty": {
       "exit": 0,
@@ -2167,7 +2167,7 @@
         "form": "empty",
         "lines": 0
       },
-      "stdout": "skillm 0.1.0\n"
+      "stdout": "skillm 0.2.0\n"
     }
   },
   "yes-on-a-read-only-command": {

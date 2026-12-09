@@ -8,7 +8,7 @@ See which agent skills you use and what each one costs in every session, then sh
 </picture>
 
 `skillm` is a command-line skill manager with a local web dashboard for Claude Code, Codex, and Antigravity.
-Status: experimental (version 0.1.0), tested on Linux only.
+Status: experimental (version 0.2.0), tested on Linux only.
 
 ## Why it exists
 
