@@ -241,20 +241,21 @@ def failing_trash(spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(send2trash, "send2trash", refuse)
 
 
-def test_remove_reports_dropped_extras_when_trash_fails_f4b(
+def test_remove_preserves_extras_when_trash_fails_o27_f4b(
     spec_home: HomeEnv, clone_extras: tuple[Path, Path], failing_trash: None, capsys
 ):
     copy, lock = clone_extras
+    before = lock.read_bytes()
     assert app_module.main(["remove", "lib", "--json"]) == 1
     output = capsys.readouterr()
     assert output.out == ""
     error = last_stderr_object(output.err)["error"]
     assert error["kind"] == "operation_failed"
-    assert error["context"]["completed"] == [str(copy), "lib/delta"]
+    assert not error.get("context", {}).get("completed")
     assert len(output.err.splitlines()) == 1
     assert error["message"].endswith(TRASH_REASON)
-    assert not copy.exists()
-    assert json.loads(lock.read_text())["skills"] == {}
+    assert copy.is_dir()
+    assert lock.read_bytes() == before
     assert (spec_home.library / "lib").is_dir()
 
 
@@ -280,21 +281,59 @@ def test_remove_reports_the_trashed_clone_when_the_action_log_fails_f4b(
     def deny_log(*_args):
         raise OSError("cannot write the action log")
 
-    monkeypatch.setattr(skillm, "append_action_log", deny_log)
     copy, lock = clone_extras
     entry = spec_home.library / "lib"
 
-    assert app_module.main(["remove", "lib", "--json"]) == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(skillm, "append_action_log", deny_log)
+        assert app_module.main(["remove", "lib", "--json"]) == 1
     output = capsys.readouterr()
     assert output.out == ""
     error = last_stderr_object(output.err)["error"]
     assert error["kind"] == "operation_failed"
-    assert error["context"]["completed"] == [str(copy), "lib/delta", str(entry)]
+    assert error["context"]["completed"] == [str(entry)]
     assert "cannot write the action log" in error["message"]
-    assert not copy.exists()
-    assert json.loads(lock.read_text())["skills"] == {}
+    assert copy.is_dir()
+    assert "lib/delta" in json.loads(lock.read_text())["skills"]
     assert not entry.exists()
     assert spec_home.trashed_sources() == [entry]
+    assert app_module.main(["remove", "lib", "--json"]) == 0
+    actual = library_document("remove", json.loads(capsys.readouterr().out))
+    assert_real(actual, changed=True)
+    assert actual["trashed"] == []
+    assert actual["vetted_copies"] == [str(copy)]
+    assert actual["lock_entries"] == ["lib/delta"]
+
+
+@pytest.mark.parametrize("remaining", ["copies", "lock", "both"])
+def test_remove_previews_and_finishes_an_interrupted_removal_o27_r50(
+    spec_home: HomeEnv, clone_extras: tuple[Path, Path], remaining: str
+):
+    copy, lock = clone_extras
+    entry = spec_home.library / "lib"
+    entry.rename(spec_home.home / "interrupted-removal")
+    copies = [str(copy)] if remaining != "lock" else []
+    keys = ["lib/delta"] if remaining != "copies" else []
+    if not copies:
+        copy.rename(spec_home.home / "removed-copy")
+    if not keys:
+        lock.unlink()
+
+    args = ("remove", "lib", "--json")
+    before = home_bytes(spec_home)
+    preview = library_document("remove", result(spec_home.run(*args, "--dry-run")))
+    assert_preview(preview, [*copies, *keys])
+    assert home_bytes(spec_home) == before
+    actual = library_document("remove", result(spec_home.run(*args)))
+    assert_real(actual, changed=True)
+    for document in (preview, actual):
+        assert document["entry"] == {"name": "lib", "path": str(entry)}
+        assert document["trashed"] == []
+        assert document["vetted_copies"] == copies
+        assert document["lock_entries"] == keys
+    assert spec_home.trashed_sources() == []
+    assert not copy.exists()
+    assert spec_home.run(*args).returncode == 1
 
 
 def test_remove_reports_dropped_copies_when_saving_the_lock_fails_f4b(
@@ -312,9 +351,10 @@ def test_remove_reports_dropped_copies_when_saving_the_lock_fails_f4b(
     assert output.out == ""
     error = last_stderr_object(output.err)["error"]
     assert error["kind"] == "operation_failed"
-    assert error["context"]["completed"] == [str(copy)]
-    assert "cannot save the lock; the clone is kept" in error["message"]
+    entry = spec_home.library / "lib"
+    assert error["context"]["completed"] == [str(entry), str(copy)]
+    assert "cannot save the lock" in error["message"]
     assert not copy.exists()
     assert lock.read_bytes() == before
-    assert (spec_home.library / "lib").is_dir()
-    assert spec_home.trashed_sources() == []
+    assert not entry.exists()
+    assert spec_home.trashed_sources() == [entry]

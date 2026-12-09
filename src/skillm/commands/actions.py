@@ -207,20 +207,13 @@ def cmd_add(*, source: str, force: bool) -> int:
     return EXIT_OK
 
 
-def _finish_removal(
-    entry: Path, is_clone: bool, completed: list[str]
-) -> tuple[list[str], list[str]]:
+def _remove_entry(entry: Path, completed: list[str]) -> None:
     is_link = _is_link(entry)
     names = (
         [entry.name]
         if is_link
         else [skill.name for skill in skills_in_folder(entry)] or [entry.name]
     )
-    # Extras first: a failure then leaves the clone in place, so a rerun finds it.
-    try:
-        dropped, keys = _drop_clone_extras(entry.name, completed) if is_clone else ([], [])
-    except (CopyError, LockFileError, OSError) as err:
-        raise CliError(KIND_OPERATION_FAILED, f"remove: {err}; the clone is kept") from err
     if is_link:
         try:
             append_action_log("remove", entry.name, entry.parent, _link_text(entry))
@@ -237,28 +230,29 @@ def _finish_removal(
     if not is_link:
         for skill_name in names:
             append_action_log("remove", skill_name, entry.parent, entry)
-    kind = "the library" if is_clone else "the sources folder"
-    log.info(f"Removed '{entry.name}' from {kind}")
-    return dropped, keys
 
 
-def _plan_removal(name: str) -> tuple[Path, bool, list[str], list[str]]:
-    found = _find_removable(name) if safe_folder_name(name) and not _is_git_name(name) else None
-    if not found:
-        raise CliError(KIND_NOT_FOUND, f"'{name}' not found in the sources folder or the library")
-    entry, _, is_clone = found
+def _plan_removal(name: str) -> tuple[Path, bool, list[str], list[str], list[str]]:
+    missing = CliError(KIND_NOT_FOUND, f"'{name}' not found in the sources folder or the library")
+    if not safe_folder_name(name) or _is_git_name(name):
+        raise missing
+    found = _find_removable(name)
     paths = get_paths()
+    entry, _, is_clone = found or (paths.library / name, paths.library, True)
     target = paths.library / name if is_clone else entry
     roots = _removal_roots(entry, paths.vetted / name if is_clone else None)
     if entry != target:
         roots.extend(_removal_roots(target, None))
-    keys = _clone_lock_keys(name, load_lock()) if is_clone else []
     if problem := _in_use(name, roots):
         raise problem
+    keys = _clone_lock_keys(name, load_lock()) if is_clone else []
     copies = (
         [str(paths.vetted / name / skill) for skill in _vetted_skills_of(name)] if is_clone else []
     )
-    return target, is_clone, copies, keys
+    if not (found or copies or keys):
+        raise missing
+    trashed = [str(target)] if found else []
+    return target, is_clone, trashed, copies, keys
 
 
 def cmd_remove(*, name: str) -> int:
@@ -266,24 +260,29 @@ def cmd_remove(*, name: str) -> int:
     dry_run = run_context().dry_run
     completed: list[str] = []
     try:
-        entry, is_clone, vetted, keys = _plan_removal(name)
+        entry, is_clone, trashed, vetted, keys = _plan_removal(name)
         if not dry_run:
             _migrate_library_layout()
-            vetted, keys = _finish_removal(entry, is_clone, completed)
+            if trashed:
+                _remove_entry(entry, completed)
+            if is_clone:
+                vetted, keys = _drop_clone_extras(name, completed)
+            kind = "the library" if is_clone else "the sources folder"
+            log.info(f"Removed '{name}' from {kind}")
     except CliError as err:
         return fail(err.with_completed(completed))
     except (CopyError, LockFileError, OSError) as err:
         return fail(CliError(KIND_OPERATION_FAILED, f"remove: {err}").with_completed(completed))
     data: dict[str, object] = {
         "entry": _entry_data(entry),
-        "changed": not dry_run,
+        "changed": not dry_run and bool(trashed or vetted or keys),
         "dry_run": dry_run,
-        "trashed": [str(entry)],
+        "trashed": trashed,
         "vetted_copies": vetted,
         "lock_entries": keys,
     }
     if dry_run:
-        data.update(preview_fields([str(entry), *vetted, *keys]))
+        data.update(preview_fields([*trashed, *vetted, *keys]))
     emit_result(data, f"Would remove '{name}'" if dry_run else "")
     return EXIT_OK
 
