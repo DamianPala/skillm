@@ -54,10 +54,11 @@ def _human_error(err: CliError) -> str:
 def emit_error(err: CliError) -> int:
     """Write the error to stderr and return its exit code.
 
-    The F3 object is the last stderr line when --json is set or stderr is not a
+    The F3 object is the last stderr line when JSON is selected or stderr is not a
     terminal (F2b); at a terminal the same facts print as plain lines.
     """
-    if run_context().json_output or not sys.stderr.isatty():
+    ctx = run_context()
+    if ctx.json_output or ctx.json_default or not sys.stderr.isatty():
         line = json.dumps(err.document(), ensure_ascii=True)
     else:
         line = _human_error(err)

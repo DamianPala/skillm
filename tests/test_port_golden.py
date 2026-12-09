@@ -402,6 +402,18 @@ def test_a_usage_error_is_exit_2_with_hint_and_next_in_every_setup(
     assert result["pipes"]["stderr"]["lines"] == 1
 
 
+def test_f2b_emits_json_when_stdout_defaults_to_json(spec_home: HomeEnv) -> None:
+    """F2b: selected stdout format requires a structured error on a terminal stderr."""
+    code, out, err = run_cli(spec_home, ["info", "nope"], stderr_tty=True)
+    assert code != 0 and out == b""
+    lines = [line for line in err.splitlines() if line.strip()]
+    assert json.loads(lines[-1])["error"]["kind"] == "not_found"
+
+    code, out, err = run_cli(spec_home, ["path", "nope"], stderr_tty=True)
+    assert code != 0 and out == b""
+    assert err.startswith("Error: ")
+
+
 # --- Schema ---
 
 
