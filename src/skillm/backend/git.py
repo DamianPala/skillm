@@ -250,7 +250,9 @@ class _DownloadConnection(http.client.HTTPConnection):
             )
 
 
-def _download_proxy(scheme: str, authority: str) -> tuple[str, int] | None:
+def _download_proxy(
+    scheme: str, authority: str, *, announce: bool = False
+) -> tuple[str, int] | None:
     proxies = urllib.request.getproxies()
     key = scheme if proxies.get(scheme) else "all"
     value = proxies.get(key)
@@ -258,10 +260,11 @@ def _download_proxy(scheme: str, authority: str) -> tuple[str, int] | None:
         return None
 
     variable = f"{key}_proxy"
-    log.debug(
-        f"A proxy is set ({variable}): the proxy resolves the host, "
-        "so address pinning does not apply to this download"
-    )
+    if announce:
+        log.debug(
+            f"A proxy is set ({variable}): the proxy resolves the host, "
+            "so address pinning does not apply to this download"
+        )
     try:
         proxy = urlsplit(value if "://" in value else f"http://{value}")
         host, port = proxy.hostname, proxy.port
@@ -344,24 +347,39 @@ def download_url_problem(url: str) -> str | None:
     return None
 
 
-def _download(url: str, deadline: float) -> tuple[str | None, str]:
-    if problem := download_url_problem(url):
-        return None, problem
-    parsed = urlsplit(url)
+def _download_endpoint(parsed: SplitResult) -> tuple[str, int, str]:
     assert parsed.hostname is not None
-    addresses, problem = _resolve_before(lambda: check_download_host(url), deadline)
-    if problem:
-        return None, scanner_text(problem)
-
     host = parsed.hostname.encode("idna").decode("ascii")
-    tls = parsed.scheme == "https"
-    default_port = 443 if tls else 80
+    default_port = 443 if parsed.scheme == "https" else 80
     port = parsed.port or default_port
     authority = f"[{host}]" if ":" in host else host
     if port != default_port:
         authority = f"{authority}:{port}"
+    return host, port, authority
 
-    proxy = _download_proxy(parsed.scheme, authority)
+
+def download_proxy_problem(url: str) -> str | None:
+    """Check proxy settings for an already validated URL without DNS or connections."""
+    parsed = urlsplit(url)
+    _, _, authority = _download_endpoint(parsed)
+    try:
+        _download_proxy(parsed.scheme, authority)
+    except ValueError as error:
+        return str(error)
+    return None
+
+
+def _download(url: str, deadline: float) -> tuple[str | None, str]:
+    if problem := download_url_problem(url):
+        return None, problem
+    parsed = urlsplit(url)
+    host, port, authority = _download_endpoint(parsed)
+    tls = parsed.scheme == "https"
+    proxy = _download_proxy(parsed.scheme, authority, announce=True)
+
+    addresses, problem = _resolve_before(lambda: check_download_host(url), deadline)
+    if problem:
+        return None, scanner_text(problem)
     if proxy:
         addresses = _resolve_before(lambda: _proxy_addresses(proxy), deadline)
 

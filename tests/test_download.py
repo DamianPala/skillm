@@ -551,6 +551,36 @@ def test_f7_unsupported_proxy_names_the_variable_without_its_value(
     assert "proxy.invalid" not in error + caplog.text and "secret" not in error + caplog.text
 
 
+@pytest.mark.parametrize(
+    ("proxy", "reason"),
+    [
+        ("https://proxy.invalid", "uses an unsupported proxy scheme"),
+        ("http://user:fixture-pass@proxy.invalid", "supplies proxy credentials"),
+    ],
+)
+def test_r53b_invalid_proxy_refusal_matches_add_preview_r4b(
+    proxy: str, reason: str, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    def forbidden(*args: object) -> None:
+        raise AssertionError("proxy refusal attempted DNS or a download")
+
+    monkeypatch.setattr(skillm, "check_download_host", forbidden)
+    monkeypatch.setattr(skillm, "fetch_url_text", forbidden)
+    monkeypatch.setenv("HTTPS_PROXY", proxy)
+    before = home_bytes(bare_home)
+    errors = []
+    for mode in (["--dry-run"], []):
+        assert app_module.main(["add", f"https://{_HOST}/ok.md", "--json", *mode]) == 1
+        output = capsys.readouterr()
+        assert output.out == ""
+        assert "proxy.invalid" not in output.err and "fixture-pass" not in output.err
+        errors.append(last_stderr_object(output.err)["error"])
+    assert errors[0] == errors[1]
+    assert errors[0]["kind"] == "operation_failed"
+    assert f"https_proxy {reason}" in errors[0]["message"]
+    assert home_bytes(bare_home) == before
+
+
 def test_f7_download_without_external_tools_or_url_globbing(
     bare_home: HomeEnv,
     pinned: None,

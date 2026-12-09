@@ -20,6 +20,7 @@ from skillm.backend.frontmatter import Skill, parse_frontmatter, safe_folder_nam
 from skillm.backend.fsutil import _check_name, _is_git_name, _resolve_path, _same_folder
 from skillm.backend.git import (
     _HTTP_CREDENTIALS_PROBLEM,
+    download_proxy_problem,
     download_url_problem,
     fetch_git_clone,
     fetch_url_text,
@@ -335,6 +336,9 @@ def _plan_remote_entry(kind: str, url: str) -> Path:
             raise CliError(KIND_OPERATION_FAILED, f"Download failed: {problem}")
         detail = redact_source_error(problem, url)
         raise CliError(KIND_OPERATION_FAILED, f"Download failed: {shown} ({detail})")
+    if problem := download_proxy_problem(url):
+        shown = redact_url_userinfo(url)
+        raise CliError(KIND_OPERATION_FAILED, f"Download failed: {shown} ({problem})")
     return library / url_slug(url)
 
 
