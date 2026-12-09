@@ -97,7 +97,8 @@ Install folders and shelves point only to the vetted copy, never to the git clon
 Nothing third-party is installed and no scan is paid without your yes.
 For library skills, `install`, `shelve`, `apply --go`, and `confirm` need `--yes`, and so does `update` when an installed or shelved skill changed.
 A click in the dashboard counts as that yes.
-`install`, `shelve`, `apply --go`, and `update` run a paid OpenRouter scan (about 0.22 cents per skill) for uncached library skills.
+`install`, `shelve`, `apply --go`, and `update` run a paid Claude Haiku 5.5 scan through OpenRouter for uncached library skills (about 0.22 US cents per skill).
+See [scan costs and size limits](docs/reference.md#model-scan-cost-and-size-limits) for measured costs and when an oversize result can still incur a charge.
 `--dry-run` previews a change without scanning, and `--eu` sends model scans to `https://eu.openrouter.ai`.
 
 ```bash
@@ -152,7 +153,7 @@ Data leaves your machine only in these cases:
 - **Git remotes** (`skillm add`, `skillm update`): `git clone` and `git fetch` contact GitHub or the HTTPS/SSH remote you pass (no hooks, no submodules).
 - **Single-file URLs** (`skillm add`): `skillm` downloads the HTTP/HTTPS `.md` file you pass (up to 1 MiB in 60 seconds, no redirects).
 - **PyPI via `uvx`** (rule scan): `uvx` fetches `cisco-ai-skill-scanner==2.3.2` when not cached.
-- **OpenRouter via `skilljudge`** (model scan, only when you start one): sends third-party skill text to `https://openrouter.ai` (or `https://eu.openrouter.ai` with `--eu`) under your `OPENROUTER_API_KEY` (about 0.22 cents per skill).
+- **OpenRouter via `skilljudge`** (model scan, only when you start one): sends third-party skill text to `https://openrouter.ai` (or `https://eu.openrouter.ai` with `--eu`) under your `OPENROUTER_API_KEY`.
 
 Report security issues through GitHub's private vulnerability reporting on this repository.
 

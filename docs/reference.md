@@ -108,6 +108,15 @@ Use `--confirm=<result-id>` on `install` or `shelve` to confirm only a specific 
 `--confirm` never confirms a `block` verdict or a result created in the same run.
 `skillm path <skill>` never scans and prints a third-party skill's path only after it has been installed or shelved.
 
+### Model scan cost and size limits
+
+The default `haiku3` arm makes three passes with Claude Haiku 5.5 via OpenRouter.
+In [skilljudge's measurement on 31 multi-file skills](https://github.com/DamianPala/skilljudge#what-leaves-the-machine), the median was 0.26 US cents and the highest observed cost was 2.2 US cents per skill.
+
+By default, skilljudge caps input at 500 files, 200,000 bytes per file and 1,000,000 bytes total.
+It skips content over the file or byte limits and can still send the remaining text, so an `incomplete` verdict can incur a charge.
+If the largest rendered Haiku request, including the prompt and formatting, exceeds 240,000 characters, the arm returns `incomplete` with reason `oversize` before making a model call.
+
 ## Dashboard and usage tracking
 
 `skillm dashboard` binds an HTTP server to `127.0.0.1` on a random free port and prints a URL containing a per-run secret token.
