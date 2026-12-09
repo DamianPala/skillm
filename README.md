@@ -146,7 +146,7 @@ The [reference manual](docs/reference.md) covers the directory layout, shelf int
 ## Limits
 
 - **Tested on Linux only**: macOS and Windows are untested. Where symlinks cannot be created, `skillm` copies the folder with a warning and loses live edits.
-- **Instruction-file shortcuts need Claude Code or Codex**: `$skill-name` works only in apps that read your global instruction file and can run shell commands: Claude Code (terminal or desktop Code tab) and Codex (CLI or app). Chat-style apps and Cowork do not read those files, so use the skill upload or account settings there.
+- **Instruction-file shortcuts need Claude Code or Codex**: `$skill-name` works only in apps that read your global instruction file and can run shell commands: Claude Code (terminal or desktop Code tab) and Codex (CLI or app). For any other app, check whether it reads such a file and can run commands.
 - **Shelves work in global scope only**: topic shelves are generated per machine for global scope, not per `--project`.
 - **No whole-library scan**: `skillm` scans third-party skills only when you install, shelve, or update them, never across the whole library at once.
 
