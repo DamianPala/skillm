@@ -35,6 +35,7 @@ from skillm.backend.review import (
     TIER_LIBRARY,
     TIER_SHELVED,
     _install_places,
+    _is_install_folder,
     _leftover_places,
     _Place,
     _place_priority,
@@ -645,10 +646,13 @@ def remove_leftover(name: str, folder: str) -> ChangeResult:
             notes=[problem] if problem else [],
             removed=True,
         )
-        result.no_undo = (
-            "reinstalling brings this link back"
-            if left.is_link
-            else "a removed leftover comes back only from the trash"
-        )
+        if left.is_link:
+            result.no_undo = (
+                "reinstalling brings this link back"
+                if _is_install_folder(left.folder)
+                else "skillm will not recreate this removed link"
+            )
+        else:
+            result.no_undo = "a removed leftover comes back only from the trash"
         return result
     return _refused(f"'{name}' is no longer a leftover in {home_short(Path(folder))}")

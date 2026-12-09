@@ -854,17 +854,29 @@ class TestLeftovers:
         assert len(log_of(spec_home, "old", "remove_leftover")) == 1
         assert "old" not in served.rows() and result["no_undo"]
 
-    def test_remove_leftover_link_logs_its_target_before_removing_it_r26a(
+    @pytest.mark.parametrize("install_folder", [False, True])
+    def test_remove_leftover_link_logs_its_target_before_removing_it_r24g_r26a(
         self,
         served: Client,
         spec_home: HomeEnv,
         monkeypatch: pytest.MonkeyPatch,
+        install_folder: bool,
     ) -> None:
         target = write_skill(spec_home.home / "external" / "old", "old", "Left")
-        folder = spec_home.home / ".codex" / "skills"
+        folder = (
+            paths.get_paths().shared_skills
+            if install_folder
+            else (spec_home.home / ".codex" / "skills")
+        )
         folder.mkdir(parents=True, exist_ok=True)
         link = folder / "old"
         link.symlink_to(target, target_is_directory=True)
+        if install_folder:
+            # Discovery filters install folders out. Exercise the message for that input.
+            skill = discovery.find_skill(target)
+            assert skill is not None
+            leftover = review.Leftover("old", "codex", folder, link, target, True, skill)
+            monkeypatch.setattr(dashboard_changes, "find_leftovers", lambda: [leftover])
         append_log = dashboard_changes.append_action_log
 
         def log_before_remove(action, skill, log_folder, logged_target, when=None):
@@ -886,6 +898,12 @@ class TestLeftovers:
         assert (target / "SKILL.md").read_text().endswith("# old\n")
         [record] = log_of(spec_home, "old", "remove_leftover")
         assert record["target"] == str(target)
+        expected = (
+            "reinstalling brings this link back"
+            if install_folder
+            else "skillm will not recreate this removed link"
+        )
+        assert result["no_undo"] == expected
 
     def test_only_a_real_leftover_can_be_removed(self, served: Client, spec_home: HomeEnv) -> None:
         cli(spec_home, "install", "alpha")
