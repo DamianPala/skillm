@@ -2,6 +2,7 @@
 
 import json
 import os
+import stat
 import subprocess
 from pathlib import Path
 from typing import ClassVar
@@ -10,6 +11,7 @@ import pytest
 import send2trash.plat_other as freedesktop_trash
 
 import seam
+from conftest import write_skill
 from seam import skillm
 
 
@@ -125,6 +127,43 @@ class TestTrash:
         with pytest.raises(pytest.fail.Exception, match="another filesystem"):
             skillm.trash_path(victim)
         assert (victim / "SKILL.md").is_file()
+        assert spec_home.trashed_sources() == []
+
+    def test_a_link_to_a_read_only_folder_is_removed_without_touching_its_target_r27b(
+        self, spec_home
+    ):
+        target = write_skill(spec_home.home / "vetted" / "gamma", "gamma", "Vetted")
+        original_mode = stat.S_IMODE(target.stat().st_mode)
+        target.chmod(0o555)
+        files = {
+            path.relative_to(target): (path.read_bytes(), stat.S_IMODE(path.stat().st_mode))
+            for path in target.rglob("*")
+            if path.is_file()
+        }
+        link = spec_home.sources / "gamma-link"
+        link.symlink_to(target, target_is_directory=True)
+
+        try:
+            assert skillm.trash_path(link)
+
+            assert not os.path.lexists(link)
+            assert stat.S_IMODE(target.stat().st_mode) == 0o555
+            assert {
+                path.relative_to(target): (path.read_bytes(), stat.S_IMODE(path.stat().st_mode))
+                for path in target.rglob("*")
+                if path.is_file()
+            } == files
+            assert spec_home.trashed_sources() == []
+        finally:
+            target.chmod(original_mode)
+
+    def test_a_dangling_link_is_removed_r27b(self, spec_home):
+        link = spec_home.sources / "dangling"
+        link.symlink_to(spec_home.home / "missing", target_is_directory=True)
+
+        assert skillm.trash_path(link)
+
+        assert not os.path.lexists(link)
         assert spec_home.trashed_sources() == []
 
 

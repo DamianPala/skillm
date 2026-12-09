@@ -9,12 +9,17 @@ from skillm.core.output import log, scanner_text
 
 
 def trash_problem(path: Path) -> str | None:
-    """Send a file, folder or link to the trash; None on success, else the failure
-    on one escaped line, so the caller reports it once. Never deletes for good (R27b)."""
+    """Remove a link or send other paths to the trash; return an escaped failure line."""
+    is_link = is_link_path(path)
     try:
-        send2trash.send2trash(str(path))
+        if is_link:
+            _remove_link_path(path)
+        else:
+            send2trash.send2trash(str(path))
     except Exception as err:
         reason = scanner_text(str(err) or type(err).__name__)
+        if is_link:
+            return f"could not remove {scanner_text(home_short(path))}: {reason}"
         return f"could not send {scanner_text(home_short(path))} to the trash: {reason}"
     return None
 
@@ -25,6 +30,24 @@ def trash_path(path: Path) -> bool:
     if problem is not None:
         log.error(problem)
     return problem is None
+
+
+def is_link_path(path: Path) -> bool:
+    """Check a symlink or Windows junction without following it."""
+    return path.is_symlink() or os.path.isjunction(path)
+
+
+def link_target_text(path: Path) -> str:
+    """Return the link's own target text for the action log, without resolving it."""
+    return os.readlink(path)
+
+
+def _remove_link_path(path: Path) -> None:
+    """Remove the link itself, leaving its target untouched."""
+    if os.path.isjunction(path):
+        os.rmdir(path)
+    else:
+        os.unlink(path)
 
 
 def link_free_problem(path: Path, home: Path) -> str | None:

@@ -11,6 +11,8 @@ import send2trash
 
 from conftest import HomeEnv, write_skill
 from seam import skillm
+from skillm.backend import library as library_backend
+from skillm.commands import actions as action_commands
 
 
 @pytest.fixture(autouse=True)
@@ -221,13 +223,43 @@ class TestAddLocal:
         assert skillm.cmd_add(source=str(new), force=True) == 0
         link = bare_home.sources / "mine"
         assert link.resolve() == new.resolve()
-        assert bare_home.trashed_sources() == [link]
+        assert bare_home.trashed_sources() == []
+        assert (old / "sk" / "SKILL.md").is_file()
 
     def test_force_over_a_real_folder_trashes_it_whole(self, bare_home: HomeEnv, tmp_path: Path):
         write_skill(bare_home.sources / "mine" / "sk", "sk", "real")
         repo = write_skill(tmp_path / "mine" / "sk", "sk", "d").parent
         assert skillm.cmd_add(source=str(repo), force=True) == 0
         assert (bare_home.trash / "mine" / "sk" / "SKILL.md").is_file()
+
+    def test_force_removes_a_dangling_link_after_logging_its_target_r26a(
+        self, bare_home: HomeEnv, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        source = write_skill(tmp_path / "new" / "SKILL.md", "new", "New").parent
+        link = bare_home.sources / "new"
+        target = tmp_path / "missing"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(target, target_is_directory=True)
+        append_log = library_backend.append_action_log
+
+        def log_before_remove(action, skill, folder, logged_target, when=None):
+            assert link.is_symlink()
+            assert (action, skill, folder, logged_target) == (
+                "remove",
+                "new",
+                bare_home.sources,
+                str(target),
+            )
+            append_log(action, skill, folder, logged_target, when)
+
+        monkeypatch.setattr(library_backend, "append_action_log", log_before_remove)
+
+        assert skillm.cmd_add(source=str(source), force=True) == 0
+
+        assert link.resolve() == source.resolve()
+        assert json.loads((bare_home.skillm_dir / "actions.jsonl").read_text())["target"] == str(
+            target
+        )
 
     def test_not_a_directory(self, bare_home: HomeEnv, tmp_path: Path):
         assert skillm.cmd_add(source=str(tmp_path / "nope"), force=False) == 1
@@ -558,6 +590,42 @@ class TestRemove:
     def test_single_skill_source_is_removable_by_its_name(self, spec_home: HomeEnv):
         assert _remove("gamma") == 0
         assert not (spec_home.sources / "gamma").exists()
+
+    @pytest.mark.parametrize("dangling", [False, True], ids=["target", "dangling"])
+    def test_removing_a_source_link_logs_its_target_before_unlinking_r26a(
+        self,
+        spec_home: HomeEnv,
+        monkeypatch: pytest.MonkeyPatch,
+        dangling: bool,
+    ):
+        target = spec_home.home / "external" / "linked"
+        if not dangling:
+            target = write_skill(target, "linked", "Linked")
+        link = spec_home.sources / "linked"
+        link.symlink_to(target, target_is_directory=True)
+        append_log = action_commands.append_action_log
+
+        def log_before_remove(action, skill, folder, logged_target, when=None):
+            assert link.is_symlink()
+            assert (action, skill, folder, logged_target) == (
+                "remove",
+                "linked",
+                spec_home.sources,
+                str(target),
+            )
+            append_log(action, skill, folder, logged_target, when)
+
+        monkeypatch.setattr(action_commands, "append_action_log", log_before_remove)
+
+        assert _remove("linked") == 0
+
+        assert not os.path.lexists(link)
+        if dangling:
+            assert not target.exists()
+        else:
+            assert (target / "SKILL.md").read_text().endswith("# linked\n")
+        record = json.loads((spec_home.skillm_dir / "actions.jsonl").read_text())
+        assert record["target"] == str(target)
 
     def test_cli_exit_code_and_output(self, spec_home: HomeEnv):
         vetted = _vetted_copy(spec_home, "lib", "delta")

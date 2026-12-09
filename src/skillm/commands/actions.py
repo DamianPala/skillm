@@ -66,7 +66,7 @@ from skillm.backend.scan.release import (
 )
 from skillm.backend.shelf_state import ShelveRequest
 from skillm.backend.shelves import shelve_skill, unshelve_skill
-from skillm.backend.trash import trash_problem
+from skillm.backend.trash import is_link_path, link_target_text, trash_problem
 from skillm.backend.update import (
     SKILL_KEPT,
     _clone_lines,
@@ -208,17 +208,33 @@ def cmd_add(*, source: str, force: bool) -> int:
 def _finish_removal(
     entry: Path, is_clone: bool, completed: list[str]
 ) -> tuple[list[str], list[str]]:
-    names = [skill.name for skill in skills_in_folder(entry)] or [entry.name]
+    is_link = is_link_path(entry)
+    names = (
+        [entry.name]
+        if is_link
+        else [skill.name for skill in skills_in_folder(entry)] or [entry.name]
+    )
     # Extras first: a failure then leaves the clone in place, so a rerun finds it.
     try:
         dropped, keys = _drop_clone_extras(entry.name, completed) if is_clone else ([], [])
     except (CopyError, LockFileError, OSError) as err:
         raise CliError(KIND_OPERATION_FAILED, f"remove: {err}; the clone is kept") from err
+    if is_link:
+        try:
+            append_action_log("remove", entry.name, entry.parent, link_target_text(entry))
+        except OSError as err:
+            reason = err.strerror or str(err)
+            raise CliError(
+                KIND_OPERATION_FAILED,
+                f"remove: cannot write the action log before removing "
+                f"{home_short(entry)}: {reason}",
+            ) from err
     if problem := trash_problem(entry):
         raise CliError(KIND_OPERATION_FAILED, problem)
     completed.append(str(entry))
-    for skill_name in names:
-        append_action_log("remove", skill_name, entry.parent, entry)
+    if not is_link:
+        for skill_name in names:
+            append_action_log("remove", skill_name, entry.parent, entry)
     kind = "the library" if is_clone else "the sources folder"
     log.info(f"Removed '{entry.name}' from {kind}")
     return dropped, keys

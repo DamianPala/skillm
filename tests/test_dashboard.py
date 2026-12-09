@@ -29,6 +29,7 @@ import send2trash
 import seam
 from conftest import HomeEnv, write_skill
 from seam import skillm
+from skillm.dashboard import changes as dashboard_changes
 from test_scan_gate import Gate, add_lib_skill, commit_lib, lock_entry, record_of
 
 TOKEN_HEADER = "X-Skillm-Token"
@@ -843,6 +844,39 @@ class TestLeftovers:
         assert [source.name for source in spec_home.trashed_sources()] == ["old"]
         assert len(log_of(spec_home, "old", "remove_leftover")) == 1
         assert "old" not in served.rows() and result["no_undo"]
+
+    def test_remove_leftover_link_logs_its_target_before_removing_it_r26a(
+        self,
+        served: Client,
+        spec_home: HomeEnv,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        target = write_skill(spec_home.home / "external" / "old", "old", "Left")
+        folder = spec_home.home / ".codex" / "skills"
+        folder.mkdir(parents=True, exist_ok=True)
+        link = folder / "old"
+        link.symlink_to(target, target_is_directory=True)
+        append_log = dashboard_changes.append_action_log
+
+        def log_before_remove(action, skill, log_folder, logged_target, when=None):
+            assert link.is_symlink()
+            assert (action, skill, log_folder, logged_target) == (
+                "remove_leftover",
+                "old",
+                folder,
+                str(target),
+            )
+            append_log(action, skill, log_folder, logged_target, when)
+
+        monkeypatch.setattr(dashboard_changes, "append_action_log", log_before_remove)
+
+        status, result = served.post("/api/leftover", {"name": "old", "folder": str(folder)})
+
+        assert status == 200 and result["status"] == "done"
+        assert not os.path.lexists(link)
+        assert (target / "SKILL.md").read_text().endswith("# old\n")
+        [record] = log_of(spec_home, "old", "remove_leftover")
+        assert record["target"] == str(target)
 
     def test_only_a_real_leftover_can_be_removed(self, served: Client, spec_home: HomeEnv) -> None:
         cli(spec_home, "install", "alpha")

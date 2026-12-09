@@ -39,13 +39,13 @@ from skillm.backend.links import (
     uninstall_from_folders,
 )
 from skillm.backend.lock import Lock, locked_lock
-from skillm.backend.paths import get_paths, home_short
+from skillm.backend.paths import append_action_log, get_paths, home_short
 from skillm.backend.scan.gate import prepare_outcome, scan_preview
 from skillm.backend.scan.release import release_vetted_targets
 from skillm.backend.shelf_state import ShelfState, load_shelf_state
 from skillm.backend.shelves import take_off_shelf
 from skillm.backend.tools import find_tool
-from skillm.backend.trash import trash_problem
+from skillm.backend.trash import is_link_path, link_target_text, trash_problem
 from skillm.backend.vetted import _open_vetted_root, drop_vetted_copy, vetted_path
 from skillm.core.errors import (
     EXIT_OK,
@@ -253,7 +253,22 @@ def _replacement_problem(target: Path, force: bool, where: str) -> CliError | No
 
 
 def _trash_replacement(target: Path) -> CliError | None:
-    log.info(f"Moving the existing '{target.name}' to the trash...")
+    is_link = is_link_path(target)
+    message = (
+        f"Removing the existing link '{target.name}'..."
+        if is_link
+        else f"Moving the existing '{target.name}' to the trash..."
+    )
+    log.info(message)
+    if is_link:
+        try:
+            append_action_log("remove", target.name, target.parent, link_target_text(target))
+        except OSError as err:
+            reason = err.strerror or str(err)
+            return CliError(
+                KIND_OPERATION_FAILED,
+                f"cannot write the action log before removing {home_short(target)}: {reason}",
+            )
     if problem := trash_problem(target):
         return CliError(KIND_OPERATION_FAILED, problem)
     return None

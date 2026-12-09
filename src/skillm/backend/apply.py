@@ -21,7 +21,7 @@ from skillm.backend.links import (
     resolve_scope,
     uninstall_from_folders,
 )
-from skillm.backend.paths import get_paths, home_short
+from skillm.backend.paths import append_action_log, get_paths, home_short
 from skillm.backend.review import (
     TIER_INSTALLED,
     TIER_LIBRARY,
@@ -40,7 +40,12 @@ from skillm.backend.shelves import (
     shelve_skill,
     unshelve_skill,
 )
-from skillm.backend.trash import link_free_problem, trash_problem
+from skillm.backend.trash import (
+    is_link_path,
+    link_free_problem,
+    link_target_text,
+    trash_problem,
+)
 from skillm.backend.update import _tree_digest
 from skillm.backend.usage.readers import SHELF_PREFIX
 from skillm.core.errors import (
@@ -488,13 +493,27 @@ def _rescue_copy(name: str, entry: Path) -> tuple[Path | None, CliError | None, 
 
 
 def _trash_entry(name: str, entry: Path, *, action: str, notes: list[str]) -> CliError | None:
-    """Send a folder or link to the trash and log it (R26a)."""
+    """Remove a link or send a real folder to the trash, logging it (R26a)."""
+    is_link = is_link_path(entry)
+    if is_link:
+        try:
+            append_action_log(action, name, entry.parent, link_target_text(entry))
+        except OSError as err:
+            reason = err.strerror or str(err)
+            return CliError(
+                KIND_OPERATION_FAILED,
+                f"'{name}': cannot write the action log before removing "
+                f"{home_short(entry)}: {reason}",
+            )
     if problem := trash_problem(entry):
         return CliError(KIND_OPERATION_FAILED, f"'{name}': {problem}")
-    notes.append(f"sent {home_short(entry)} to the trash")
-    problem = _log_change(action, name, entry.parent, entry)
-    if problem:
-        notes.append(problem)
+    notes.append(
+        f"removed link {home_short(entry)}" if is_link else f"sent {home_short(entry)} to the trash"
+    )
+    if not is_link:
+        problem = _log_change(action, name, entry.parent, entry)
+        if problem:
+            notes.append(problem)
     return None
 
 
@@ -593,8 +612,7 @@ def _run_shelved(item: ApplyItem, options: ApplyOptions) -> SkillResult:
 
 
 def _remove_leftovers(item: ApplyItem, result: SkillResult) -> CliError | None:
-    """The leftover entries of a name nothing else holds: links go to the trash, a real
-    folder is rescued first when no source skill stands behind it (R24g, R27b)."""
+    """Remove leftover links; rescue a copy-only folder before sending it to trash."""
     name = item.decision.name
     for left in item.leftovers:
         if not left.is_link and item.copy_only:

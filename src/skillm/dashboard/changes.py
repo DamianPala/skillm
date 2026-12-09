@@ -21,13 +21,12 @@ from skillm.backend.links import (
     LINK_FAILED,
     LINK_NOT_A_LINK,
     TargetOptions,
-    _link_text,
     _log_change,
     resolve_scope,
     uninstall_from_folders,
 )
 from skillm.backend.lock import LockFileError, load_lock
-from skillm.backend.paths import get_paths, home_short
+from skillm.backend.paths import append_action_log, get_paths, home_short
 from skillm.backend.review import (
     NOTES_VERSION,
     TIER_INSTALLED,
@@ -57,7 +56,7 @@ from skillm.backend.shelf_state import (
     shelf_description,
 )
 from skillm.backend.shelves import _expected_target, shelve_skill, unshelve_skill
-from skillm.backend.trash import trash_path
+from skillm.backend.trash import link_target_text, trash_path
 from skillm.backend.update import _tree_digest
 from skillm.backend.usage.readers import SHELF_PREFIX
 from skillm.core.errors import (
@@ -616,20 +615,39 @@ def skill_text(name: str, folder: str) -> tuple[str | None, str]:
 
 
 def remove_leftover(name: str, folder: str) -> ChangeResult:
-    """R24g: send a leftover's link or folder to the trash and log it (R26a)."""
+    """R24g: remove a leftover's link or send its folder to trash, logging it (R26a)."""
     for left in find_leftovers():
         if left.name != name or not _same_folder(left.folder, folder):
             continue
-        target = _link_text(left.entry) if left.is_link else str(left.resolved)
+        problem = None
+        if left.is_link:
+            try:
+                target = link_target_text(left.entry)
+                append_action_log(ACT_LEFTOVER, name, left.folder, target)
+            except OSError as err:
+                reason = err.strerror or str(err)
+                return ChangeResult(
+                    ST_FAILED,
+                    f"Could not log removal of {home_short(left.entry)}: {reason}",
+                )
+        else:
+            target = str(left.resolved)
         if not trash_path(left.entry):
             return ChangeResult(ST_FAILED, f"{home_short(left.entry)} could not go to the trash")
-        problem = _log_change(ACT_LEFTOVER, name, left.folder, target)
+        if not left.is_link:
+            problem = _log_change(ACT_LEFTOVER, name, left.folder, target)
         result = ChangeResult(
             ST_DONE,
-            f"{home_short(left.entry)} went to the trash",
+            f"{home_short(left.entry)} was removed"
+            if left.is_link
+            else f"{home_short(left.entry)} went to the trash",
             notes=[problem] if problem else [],
             removed=True,
         )
-        result.no_undo = "a removed leftover comes back only from the trash"
+        result.no_undo = (
+            "reinstalling brings this link back"
+            if left.is_link
+            else "a removed leftover comes back only from the trash"
+        )
         return result
     return _refused(f"'{name}' is no longer a leftover in {home_short(Path(folder))}")

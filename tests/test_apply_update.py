@@ -21,6 +21,7 @@ import send2trash
 import seam
 from conftest import HomeEnv, _git, write_skill
 from seam import skillm
+from skillm.backend import apply as apply_backend
 from test_cli_standard import conforms, last_stderr_object
 from test_scan_gate import (
     Gate,
@@ -502,6 +503,36 @@ class TestApplyTrash:
         assert not left.exists()
         assert (own.skillm_dir / "rescued" / "old" / "SKILL.md").is_file()
         assert "leftover_remove" in actions(own, "old")
+
+    def test_a_leftover_link_logs_its_target_before_removing_it_r26a(
+        self, own: HomeEnv, monkeypatch: pytest.MonkeyPatch
+    ):
+        target = write_skill(own.home / "external" / "old", "old", "Old one")
+        link = own.home / ".codex" / "skills" / "old"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(target, target_is_directory=True)
+        append_log = apply_backend.append_action_log
+
+        def log_before_remove(action, skill, folder, logged_target, when=None):
+            assert link.is_symlink()
+            assert (action, skill, folder, logged_target) == (
+                "leftover_remove",
+                "old",
+                link.parent,
+                str(target),
+            )
+            append_log(action, skill, folder, logged_target, when)
+
+        monkeypatch.setattr(apply_backend, "append_action_log", log_before_remove)
+        notes: list[str] = []
+
+        assert (
+            apply_backend._trash_entry("old", link, action="leftover_remove", notes=notes) is None
+        )
+
+        assert not os.path.lexists(link)
+        assert (target / "SKILL.md").is_file()
+        assert action_log(own)[-1]["target"] == str(target)
 
     def test_a_leftover_name_that_is_a_skill_follows_the_tier_rules_only(self, own):
         folder = own.home / ".codex" / "skills"
