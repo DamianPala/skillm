@@ -35,6 +35,7 @@ from skillm.backend.links import (
     _install_folders_to_check,
     _is_link,
     _link_lines,
+    _link_text,
     install_into_folders,
     uninstall_from_folders,
 )
@@ -45,7 +46,7 @@ from skillm.backend.scan.release import release_vetted_targets
 from skillm.backend.shelf_state import ShelfState, load_shelf_state
 from skillm.backend.shelves import take_off_shelf
 from skillm.backend.tools import find_tool
-from skillm.backend.trash import is_link_path, link_target_text, trash_problem
+from skillm.backend.trash import trash_problem
 from skillm.backend.vetted import _open_vetted_root, drop_vetted_copy, vetted_path
 from skillm.core.errors import (
     EXIT_OK,
@@ -253,7 +254,7 @@ def _replacement_problem(target: Path, force: bool, where: str) -> CliError | No
 
 
 def _trash_replacement(target: Path) -> CliError | None:
-    is_link = is_link_path(target)
+    is_link = _is_link(target)
     message = (
         f"Removing the existing link '{target.name}'..."
         if is_link
@@ -262,7 +263,7 @@ def _trash_replacement(target: Path) -> CliError | None:
     log.info(message)
     if is_link:
         try:
-            append_action_log("remove", target.name, target.parent, link_target_text(target))
+            append_action_log("remove", target.name, target.parent, _link_text(target))
         except OSError as err:
             reason = err.strerror or str(err)
             return CliError(

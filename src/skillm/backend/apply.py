@@ -17,6 +17,7 @@ from skillm.backend.links import (
     SkillResult,
     TargetOptions,
     _is_link,
+    _link_text,
     _log_change,
     resolve_scope,
     uninstall_from_folders,
@@ -40,12 +41,7 @@ from skillm.backend.shelves import (
     shelve_skill,
     unshelve_skill,
 )
-from skillm.backend.trash import (
-    is_link_path,
-    link_free_problem,
-    link_target_text,
-    trash_problem,
-)
+from skillm.backend.trash import link_free_problem, trash_problem
 from skillm.backend.update import _tree_digest
 from skillm.backend.usage.readers import SHELF_PREFIX
 from skillm.core.errors import (
@@ -494,10 +490,10 @@ def _rescue_copy(name: str, entry: Path) -> tuple[Path | None, CliError | None, 
 
 def _trash_entry(name: str, entry: Path, *, action: str, notes: list[str]) -> CliError | None:
     """Remove a link or send a real folder to the trash, logging it (R26a)."""
-    is_link = is_link_path(entry)
+    is_link = _is_link(entry)
     if is_link:
         try:
-            append_action_log(action, name, entry.parent, link_target_text(entry))
+            append_action_log(action, name, entry.parent, _link_text(entry))
         except OSError as err:
             reason = err.strerror or str(err)
             return CliError(

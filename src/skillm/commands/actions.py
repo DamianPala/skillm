@@ -39,7 +39,9 @@ from skillm.backend.links import (
     LINK_WOULD_REPLACE,
     SkillResult,
     TargetOptions,
+    _is_link,
     _link_lines,
+    _link_text,
     resolve_scope,
     resolve_skill,
 )
@@ -66,7 +68,7 @@ from skillm.backend.scan.release import (
 )
 from skillm.backend.shelf_state import ShelveRequest
 from skillm.backend.shelves import shelve_skill, unshelve_skill
-from skillm.backend.trash import is_link_path, link_target_text, trash_problem
+from skillm.backend.trash import trash_problem
 from skillm.backend.update import (
     SKILL_KEPT,
     _clone_lines,
@@ -208,7 +210,7 @@ def cmd_add(*, source: str, force: bool) -> int:
 def _finish_removal(
     entry: Path, is_clone: bool, completed: list[str]
 ) -> tuple[list[str], list[str]]:
-    is_link = is_link_path(entry)
+    is_link = _is_link(entry)
     names = (
         [entry.name]
         if is_link
@@ -221,7 +223,7 @@ def _finish_removal(
         raise CliError(KIND_OPERATION_FAILED, f"remove: {err}; the clone is kept") from err
     if is_link:
         try:
-            append_action_log("remove", entry.name, entry.parent, link_target_text(entry))
+            append_action_log("remove", entry.name, entry.parent, _link_text(entry))
         except OSError as err:
             reason = err.strerror or str(err)
             raise CliError(

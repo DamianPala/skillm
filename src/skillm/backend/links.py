@@ -23,6 +23,7 @@ from skillm.backend.paths import (
     home_short,
     read_action_log,
 )
+from skillm.backend.trash import _is_link
 from skillm.core.errors import (
     KIND_CONFLICT,
     KIND_INVALID_INPUT,
@@ -74,11 +75,6 @@ def _create_link(link: Path, target: Path) -> None:
     # Fallback: copy directory (loses live-edit)
     shutil.copytree(target, link)
     log.warning(f"Copied (no symlink/junction support): {home_short(link)}")
-
-
-def _is_link(path: Path) -> bool:
-    """Check if path is a symlink or junction."""
-    return path.is_symlink() or os.path.isjunction(path)
 
 
 def _remove_link(link: Path) -> None:

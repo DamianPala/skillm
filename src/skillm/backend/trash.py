@@ -10,7 +10,7 @@ from skillm.core.output import log, scanner_text
 
 def trash_problem(path: Path) -> str | None:
     """Remove a link or send other paths to the trash; return an escaped failure line."""
-    is_link = is_link_path(path)
+    is_link = _is_link(path)
     try:
         if is_link:
             _remove_link_path(path)
@@ -32,14 +32,9 @@ def trash_path(path: Path) -> bool:
     return problem is None
 
 
-def is_link_path(path: Path) -> bool:
-    """Check a symlink or Windows junction without following it."""
+def _is_link(path: Path) -> bool:
+    """Check if path is a symlink or junction."""
     return path.is_symlink() or os.path.isjunction(path)
-
-
-def link_target_text(path: Path) -> str:
-    """Return the link's own target text for the action log, without resolving it."""
-    return os.readlink(path)
 
 
 def _remove_link_path(path: Path) -> None:

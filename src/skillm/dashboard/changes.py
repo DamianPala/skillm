@@ -21,6 +21,7 @@ from skillm.backend.links import (
     LINK_FAILED,
     LINK_NOT_A_LINK,
     TargetOptions,
+    _link_text,
     _log_change,
     resolve_scope,
     uninstall_from_folders,
@@ -56,7 +57,7 @@ from skillm.backend.shelf_state import (
     shelf_description,
 )
 from skillm.backend.shelves import _expected_target, shelve_skill, unshelve_skill
-from skillm.backend.trash import link_target_text, trash_path
+from skillm.backend.trash import trash_path
 from skillm.backend.update import _tree_digest
 from skillm.backend.usage.readers import SHELF_PREFIX
 from skillm.core.errors import (
@@ -622,7 +623,7 @@ def remove_leftover(name: str, folder: str) -> ChangeResult:
         problem = None
         if left.is_link:
             try:
-                target = link_target_text(left.entry)
+                target = _link_text(left.entry)
                 append_action_log(ACT_LEFTOVER, name, left.folder, target)
             except OSError as err:
                 reason = err.strerror or str(err)
