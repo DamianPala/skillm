@@ -35,7 +35,6 @@ skillm install code-notes
 
 - **Core**: Python 3.12+, `git`, and `uv`; `uv tool install` brings the package's pinned `click` and `rich` dependencies.
 - **Third-party scanning**: `uvx` (runs `cisco-ai-skill-scanner==2.3.2`) and [`skilljudge`](https://github.com/DamianPala/skilljudge) 0.3.0+ (`uv tool install git+https://github.com/DamianPala/skilljudge`) with `OPENROUTER_API_KEY` set in your environment.
-- **Single-file URL downloads**: `curl` (for `skillm add https://.../SKILL.md`).
 - **Codex usage on Python 3.12 or 3.13**: `zstdcat` to read compressed `.jsonl.zst` session logs (Python 3.14 reads them natively).
 - **Safe folder removal**: `trash-put` from `trash-cli` (used instead of `rm` when removing non-symlink skill folders or library clones).
 
@@ -152,7 +151,7 @@ In a bug report include the command, its `--verbose` output, your OS and Python 
 Report security issues through GitHub's private vulnerability reporting on this repository. `skillm` collects no telemetry, and `skillm dashboard` serves only `127.0.0.1` with a per-run token (requests without it get 403). Data leaves your machine only in these cases:
 
 - **Git remotes** (`skillm add`, `skillm update`): `git clone` and `git fetch` contact GitHub or the HTTPS/SSH remote you pass (no hooks, no submodules).
-- **Single-file URLs** (`skillm add`): `curl` downloads the HTTP/HTTPS `.md` file you pass (up to 1 MiB, no redirects).
+- **Single-file URLs** (`skillm add`): `skillm` downloads the HTTP/HTTPS `.md` file you pass (up to 1 MiB in 60 seconds, no redirects).
 - **PyPI via `uvx`** (rule scan): `uvx` fetches `cisco-ai-skill-scanner==2.3.2` when not cached.
 - **OpenRouter via `skilljudge`** (model scan): sends third-party skill text to `https://openrouter.ai` (or `https://eu.openrouter.ai` with `--eu`) under your `OPENROUTER_API_KEY` (about 0.22 cents per skill).
 

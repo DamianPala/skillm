@@ -40,10 +40,11 @@ Both scanners read only that copy.
 A copy that passes (or that you confirm) becomes the read-only **vetted copy** under `~/.agents/_skillm/vetted`, recorded in `lock.json` with a hash of its files.
 Install folders and shelves always point to the vetted copy, so a manual `git pull` inside the library clone changes nothing an agent loads.
 
-Single-file `.md` downloads use `curl` with a 60-second timeout and a 1 MiB size cap.
+`skillm` downloads single-file HTTP/HTTPS `.md` URLs itself with a 60-second deadline and a 1 MiB size cap.
 Redirects are never followed.
 Instead, `skillm` fails and prints the redirect target so you can add it directly.
-Hosts must resolve to public IP addresses, and `curl` is pinned to those addresses unless a proxy environment variable (`http_proxy`, `https_proxy`, or `all_proxy`) is set.
+For direct downloads, `skillm` connects only to the public IP addresses it checked.
+When an HTTP proxy applies (`http_proxy`, `https_proxy`, or `all_proxy`, subject to `no_proxy`), the proxy resolves the host.
 
 `skillm update` fetches git library clones with hooks, submodules, tags, and `file`/`ext` protocols disabled.
 It refuses any clone whose `.git` is a link or gitfile, or whose config holds unexpected keys.
