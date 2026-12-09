@@ -13,6 +13,7 @@ from skillm.backend.discovery import library_repo_name
 from skillm.backend.doctor import _doctor_text, doctor_document, doctor_items
 from skillm.backend.frontmatter import Skill, safe_folder_name
 from skillm.backend.fsutil import CopyError, _is_git_name, lock_key
+from skillm.backend.git import redact_source_error, redact_url_userinfo
 from skillm.backend.library import (
     _clone_lock_keys,
     _drop_clone_extras,
@@ -184,7 +185,7 @@ def cmd_add(*, source: str, force: bool) -> int:
         plan = plan_add(source, force)
         entry = _entry_data(plan.entry)
         data: dict[str, object] = {
-            "source": source,
+            "source": redact_url_userinfo(source),
             "kind": plan.kind,
             "entry": entry,
             "changed": not dry_run,
@@ -203,7 +204,8 @@ def cmd_add(*, source: str, force: bool) -> int:
     except CliError as err:
         return fail(err.with_completed(completed))
     except (OSError, ValueError) as err:
-        return fail(CliError(KIND_OPERATION_FAILED, f"add: {err}").with_completed(completed))
+        detail = redact_source_error(str(err), source)
+        return fail(CliError(KIND_OPERATION_FAILED, f"add: {detail}").with_completed(completed))
     return EXIT_OK
 
 

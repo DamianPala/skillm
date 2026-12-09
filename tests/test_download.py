@@ -19,6 +19,7 @@ from seam import skillm
 from skillm import app as app_module
 from skillm.backend import git as git_module
 from skillm.backend import library as library_module
+from skillm.backend import paths as paths_module
 from skillm.backend import tools as tools_module
 from skillm.commands import actions as actions_module
 from test_add_remove_output import assert_add_pair, home_bytes, last_stderr_object
@@ -290,6 +291,43 @@ def test_add_url_on_loopback_r4_f7_r4c_r5a(
         assert actual["skills"] == ["served"]
         assert (entry / "served" / "SKILL.md").read_bytes() == _BODY
         assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize(("path", "code"), [("ok.md", 0), ("302.md", 1)])
+def test_r53c_add_redacts_credentials_in_https_output_and_logs(
+    bare_home: HomeEnv,
+    pinned: None,
+    tls_context: ssl.SSLContext,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    *,
+    path: str,
+    code: int,
+) -> None:
+    password = "fixture-password%21"
+    paths_module.append_action_log("install", "example", bare_home.home, "example")
+    action_log = paths_module.get_paths().action_log
+    with _serve(tls_context, tls=True) as server, caplog.at_level(logging.INFO):
+        host = f"{_HOST}:{server.server_port}"
+        url = f"https://alice:{password}@{host}/{path}"
+        shown = f"https://***@{host}/{path}"
+        args = ["add", url, "--json", "--verbose"]
+        assert app_module.main([*args, "--dry-run"]) == 0
+        preview = capsys.readouterr()
+        assert app_module.main(args) == code
+        actual = capsys.readouterr()
+
+    text = preview.out + preview.err + actual.out + actual.err + caplog.text
+    text += action_log.read_text()
+    assert password not in text and "fixture-password!" not in text and "alice:" not in text
+    assert json.loads(preview.out)["source"] == shown
+    assert f"Downloading {shown}" in caplog.text
+    if code == 0:
+        assert json.loads(actual.out)["source"] == shown
+    else:
+        assert actual.out == ""
+        message = last_stderr_object(actual.err)["error"]["message"]
+        assert shown in message and f"https://***@{host}/ok.md" in message
 
 
 def test_f7_add_url_exits_1_on_redirect_and_saves_nothing(

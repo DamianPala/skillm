@@ -23,6 +23,8 @@ from skillm.backend.git import (
     download_url_problem,
     fetch_git_clone,
     fetch_url_text,
+    redact_source_error,
+    redact_url_userinfo,
     repo_name_from_url,
 )
 from skillm.backend.links import (
@@ -301,17 +303,21 @@ def _git_entry_name(url: str) -> str:
     if not allowed_git_url(url):
         raise CliError(
             KIND_INVALID_INPUT,
-            f"git URL not allowed: {url}",
+            f"git URL not allowed: {redact_url_userinfo(url)}",
             hint="Use https://..., ssh://..., git@host:path or owner/repo.",
         )
     if "://" in url:
         try:
             _ = urlparse(url).port
         except ValueError as err:
-            raise CliError(KIND_OPERATION_FAILED, f"git clone failed: {err}") from err
+            detail = redact_source_error(str(err), url)
+            raise CliError(KIND_OPERATION_FAILED, f"git clone failed: {detail}") from err
     name = repo_name_from_url(url)
     if not safe_folder_name(name):
-        raise CliError(KIND_PRECONDITION_FAILED, f"Cannot make a library folder name from '{url}'")
+        raise CliError(
+            KIND_PRECONDITION_FAILED,
+            f"Cannot make a library folder name from '{redact_url_userinfo(url)}'",
+        )
     return name
 
 
@@ -320,13 +326,15 @@ def _plan_remote_entry(kind: str, url: str) -> Path:
     if kind == "git":
         return library / _git_entry_name(url)
     if problem := download_url_problem(url):
+        shown = redact_url_userinfo(url)
         if problem == "only http and https URLs can be downloaded":
             raise CliError(
-                KIND_PRECONDITION_FAILED, f"Only http and https URLs can be downloaded: {url}"
+                KIND_PRECONDITION_FAILED, f"Only http and https URLs can be downloaded: {shown}"
             )
         if problem == _HTTP_CREDENTIALS_PROBLEM:
             raise CliError(KIND_OPERATION_FAILED, f"Download failed: {problem}")
-        raise CliError(KIND_OPERATION_FAILED, f"Download failed: {url} ({problem})")
+        detail = redact_source_error(problem, url)
+        raise CliError(KIND_OPERATION_FAILED, f"Download failed: {shown} ({detail})")
     return library / url_slug(url)
 
 
@@ -360,10 +368,11 @@ def plan_add(source: str, force: bool) -> AddPlan:
 
 def _add_git(url: str, target: Path, completed: list[str]) -> list[str]:
     target.parent.mkdir(parents=True, exist_ok=True)
-    log.info(f"Cloning {url} -> library/{target.name}/")
+    log.info(f"Cloning {redact_url_userinfo(url)} -> library/{target.name}/")
     ok, error = fetch_git_clone(url, target)
     if not ok:
-        raise CliError(KIND_OPERATION_FAILED, f"git clone failed: {error}")
+        detail = redact_source_error(error, url)
+        raise CliError(KIND_OPERATION_FAILED, f"git clone failed: {detail}")
     completed.append(str(target))
     skills = [s.name for s in skills_in_folder(target)]
     if skills:
@@ -433,10 +442,12 @@ def _skill_folder_name(url: str, content: str) -> str:
 def _add_url(url: str, folder: Path, completed: list[str]) -> list[str]:
     """Download a single SKILL.md into the library; it counts as third-party (R4)."""
     library = folder.parent
-    log.info(f"Downloading {url}")
+    shown = redact_url_userinfo(url)
+    log.info(f"Downloading {shown}")
     content, error = fetch_url_text(url)
     if content is None:
-        message = f"Download failed: {url}{f' ({error})' if error else ''}"
+        detail = redact_source_error(error, url)
+        message = f"Download failed: {shown}{f' ({detail})' if detail else ''}"
         raise CliError(KIND_OPERATION_FAILED, message)
     name = _skill_folder_name(url, content)
     if not safe_folder_name(name):

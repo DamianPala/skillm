@@ -1,6 +1,8 @@
 """R4, R50, R4b, R4c and R5a: add/remove previews and structured results."""
 
 import json
+import logging
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -9,6 +11,7 @@ import send2trash
 from conftest import HomeEnv, _git, write_skill
 from seam import skillm
 from skillm import app as app_module
+from skillm.backend import git as git_module
 from skillm.backend import library as library_module
 from skillm.core.errors import COMMAND_META
 from test_cli_standard import conforms, last_stderr_object
@@ -100,6 +103,37 @@ def test_add_git_r4_r4c_r5a(bare_home: HomeEnv, monkeypatch, capsys):
     assert_add_pair(preview, actual, "acme/repo", "git", entry)
     assert actual["skills"] == ["beta"]
     assert (entry / ".git").is_dir()
+
+
+@pytest.mark.parametrize(("scheme", "code"), [("http", 2), ("https", 1)])
+def test_r4_add_git_redacts_credentials_and_configures_a_clean_origin(
+    bare_home: HomeEnv,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    *,
+    scheme: str,
+    code: int,
+) -> None:
+    source = f"{scheme}://alice:fixture-secret@example.invalid/lib.git"
+    origin = "https://example.invalid/lib.git"
+    shown = f"{scheme}://***@example.invalid/lib.git"
+    calls = []
+
+    def clone(argv, *, env, **kwargs):
+        calls.append(argv)
+        assert argv[-2] == origin
+        assert env["GIT_CONFIG_KEY_0"] == f"url.{source}.insteadOf"
+        assert env["GIT_CONFIG_VALUE_0"] == origin
+        return subprocess.CompletedProcess(argv, 1, "", f"could not fetch {source}")
+
+    monkeypatch.setattr(git_module.subprocess, "run", clone)
+    with caplog.at_level(logging.INFO):
+        assert app_module.main(["add", source, "--json"]) == code
+    output = capsys.readouterr()
+    assert bool(calls) == (scheme == "https")
+    assert shown in output.err
+    assert "fixture-secret" not in output.out + output.err + caplog.text
 
 
 @pytest.mark.parametrize("name", ["own", "lib"])

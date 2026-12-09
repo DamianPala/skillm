@@ -25,6 +25,25 @@ def repo_name_from_url(url: str) -> str:
     return url.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
 
 
+_HTTP_USERINFO = re.compile(r"^([\x00-\x20]*https?://)([^/?#]*@)", re.IGNORECASE)
+
+
+def redact_url_userinfo(url: str) -> str:
+    return _HTTP_USERINFO.sub(r"\g<1>***@", url, count=1)
+
+
+def redact_source_error(text: str, source: str) -> str:
+    """Remove source credentials from transport diagnostics, including echoed passwords."""
+    match = _HTTP_USERINFO.match(source)
+    if match is None:
+        return text
+    clean = text.replace(source, redact_url_userinfo(source))
+    _, _, password = match[2][:-1].partition(":")
+    if not password:
+        return clean
+    return clean.replace(password, "***").replace(url_unquote(password), "***")
+
+
 # --- Network (tests replace these two functions with local fixtures) ---
 
 _GIT_ENV = {
@@ -52,6 +71,15 @@ def fetch_git_clone(url: str, target: Path) -> tuple[bool, str]:
     git = find_tool("git")  # never one in the current directory
     if git is None:
         return False, "git was not found in PATH"
+    # Rewrite only for this subprocess so Git stores the credential-free origin.
+    origin = _HTTP_USERINFO.sub(r"\g<1>", url, count=1)
+    env = _git_clone_env()
+    if origin != url:
+        env.update(
+            GIT_CONFIG_COUNT="1",
+            GIT_CONFIG_KEY_0=f"url.{url}.insteadOf",
+            GIT_CONFIG_VALUE_0=origin,
+        )
     result = subprocess.run(
         [
             git,
@@ -75,12 +103,12 @@ def fetch_git_clone(url: str, target: Path) -> tuple[bool, str]:
             "--no-local",
             "--no-recurse-submodules",
             "--",
-            url,
+            origin,
             str(target),
         ],
         capture_output=True,
         text=True,
-        env=_git_clone_env(),
+        env=env,
         check=False,
     )
     return result.returncode == 0, result.stderr.strip()
@@ -263,7 +291,7 @@ def _download_body(response: http.client.HTTPResponse, url: str) -> tuple[str | 
         if where:
             with suppress(ValueError):
                 where = urljoin(url, where)
-        destination = where or "another address"
+        destination = redact_url_userinfo(where) if where else "another address"
         return None, f"redirected (HTTP {code}) to {destination}; add that URL directly"
     if not 200 <= code < 300:
         return None, f"HTTP {code}"
