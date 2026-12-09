@@ -57,14 +57,14 @@ ab set media dark
 ab screenshot "$demo_root/review-dark.png"
 
 ab set media light
-ab set viewport 1280 1263 2
+ab set viewport 1280 1280 2
 ab click 'button[data-tab=skills]'
 ab wait --text db-snapshot
 ab select 'select[aria-label=origin]' third-party
 ab click 'tr:has(button[aria-label$=" of db-snapshot"]) button[data-t=installed]'
 ab wait --text 'Confirm and go on'
 ab scroll up 3000
-ab mouse move 1260 1259
+ab mouse move 1260 1276
 ab screenshot "$demo_root/skills.png"
 
 ln -s "$demo_root/fake-home/projects/missing/SKILL.md" "$demo_root/fake-home/.claude/skills/old-publish"

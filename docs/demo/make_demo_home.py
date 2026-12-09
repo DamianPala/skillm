@@ -102,7 +102,7 @@ name = re.search(r"^name: (.+)$", (folder / "SKILL.md").read_text(), re.M)[1]
 stored = Path(__file__).with_name("verdicts.json")
 verdict, findings = json.loads(stored.read_text())[name]
 arm = dict(verdict=verdict, findings=findings, notes=[], incomplete_reason=None)
-print(json.dumps(dict(result, verdict=verdict, arms={"demo": arm})))
+print(json.dumps(dict(result, verdict=verdict, arms={"security": arm})))
 sys.exit({"pass": 0, "warn": 1, "block": 2}[verdict])
 """
 
