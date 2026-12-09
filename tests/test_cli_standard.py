@@ -11,6 +11,7 @@ import pytest
 import seam
 from seam import skillm
 from skillm.core.entry import Root
+from skillm.core.errors import COMMAND_META
 
 CLAIM = {
     "name": "cli-design-standard",
@@ -34,6 +35,12 @@ def schema(env, *path):
 
 def last_stderr_object(text):
     return json.loads([ln for ln in text.splitlines() if ln.strip()][-1])
+
+
+def test_commands_with_confirmation_gates_declare_them():
+    """R3a, D7, R46: require_yes and require_library_yes can be reached via these commands."""
+    gated_commands = {"apply", "confirm", "install", "shelve", "update"}
+    assert {name for name, meta in COMMAND_META.items() if meta.confirm} == gated_commands
 
 
 def conforms(value, schema_):

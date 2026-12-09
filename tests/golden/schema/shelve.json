@@ -7,7 +7,7 @@
       "type": "string"
     }
   ],
-  "confirm": false,
+  "confirm": true,
   "description": "put a skill on a topic shelf",
   "effects": "idempotent",
   "exit_codes": {

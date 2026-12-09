@@ -172,6 +172,7 @@ register_command_meta(
     "shelve",
     CommandMeta(
         effects="idempotent",
+        confirm=True,
         output=_SHELF_CHANGE_SCHEMA,
         output_description=(
             "The skill, its topic and what happened (`action`), the shelf link, the "
