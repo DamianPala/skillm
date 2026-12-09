@@ -40,7 +40,7 @@ from skillm.backend.shelves import (
     shelve_skill,
     unshelve_skill,
 )
-from skillm.backend.trash import link_free_problem, trash_path
+from skillm.backend.trash import link_free_problem, trash_problem
 from skillm.backend.update import _tree_digest
 from skillm.backend.usage.readers import SHELF_PREFIX
 from skillm.core.errors import (
@@ -489,8 +489,8 @@ def _rescue_copy(name: str, entry: Path) -> tuple[Path | None, CliError | None, 
 
 def _trash_entry(name: str, entry: Path, *, action: str, notes: list[str]) -> CliError | None:
     """Send a folder or link to the trash and log it (R26a)."""
-    if not trash_path(entry):
-        return CliError(KIND_OPERATION_FAILED, f"'{name}': trash failed for {home_short(entry)}")
+    if problem := trash_problem(entry):
+        return CliError(KIND_OPERATION_FAILED, f"'{name}': {problem}")
     notes.append(f"sent {home_short(entry)} to the trash")
     problem = _log_change(action, name, entry.parent, entry)
     if problem:

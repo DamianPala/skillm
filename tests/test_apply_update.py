@@ -468,6 +468,9 @@ class TestApplyTrash:
         monkeypatch.setattr(send2trash, "send2trash", fail)
         path = decisions(own, {"solo": {"decision": LI}})
         assert skillm.cmd_apply(file=path, go=True, eu=False, confirm=False) == 1
+        err = capsys.readouterr().err
+        assert err.count("trash is unavailable") == 1
+        assert "'solo': could not send" in err
         assert claude(own, "solo").is_dir()  # still there
         assert (own.skillm_dir / "rescued" / "solo" / "SKILL.md").is_file()
         monkeypatch.setattr(send2trash, "send2trash", original)
