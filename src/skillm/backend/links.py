@@ -250,6 +250,10 @@ class LinkResult:
     status: str
     message: str = ""
 
+    @property
+    def changed(self) -> bool:
+        return self.status in (LINK_INSTALLED, LINK_COPIED, LINK_REPLACED, LINK_REMOVED)
+
     def as_dict(self) -> dict[str, object]:
         data: dict[str, object] = {
             "folder": str(self.folder),
@@ -272,6 +276,18 @@ class SkillResult:
     unshelved_from: str | None = None  # the topic a global install took it off (R11d)
     notes: list[str] = field(default_factory=list)  # scan results, left-out links
     kept_links: list[str] = field(default_factory=list)  # R52: links added in sources
+    mutated: bool = False
+    confirmation_item: str | None = None
+    release_targets: list[str] = field(default_factory=list)
+
+    @property
+    def changed(self) -> bool:
+        return bool(
+            self.mutated
+            or self.unshelved_from
+            or self.kept_links
+            or any(link.changed for link in self.links)
+        )
 
     @property
     def failure(self) -> CliError | None:

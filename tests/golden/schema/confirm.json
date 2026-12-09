@@ -43,8 +43,19 @@
       "dry_run": {
         "type": "boolean"
       },
+      "requires_confirmation": {
+        "description": "Present only with --dry-run.",
+        "type": "boolean"
+      },
       "skill": {
         "type": "string"
+      },
+      "targets": {
+        "description": "Present only with --dry-run.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       },
       "verdict": {
         "enum": [

@@ -13,6 +13,9 @@ from skillm.backend.frontmatter import Skill, parse_frontmatter, safe_folder_nam
 from skillm.backend.fsutil import _check_name, _is_git_name, _resolve_path, _same_folder
 from skillm.backend.git import fetch_git_clone, fetch_url_text, repo_name_from_url
 from skillm.backend.links import (
+    LINK_WOULD_INSTALL,
+    LINK_WOULD_REMOVE,
+    LINK_WOULD_REPLACE,
     InstallScope,
     SkillResult,
     TargetOptions,
@@ -26,6 +29,7 @@ from skillm.backend.links import (
 from skillm.backend.lock import locked_lock
 from skillm.backend.paths import get_paths, home_short
 from skillm.backend.scan.gate import prepare_outcome, scan_preview
+from skillm.backend.scan.release import release_vetted_targets
 from skillm.backend.shelf_state import ShelfState, load_shelf_state
 from skillm.backend.shelves import take_off_shelf
 from skillm.backend.trash import require_trash, trash_path
@@ -38,7 +42,7 @@ from skillm.core.errors import (
     CliError,
     run_context,
 )
-from skillm.core.output import emit_result, escape_controls, fail, log
+from skillm.core.output import emit_result, escape_controls, fail, log, preview_fields
 
 
 def _failure_error(command: str, results: list[SkillResult]) -> CliError | None:
@@ -99,14 +103,34 @@ def _report(
         lines.append(f"{done_word} {count} link(s) in the {scope.label} scope")
     elif command == "uninstall":
         lines.append("Nothing to uninstall")
-    data = {
+    data: dict[str, object] = {
         "scope": scope.label,
         "dry_run": dry_run,
         "skills": [r.as_dict() for r in results],
         "failed": sum(1 for r in results if r.failure),
+        "changed": not dry_run and any(r.changed for r in results),
     }
+    if dry_run:
+        data.update(_link_preview(results))
     emit_result(data, "\n".join(lines))
     return fail(failure) if failure else EXIT_OK
+
+
+def _link_preview(results: list[SkillResult]) -> dict[str, object]:
+    targets = [
+        str(link.path)
+        for result in results
+        for link in result.links
+        if link.status in (LINK_WOULD_INSTALL, LINK_WOULD_REPLACE, LINK_WOULD_REMOVE)
+    ]
+    targets += [path for result in results for path in result.kept_links]
+    targets += [path for result in results for path in result.release_targets]
+    targets += [
+        f"{result.skill} (shelf-{result.unshelved_from})"
+        for result in results
+        if result.unshelved_from
+    ]
+    return preview_fields(targets, [r.confirmation_item for r in results if r.confirmation_item])
 
 
 def _preview_install(skill: Skill, opts: TargetOptions) -> SkillResult:
@@ -115,7 +139,9 @@ def _preview_install(skill: Skill, opts: TargetOptions) -> SkillResult:
     if preview.error:
         return SkillResult(skill.name, error=preview.error)
     target = vetted_path(preview.clone, skill.name) if preview.clone else None
-    return SkillResult(skill.name, target=target, notes=[preview.dry_run_note()])
+    return SkillResult(
+        skill.name, target=target, notes=[preview.dry_run_note()], confirmation_item=preview.item
+    )
 
 
 def _install_one(
@@ -128,13 +154,17 @@ def _install_one(
     if isinstance(resolved, CliError):
         return SkillResult(name, error=resolved)
     skill = resolved
+    mutated = False
+    confirmation_item = None
     if dry_run and skill.source == "library":
         gated = _preview_install(skill, opts)
         if gated.error:
             return gated
         target, notes = gated.target, gated.notes
+        confirmation_item = gated.confirmation_item
     else:
         outcome = prepare_outcome(skill, opts)
+        mutated = outcome.changed
         target, notes = outcome.target, list(outcome.notes)
         if outcome.error or target is None:
             return SkillResult(name, error=outcome.error, notes=notes)
@@ -150,6 +180,8 @@ def _install_one(
         links=links,
         notes=notes,
         unshelved_from=off.topic if off else None,
+        mutated=mutated,
+        confirmation_item=confirmation_item,
     )
 
 
@@ -174,6 +206,9 @@ def _uninstall_one(name: str, scope: InstallScope, dry_run: bool) -> SkillResult
     result = SkillResult(name, links=uninstall_from_folders(name, scope.folders, dry_run=dry_run))
     result.kept_links = [str(k.link) for k in kept]
     result.notes += [k.text(dry_run) for k in kept]
+    if dry_run and not result.failure:
+        removing = [link.path for link in result.links if link.status == LINK_WOULD_REMOVE]
+        result.release_targets = release_vetted_targets(name, removing)
     return result
 
 

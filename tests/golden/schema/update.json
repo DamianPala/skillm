@@ -33,6 +33,9 @@
   "name": "update",
   "output": {
     "properties": {
+      "changed": {
+        "type": "boolean"
+      },
       "clones": {
         "items": {
           "properties": {
@@ -138,9 +141,21 @@
       },
       "dry_run": {
         "type": "boolean"
+      },
+      "requires_confirmation": {
+        "description": "Present only with --dry-run.",
+        "type": "boolean"
+      },
+      "targets": {
+        "description": "Present only with --dry-run.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       }
     },
     "required": [
+      "changed",
       "dry_run",
       "clones"
     ],

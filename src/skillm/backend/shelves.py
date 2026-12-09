@@ -8,6 +8,9 @@ from skillm.backend.fsutil import CopyError, _below, _real, _resolve_path, _same
 from skillm.backend.links import (
     _LINK_FAILURE_KINDS,
     LINK_NOT_A_LINK,
+    LINK_WOULD_INSTALL,
+    LINK_WOULD_REMOVE,
+    LINK_WOULD_REPLACE,
     LinkResult,
     SkillResult,
     _is_link,
@@ -20,7 +23,7 @@ from skillm.backend.links import (
 )
 from skillm.backend.paths import get_paths, home_short
 from skillm.backend.scan.gate import prepare_outcome, require_library_yes, scan_preview
-from skillm.backend.scan.release import release_vetted_copies
+from skillm.backend.scan.release import release_vetted_copies, release_vetted_targets
 from skillm.backend.shelf_state import (
     _SHELF_ACTIVE_CHARS,
     _SHELF_SKILL_NAME_RE,
@@ -48,7 +51,7 @@ from skillm.core.errors import (
     KIND_OPERATION_FAILED,
     CliError,
 )
-from skillm.core.output import _CONTROL_CHARS, log
+from skillm.core.output import _CONTROL_CHARS, log, preview_fields
 
 
 @dataclass
@@ -64,6 +67,19 @@ class ShelfChange:
     uninstalled: list[LinkResult] = field(default_factory=list)
     shelves: list[ShelfFile] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)  # scan results, a dropped copy
+    vetted_changed: bool = False
+    confirmation_item: str | None = None
+    release_targets: list[str] = field(default_factory=list)
+
+    @property
+    def changed(self) -> bool:
+        return (
+            self.vetted_changed
+            or self.action != "already_shelved"
+            or bool(self.shelf_link and self.shelf_link.changed)
+            or any(link.changed for link in self.uninstalled)
+            or any(shelf.status == "removed" for shelf in self.shelves)
+        )
 
     def as_dict(self, dry_run: bool) -> dict[str, object]:
         data: dict[str, object] = {
@@ -74,6 +90,7 @@ class ShelfChange:
             "folder": self.folder,
             "uninstalled": [link.as_dict() for link in self.uninstalled],
             "shelves": [f.as_dict() for f in self.shelves],
+            "changed": not dry_run and self.changed,
         }
         if self.previous_topic:
             data["previous_topic"] = self.previous_topic
@@ -81,7 +98,23 @@ class ShelfChange:
             data["notes"] = list(self.notes)
         if self.shelf_link:
             data["shelf_link"] = self.shelf_link.as_dict()
+        if dry_run:
+            data.update(self._preview_fields())
         return data
+
+    def _preview_fields(self) -> dict[str, object]:
+        links = [*self.uninstalled, *([self.shelf_link] if self.shelf_link else [])]
+        targets = [
+            str(link.path)
+            for link in links
+            if link.status in (LINK_WOULD_INSTALL, LINK_WOULD_REMOVE, LINK_WOULD_REPLACE)
+        ]
+        if self.action != "already_shelved":
+            targets.insert(0, f"{self.skill} ({SHELF_PREFIX}{self.topic})")
+        if self.previous_topic:
+            targets.append(f"{self.skill} ({SHELF_PREFIX}{self.previous_topic})")
+        targets += self.release_targets
+        return preview_fields(targets, [self.confirmation_item] if self.confirmation_item else [])
 
     def text(self, dry_run: bool) -> str:
         shelf = f"{SHELF_PREFIX}{self.topic}"
@@ -381,26 +414,28 @@ def _plan_shelve(
 
 def _prepare_shelve_target(
     req: ShelveRequest, skill: Skill, dry_run: bool
-) -> tuple[Path, list[str]] | CliError:
+) -> tuple[Path, list[str], bool, str | None] | CliError:
     opts = req.target_options()
     target = _expected_target(skill)
     notes: list[str] = []
+    confirmation_item = None
     if skill.source == "library":
         if dry_run:
             preview = scan_preview(skill, opts, check=True)
             if preview.error:
                 return preview.error
             notes.append(preview.dry_run_note())
+            confirmation_item = preview.item
         else:
             require_library_yes("shelve", [skill], opts)
     if dry_run:
-        return target, notes
+        return target, notes, False, confirmation_item
     outcome = prepare_outcome(skill, opts)
     if outcome.error or outcome.target is None:
         return outcome.error or CliError(
             KIND_OPERATION_FAILED, f"'{skill.name}' could not be prepared"
         )
-    return outcome.target, list(outcome.notes)
+    return outcome.target, list(outcome.notes), outcome.changed, None
 
 
 def shelve_skill(req: ShelveRequest, *, dry_run: bool = False) -> ShelfChange | CliError:
@@ -417,12 +452,14 @@ def shelve_skill(req: ShelveRequest, *, dry_run: bool = False) -> ShelfChange | 
     prepared = _prepare_shelve_target(req, skill, dry_run)
     if isinstance(prepared, CliError):
         return prepared
-    target, notes = prepared
+    target, notes, vetted_changed, confirmation_item = prepared
     plan = _plan_shelve(req, state, skill.name, target)  # the folder it made
     if isinstance(plan, CliError):
         return plan
     change, new_state, installed = plan
     change.notes = notes
+    change.vetted_changed = vetted_changed
+    change.confirmation_item = confirmation_item
     if dry_run:
         [change.shelf_link] = install_into_folders(
             skill.name, target, [get_paths().shelf_links], dry_run=True, action="shelve"
@@ -458,6 +495,11 @@ def unshelve_skill(
         change.uninstalled = uninstall_from_folders(
             name, [paths.shelf_links], dry_run=True, action="unshelve"
         )
+        if release:
+            removing = [
+                link.path for link in change.uninstalled if link.status == LINK_WOULD_REMOVE
+            ]
+            change.release_targets = release_vetted_targets(name, removing)
         return change
     # The state goes last, so a run that stopped before it is repeated whole.
     try:

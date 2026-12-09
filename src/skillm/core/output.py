@@ -71,6 +71,15 @@ def fail(err: CliError) -> int:
     return emit_error(err)
 
 
+def preview_fields(
+    targets: Sequence[str], confirmation_items: Sequence[str] = ()
+) -> dict[str, object]:
+    return {
+        "targets": list(dict.fromkeys([*confirmation_items, *targets])),
+        "requires_confirmation": bool(confirmation_items),
+    }
+
+
 def require_yes(action: str, cost_note: str, items: Sequence[str] = ()) -> bool:
     """The R46 gate; call after every other check, before the first side effect.
 

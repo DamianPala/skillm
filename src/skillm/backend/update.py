@@ -27,7 +27,7 @@ from skillm.core.errors import (
     KIND_PRECONDITION_FAILED,
     CliError,
 )
-from skillm.core.output import log, require_yes, scanner_text
+from skillm.core.output import log, preview_fields, require_yes, scanner_text
 
 # --- Update (R31 to R31c) ---
 # `update_libraries` and the pieces under it take plain values, so a page or
@@ -111,6 +111,10 @@ class CloneUpdate:
     upstream: str = ""  # the commit the fetch brought it to
     error: CliError | None = None
     skills: list[SkillUpdate] = field(default_factory=list)
+
+    @property
+    def changed(self) -> bool:
+        return self.status == CLONE_MOVED or any(s.status == SKILL_REPLACED for s in self.skills)
 
     def as_dict(self) -> dict[str, object]:
         data: dict[str, object] = {
@@ -444,27 +448,37 @@ def _publish_refresh(
         item.notes.append(problem)
 
 
-def _update_yes(clones: list[CloneUpdate], opts: TargetOptions) -> None:
-    """R46 for `update`: the skills whose files changed are scanned again, and only
-    those without a reusable stored result cost a paid call; without `--yes` nothing
-    moves (raises `confirmation_required`)."""
-    changed = [
-        (c, s) for c in clones for s in c.skills if s.status in (SKILL_CHANGED, SKILL_UNKNOWN)
-    ]
-    if not changed:
-        return
-    items = [
+def _update_scans(clones: list[CloneUpdate]) -> list[tuple[CloneUpdate, SkillUpdate]]:
+    return [(c, s) for c in clones for s in c.skills if s.status in (SKILL_CHANGED, SKILL_UNKNOWN)]
+
+
+def _update_gate_items(
+    changed: list[tuple[CloneUpdate, SkillUpdate]], opts: TargetOptions
+) -> list[str]:
+    return [
         f"{s.skill} (from {c.name}): {len(s.files)} file(s) changed"
         + ("" if opts.force else f", {s.need}")
         for c, s in changed
     ]
+
+
+def update_preview(clones: list[CloneUpdate], opts: TargetOptions) -> dict[str, object]:
+    targets = [f"{c.name}: move to {c.upstream}" for c in clones if c.to_move()]
+    return preview_fields(targets, _update_gate_items(_update_scans(clones), opts))
+
+
+def _update_yes(clones: list[CloneUpdate], opts: TargetOptions) -> None:
+    """R46: obtain approval before moving clones with skills to scan."""
+    changed = _update_scans(clones)
+    if not changed:
+        return
     paid = sum(1 for _, s in changed if s.paid)
     note = (
         f"{paid} of {len(changed)} skill(s) need a paid model scan (OpenRouter, the owner's key)"
         if not opts.force
         else "--force: no scan, the new files are taken as they are"
     )
-    require_yes("update", note, items)
+    require_yes("update", note, _update_gate_items(changed, opts))
 
 
 def _preview_clone(clone: CloneUpdate, opts: TargetOptions) -> None:

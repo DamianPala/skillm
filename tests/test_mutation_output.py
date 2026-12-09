@@ -1,0 +1,159 @@
+"""R5a and R4c: mutation outcomes and R46 confirmation in structured CLI results."""
+
+import json
+
+import pytest
+
+from skillm.core.errors import COMMAND_META
+from test_apply_update import IN, apply_args, install_delta, run_update, skill_text
+from test_cli_standard import conforms, last_stderr_object
+
+pytest_plugins = ("test_apply_update",)
+
+
+def result(call):
+    assert call.returncode == 0, call.stderr
+    return json.loads(call.stdout)
+
+
+def assert_real(data, *, changed):
+    assert data["changed"] is changed
+    assert "targets" not in data
+    assert "requires_confirmation" not in data
+
+
+def assert_preview(data, targets, *, gated=False):
+    assert data["changed"] is False
+    assert data["targets"] == targets
+    assert data["requires_confirmation"] is gated
+
+
+def refused_targets(call):
+    assert call.returncode == 1, call.stderr
+    error = last_stderr_object(call.stderr)["error"]
+    assert error["kind"] == "confirmation_required"
+    return error["context"]["would_change"]
+
+
+def test_every_conforming_mutation_requires_changed():
+    """D7, R5a: a new state-changing registry entry must declare its outcome."""
+    for name, meta in COMMAND_META.items():
+        if meta.effects == "read_only" or not meta.conforming:
+            continue
+        assert meta.output is not None, name
+        required = meta.output["required"]
+        props = meta.output["properties"]
+        assert isinstance(required, list) and isinstance(props, dict), name
+        assert "changed" in required, name
+        assert props["changed"]["type"] == "boolean", name
+        assert props["targets"]["type"] == "array", name
+        assert props["requires_confirmation"]["type"] == "boolean", name
+        assert "targets" not in required, name
+        assert "requires_confirmation" not in required, name
+
+
+@pytest.mark.parametrize("command", ["install", "uninstall"])
+def test_own_links_report_a_transition_and_then_a_noop(spec_home, command):
+    """R5a, R4c: target paths match the links changed by install and uninstall."""
+    if command == "uninstall":
+        assert spec_home.run("install", "alpha").returncode == 0
+    args = (command, "alpha", "--json")
+    preview = result(spec_home.run(*args, "--dry-run"))
+    actual = result(spec_home.run(*args))
+    targets = [link["path"] for link in actual["skills"][0]["links"]]
+    assert_preview(preview, targets)
+    assert_real(actual, changed=True)
+    assert_preview(result(spec_home.run(*args, "--dry-run")), [])
+    assert_real(result(spec_home.run(*args)), changed=False)
+    conforms(preview, COMMAND_META[command].output)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [("install", "epsilon"), ("shelve", "epsilon", "--shelf", "web")],
+    ids=["install", "shelve"],
+)
+def test_library_preview_names_what_the_confirmation_gate_lists(home, gate, command):
+    """R3c, R4c, R5a, R46: --yes has no effect in a preview."""
+    gate.judge("epsilon", verdict="pass")
+    args = (*command, "--json")
+    refusal = refused_targets(home.run(*args))
+    preview = result(home.run(*args, "--dry-run"))
+    assert preview == result(home.run(*args, "--dry-run", "--yes"))
+    assert preview["changed"] is False
+    assert preview["requires_confirmation"] is True
+    assert preview["targets"][: len(refusal)] == refusal
+    assert_real(result(home.run(*args, "--yes")), changed=True)
+
+
+def test_shelve_reports_a_noop_and_unshelve_reports_removal(spec_home):
+    """R4c, R5a: unshelve of an absent entry retains its not-found result."""
+    shelve = ("shelve", "alpha", "--shelf", "web", "--json")
+    preview = result(spec_home.run(*shelve, "--dry-run"))
+    actual = result(spec_home.run(*shelve))
+    assert_preview(preview, ["alpha (shelf-web)", actual["shelf_link"]["path"]])
+    assert_real(actual, changed=True)
+    assert_preview(result(spec_home.run(*shelve, "--dry-run")), [])
+    assert_real(result(spec_home.run(*shelve)), changed=False)
+    unshelve = ("unshelve", "alpha", "--json")
+    preview = result(spec_home.run(*unshelve, "--dry-run"))
+    actual = result(spec_home.run(*unshelve))
+    assert_preview(preview, ["alpha (shelf-web)", actual["uninstalled"][0]["path"]])
+    assert_real(actual, changed=True)
+    for flags in ((), ("--dry-run",)):
+        error = spec_home.run(*unshelve, *flags)
+        assert error.returncode == 1
+        assert last_stderr_object(error.stderr)["error"]["kind"] == "not_found"
+
+
+def test_confirm_preview_and_repeated_confirmation(home, gate):
+    """R3c, R4c, R5a, R46: a stored result can be confirmed once."""
+    gate.judge("epsilon", verdict="warn")
+    assert home.run("install", "epsilon", "--yes").returncode == 1
+    args = ("confirm", "epsilon", "--json")
+    targets = refused_targets(home.run(*args))
+    assert_preview(result(home.run(*args, "--dry-run")), targets, gated=True)
+    assert_real(result(home.run(*args, "--yes")), changed=True)
+    assert_preview(result(home.run(*args, "--dry-run")), [])
+    assert_real(result(home.run(*args)), changed=False)
+
+
+def test_apply_preview_and_noop_after_execution(home, gate):
+    """R27, R3c, R4c, R5a, R46: --go supplies the mutation being previewed."""
+    gate.uvx_passes("delta")
+    skills = {"delta": {"decision": IN}}
+    args = ("--go", "--json")
+    refusal = refused_targets(apply_args(home, skills, *args))
+    preview = result(apply_args(home, skills, *args, "--dry-run"))
+    plan_targets = [f"delta: {item['text']}" for item in preview["plan"][0]["changes"]]
+    assert_preview(preview, [*refusal, *plan_targets], gated=True)
+    assert_preview(result(apply_args(home, skills, "--json", "--dry-run")), [])
+    assert_real(result(apply_args(home, skills, *args, "--yes")), changed=True)
+    assert_preview(result(apply_args(home, skills, *args, "--dry-run")), [])
+    assert_real(result(apply_args(home, skills, *args)), changed=False)
+
+
+def test_update_preview_reports_clone_and_scan_targets(home, gate, up, capsys):
+    """R31c, R3c, R4c, R5a, R46: a moved clone and replaced copy count as changes."""
+    install_delta(home, gate)
+    up.change({"delta/SKILL.md": skill_text("delta"), "delta/new.md": "new"})
+    code, _, err = run_update(capsys, "lib", "--json")
+    assert code == 1
+    error = last_stderr_object(err)["error"]
+    assert error["kind"] == "confirmation_required"
+    code, out, _ = run_update(capsys, "lib", "--json", "--dry-run")
+    assert code == 0
+    assert_preview(
+        json.loads(out),
+        [*error["context"]["would_change"], f"lib: move to {up.upstream_head()}"],
+        gated=True,
+    )
+    code, out, _ = run_update(capsys, "lib", "--json", "--yes")
+    assert code == 0
+    assert_real(json.loads(out), changed=True)
+    code, out, _ = run_update(capsys, "lib", "--json", "--dry-run")
+    assert code == 0
+    assert_preview(json.loads(out), [])
+    code, out, _ = run_update(capsys, "lib", "--json")
+    assert code == 0
+    assert_real(json.loads(out), changed=False)

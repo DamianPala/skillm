@@ -80,6 +80,9 @@
         ],
         "type": "string"
       },
+      "changed": {
+        "type": "boolean"
+      },
       "dry_run": {
         "type": "boolean"
       },
@@ -94,6 +97,10 @@
       },
       "previous_topic": {
         "type": "string"
+      },
+      "requires_confirmation": {
+        "description": "Present only with --dry-run.",
+        "type": "boolean"
       },
       "shelf_link": {
         "properties": {
@@ -158,6 +165,13 @@
       "skill": {
         "type": "string"
       },
+      "targets": {
+        "description": "Present only with --dry-run.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "topic": {
         "type": "string"
       },
@@ -188,6 +202,7 @@
       }
     },
     "required": [
+      "changed",
       "dry_run",
       "skill",
       "action",

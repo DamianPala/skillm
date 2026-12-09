@@ -41,6 +41,9 @@
   "name": "apply",
   "output": {
     "properties": {
+      "changed": {
+        "type": "boolean"
+      },
       "dry_run": {
         "type": "boolean"
       },
@@ -105,6 +108,10 @@
           "type": "object"
         },
         "type": "array"
+      },
+      "requires_confirmation": {
+        "description": "Present only with --dry-run.",
+        "type": "boolean"
       },
       "results": {
         "items": {
@@ -185,9 +192,17 @@
           "type": "object"
         },
         "type": "array"
+      },
+      "targets": {
+        "description": "Present only with --dry-run.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       }
     },
     "required": [
+      "changed",
       "go",
       "dry_run",
       "plan",

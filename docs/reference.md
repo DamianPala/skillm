@@ -158,6 +158,16 @@ Four commands behave differently:
 - **`schema`**: always prints JSON, even at a terminal.
 - **`add` and `remove`**: currently print plain text even under `--json`.
 
+Mutation results include a boolean `changed`. A successful `--dry-run` returns `changed: false`, a `targets` array and `requires_confirmation`, which says whether execution without `--yes` would stop for confirmation.
+
+- **`install`** lists install paths, shelf entries to remove and the library skills named by the confirmation gate.
+- **`uninstall`** lists links to remove or keep in sources and vetted copies that would be released.
+- **`confirm`** lists the stored result awaiting confirmation.
+- **`shelve`** lists affected shelf entries, links and any library confirmation target.
+- **`unshelve`** lists the shelf entry, its link and any vetted copies that would be released.
+- **`update`** lists clones to move and the skills named by the confirmation gate.
+- **`apply --go`** lists the planned changes and any library confirmation targets.
+
 When stdout gets JSON (`--json`, or a JSON default with stdout not a terminal) or stderr is not a terminal, errors are written as one JSON object on the last line of stderr.
 
 Exit codes are `0` for success, `1` for failure (including `doctor` finding problems or a missing `--yes`), and `2` for usage errors.

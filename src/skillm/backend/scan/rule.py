@@ -114,6 +114,7 @@ class GateOutcome:
     target: Path | None = None
     error: CliError | None = None
     notes: tuple[str, ...] = ()
+    changed: bool = False
 
 
 def _clip(text: str, limit: int) -> str:

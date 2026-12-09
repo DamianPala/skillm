@@ -9,6 +9,18 @@ from skillm.core.errors import TEXT_FORMAT_DEFAULTS, CommandMeta, register_comma
 # own section); a command with no entry is listed as non-conforming.
 
 _PROTOTYPE_TEXT = "text output only until its slice rewrites it to the standard"
+_CHANGED = {"type": "boolean"}
+_PREVIEW = {
+    "targets": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "Present only with --dry-run.",
+    },
+    "requires_confirmation": {
+        "type": "boolean",
+        "description": "Present only with --dry-run.",
+    },
+}
 
 for _name, _effects in (
     ("add", "non_idempotent"),
@@ -36,11 +48,13 @@ _LINK_RESULT_SCHEMA: dict[str, object] = {
 }
 _LINK_CALL_SCHEMA: dict[str, object] = {
     "type": "object",
-    "required": ["scope", "dry_run", "skills", "failed"],
+    "required": ["changed", "scope", "dry_run", "skills", "failed"],
     "properties": {
+        **_PREVIEW,
         "scope": {"type": "string", "enum": ["global", "project"]},
         "dry_run": {"type": "boolean"},
         "failed": {"type": "integer"},
+        "changed": _CHANGED,
         "skills": {
             "type": "array",
             "items": {
@@ -96,6 +110,7 @@ register_command_meta(
             "type": "object",
             "required": ["skill", "verdict", "changed", "dry_run"],
             "properties": {
+                **_PREVIEW,
                 "skill": {"type": "string"},
                 "verdict": {
                     "type": "string",
@@ -130,6 +145,7 @@ register_command_meta(
 _SHELF_CHANGE_SCHEMA: dict[str, object] = {
     "type": "object",
     "required": [
+        "changed",
         "dry_run",
         "skill",
         "action",
@@ -139,7 +155,9 @@ _SHELF_CHANGE_SCHEMA: dict[str, object] = {
         "shelves",
     ],
     "properties": {
+        **_PREVIEW,
         "dry_run": {"type": "boolean"},
+        "changed": _CHANGED,
         "skill": {"type": "string"},
         "action": {
             "type": "string",
@@ -207,9 +225,11 @@ register_command_meta(
         confirm=True,
         output={
             "type": "object",
-            "required": ["dry_run", "clones"],
+            "required": ["changed", "dry_run", "clones"],
             "properties": {
+                **_PREVIEW,
                 "dry_run": {"type": "boolean"},
+                "changed": _CHANGED,
                 "clones": {
                     "type": "array",
                     "items": {
@@ -279,10 +299,12 @@ register_command_meta(
         confirm=True,
         output={
             "type": "object",
-            "required": ["go", "dry_run", "plan", "results", "failed"],
+            "required": ["changed", "go", "dry_run", "plan", "results", "failed"],
             "properties": {
+                **_PREVIEW,
                 "go": {"type": "boolean"},
                 "dry_run": {"type": "boolean"},
+                "changed": _CHANGED,
                 "failed": {"type": "integer"},
                 "plan": {
                     "type": "array",

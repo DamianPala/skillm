@@ -31,7 +31,7 @@ from skillm.backend.review import (
     read_untrusted_json,
 )
 from skillm.backend.scan.gate import require_library_yes, scan_preview
-from skillm.backend.scan.release import release_vetted_copies
+from skillm.backend.scan.release import release_vetted_outcome, release_vetted_targets
 from skillm.backend.shelf_state import _TOPIC_RE, ShelfState, ShelveRequest, load_shelf_state
 from skillm.backend.shelves import (
     _expected_target,
@@ -51,6 +51,7 @@ from skillm.core.errors import (
     KIND_PRECONDITION_FAILED,
     CliError,
 )
+from skillm.core.output import preview_fields
 
 # --- Apply (R27 to R27d) ---
 # `build_apply_plan` and `run_apply` take plain values, so the page's undo and
@@ -120,6 +121,7 @@ class ApplyItem:
     changes: list[PlannedChange] = field(default_factory=list)
     leftovers: list[Leftover] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    kept_paths: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, object]:
         data: dict[str, object] = {
@@ -386,6 +388,7 @@ def _plan_library(item: ApplyItem, world: _World) -> None:
         item.notes.append(f"--go will refuse this: {kept.message}")
     else:
         item.notes += [k.text(dry_run=True) for k in kept]
+        item.kept_paths = [str(k.link) for k in kept]
     only_leftover = (
         item.copy_only
         and entry is None
@@ -524,6 +527,7 @@ def _clear_real_folders(
             err = _rescue_and_trash(item, entry, result, need_skill=need_skill)
             if err:
                 return err
+            result.mutated = True
     return None
 
 
@@ -577,6 +581,7 @@ def _run_shelved(item: ApplyItem, options: ApplyOptions) -> SkillResult:
         return result
     result.links = ([change.shelf_link] if change.shelf_link else []) + change.uninstalled
     result.notes += change.notes
+    result.mutated |= change.changed
     return result
 
 
@@ -593,6 +598,7 @@ def _remove_leftovers(item: ApplyItem, result: SkillResult) -> CliError | None:
         err = _trash_entry(name, left.entry, action="leftover_remove", notes=result.notes)
         if err:
             return err
+        result.mutated = True
     return None
 
 
@@ -625,7 +631,9 @@ def _run_library(item: ApplyItem, options: ApplyOptions) -> SkillResult:
     if result.error:
         return result
     result.error = _remove_leftovers(item, result)
-    result.notes += release_vetted_copies(name)
+    notes, changed = release_vetted_outcome(name)
+    result.notes += notes
+    result.mutated |= changed
     return result
 
 
@@ -652,12 +660,25 @@ def _library_scans(items: list[ApplyItem]) -> list[Skill]:
     ]
 
 
-def apply_scan_problem(items: list[ApplyItem], opts: TargetOptions) -> CliError | None:
-    results = [
-        SkillResult(skill.name, error=scan_preview(skill, opts, check=True).error)
-        for skill in _library_scans(items)
-    ]
-    return _failure_error("apply", results)
+def apply_preview(items: list[ApplyItem], opts: TargetOptions) -> dict[str, object] | CliError:
+    scans = [scan_preview(skill, opts, check=True) for skill in _library_scans(items)]
+    results = [SkillResult(scan.skill, error=scan.error) for scan in scans]
+    if problem := _failure_error("apply", results):
+        return problem
+    targets = [f"{i.decision.name}: {c.text}" for i in items for c in i.changes]
+    targets += [path for item in items for path in item.kept_paths]
+    targets += [path for item in items for path in _apply_release_targets(item)]
+    return preview_fields(targets, [scan.item for scan in scans])
+
+
+def _apply_release_targets(item: ApplyItem) -> list[str]:
+    if item.decision.tier != TIER_LIBRARY:
+        return []
+    name = item.decision.name
+    removing = [Path(c.folder) / name for c in item.changes if c.action == ACT_UNINSTALL]
+    if item.needs(ACT_UNSHELVE):
+        removing.append(get_paths().shelf_links / name)
+    return release_vetted_targets(name, removing)
 
 
 def apply_trash_problem() -> CliError | None:

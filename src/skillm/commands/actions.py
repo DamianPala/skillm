@@ -5,7 +5,7 @@ from typing import TypedDict, Unpack
 from skillm.backend.apply import (
     ApplyItem,
     ApplyOptions,
-    apply_scan_problem,
+    apply_preview,
     build_apply_plan,
     run_apply,
 )
@@ -60,7 +60,7 @@ from skillm.backend.scan.release import (
     _confirm_report,
     _confirm_store,
     _other_stored_result,
-    release_vetted_copies,
+    release_vetted_outcome,
 )
 from skillm.backend.shelf_state import ShelveRequest
 from skillm.backend.shelves import shelve_skill, unshelve_skill
@@ -70,6 +70,7 @@ from skillm.backend.update import (
     _clone_lines,
     _update_failures,
     update_libraries,
+    update_preview,
     update_targets,
 )
 from skillm.backend.usage.progress import Progress, stderr_progress_sink
@@ -83,7 +84,7 @@ from skillm.core.errors import (
     CliError,
     run_context,
 )
-from skillm.core.output import emit_result, fail, log, require_yes, scanner_text
+from skillm.core.output import emit_result, fail, log, preview_fields, require_yes, scanner_text
 
 
 def cmd_install(
@@ -152,7 +153,9 @@ def cmd_uninstall(*, skills: Sequence[str], project: bool, agent: str | None) ->
     if not dry_run:  # R9a
         for result in results:
             if result.error is None:
-                result.notes += release_vetted_copies(result.skill)
+                notes, changed = release_vetted_outcome(result.skill)
+                result.notes += notes
+                result.mutated |= changed
     done = "Would remove" if dry_run else "Removed"
     return _report("uninstall", scope, results, done, (LINK_REMOVED, LINK_WOULD_REMOVE))
 
@@ -243,7 +246,7 @@ def cmd_confirm(*, skill: str, from_repo: str | None, id: str | None) -> int:
         return _confirm_report(resolved, record, changed=False)
     item = f"{resolved.name} (from {clone}): confirm the stored {record.verdict} result"
     if not require_yes("confirm", "no paid scan; it stores the owner's confirmation", [item]):
-        return _confirm_report(resolved, record, changed=False)
+        return _confirm_report(resolved, record, changed=False, confirmation_item=item)
     return _confirm_store(resolved, clone, record)
 
 
@@ -319,10 +322,14 @@ def cmd_update(*, repo: str | None, force: bool, eu: bool) -> int:
     lines = [line for clone in clones for line in _clone_lines(clone)]
     if any(i.status == SKILL_KEPT for c in clones for i in c.skills):
         lines.append("After the owner confirms a flagged result, `skillm update` goes on.")
-    emit_result(
-        {"dry_run": dry_run, "clones": [c.as_dict() for c in clones]},
-        "\n".join(lines) or "No git clones in the library",
-    )
+    data: dict[str, object] = {
+        "dry_run": dry_run,
+        "clones": [c.as_dict() for c in clones],
+        "changed": not dry_run and any(c.changed for c in clones),
+    }
+    if dry_run:
+        data.update(update_preview(clones, opts))
+    emit_result(data, "\n".join(lines) or "No git clones in the library")
     failure = _failure_error("update", _update_failures(clones))
     return fail(failure) if failure else EXIT_OK
 
@@ -350,32 +357,43 @@ def cmd_apply(*, file: str, go: bool, eu: bool, confirm: bool) -> int:
     items = build_apply_plan(Path(file))
     if isinstance(items, CliError):
         return fail(items)
-    if go and run_context().dry_run:
-        problem = apply_scan_problem(items, TargetOptions(eu=eu, confirm=confirm))
-        if problem:
-            return fail(problem)
-    go = go and not run_context().dry_run
+    dry_run = run_context().dry_run
     data: dict[str, object] = {
-        "go": go,
-        "dry_run": run_context().dry_run,
+        "go": go and not dry_run,
+        "dry_run": dry_run,
         "plan": [i.as_dict() for i in items],
         "results": [],
         "failed": 0,
+        "changed": False,
     }
-    if not go:
-        text = _plan_text(items) or "Nothing to change"
-        if items:
-            text += "\nNothing was changed; run again with --go to make these changes"
-        emit_result(data, text)
-        return EXIT_OK
+    if dry_run:
+        preview = (
+            apply_preview(items, TargetOptions(eu=eu, confirm=confirm))
+            if go
+            else preview_fields([])
+        )
+        if isinstance(preview, CliError):
+            return fail(preview)
+        data.update(preview)
+    if dry_run or not go:
+        return _emit_apply_plan(items, data)
     results = run_apply(items, ApplyOptions(eu=eu, confirm=confirm))
     if isinstance(results, CliError):
         return fail(results)
     data["results"] = [r.as_dict() for r in results]
     data["failed"] = sum(1 for r in results if r.failure)
+    data["changed"] = any(r.changed for r in results)
     emit_result(data, _result_text(results) or "Nothing to change")
     failure = _failure_error("apply", results)
     return fail(failure) if failure else EXIT_OK
+
+
+def _emit_apply_plan(items: list[ApplyItem], data: dict[str, object]) -> int:
+    text = _plan_text(items) or "Nothing to change"
+    if items:
+        text += "\nNothing was changed; run again with --go to make these changes"
+    emit_result(data, text)
+    return EXIT_OK
 
 
 def cmd_path(*, skill: str, from_repo: str | None) -> int:

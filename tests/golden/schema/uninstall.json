@@ -44,11 +44,18 @@
   "name": "uninstall",
   "output": {
     "properties": {
+      "changed": {
+        "type": "boolean"
+      },
       "dry_run": {
         "type": "boolean"
       },
       "failed": {
         "type": "integer"
+      },
+      "requires_confirmation": {
+        "description": "Present only with --dry-run.",
+        "type": "boolean"
       },
       "scope": {
         "enum": [
@@ -136,9 +143,17 @@
           "type": "object"
         },
         "type": "array"
+      },
+      "targets": {
+        "description": "Present only with --dry-run.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       }
     },
     "required": [
+      "changed",
       "scope",
       "dry_run",
       "skills",

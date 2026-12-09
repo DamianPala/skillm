@@ -646,7 +646,7 @@
         "form": "empty",
         "lines": 0
       },
-      "stdout": "{\"scope\": \"global\", \"dry_run\": true, \"skills\": [{\"skill\": \"alpha\", \"ok\": true, \"links\": [{\"folder\": \"<home>/.claude/skills\", \"path\": \"<home>/.claude/skills/alpha\", \"status\": \"would_install\"}, {\"folder\": \"<home>/.agents/skills\", \"path\": \"<home>/.agents/skills/alpha\", \"status\": \"would_install\"}], \"target\": \"<home>/.agents/sources/own/alpha\"}], \"failed\": 0}\n"
+      "stdout": "{\"scope\": \"global\", \"dry_run\": true, \"skills\": [{\"skill\": \"alpha\", \"ok\": true, \"links\": [{\"folder\": \"<home>/.claude/skills\", \"path\": \"<home>/.claude/skills/alpha\", \"status\": \"would_install\"}, {\"folder\": \"<home>/.agents/skills\", \"path\": \"<home>/.agents/skills/alpha\", \"status\": \"would_install\"}], \"target\": \"<home>/.agents/sources/own/alpha\"}], \"failed\": 0, \"changed\": false, \"targets\": [\"<home>/.claude/skills/alpha\", \"<home>/.agents/skills/alpha\"], \"requires_confirmation\": false}\n"
     },
     "pipes": {
       "exit": 0,
@@ -654,7 +654,7 @@
         "form": "empty",
         "lines": 0
       },
-      "stdout": "{\"scope\": \"global\", \"dry_run\": true, \"skills\": [{\"skill\": \"alpha\", \"ok\": true, \"links\": [{\"folder\": \"<home>/.claude/skills\", \"path\": \"<home>/.claude/skills/alpha\", \"status\": \"would_install\"}, {\"folder\": \"<home>/.agents/skills\", \"path\": \"<home>/.agents/skills/alpha\", \"status\": \"would_install\"}], \"target\": \"<home>/.agents/sources/own/alpha\"}], \"failed\": 0}\n"
+      "stdout": "{\"scope\": \"global\", \"dry_run\": true, \"skills\": [{\"skill\": \"alpha\", \"ok\": true, \"links\": [{\"folder\": \"<home>/.claude/skills\", \"path\": \"<home>/.claude/skills/alpha\", \"status\": \"would_install\"}, {\"folder\": \"<home>/.agents/skills\", \"path\": \"<home>/.agents/skills/alpha\", \"status\": \"would_install\"}], \"target\": \"<home>/.agents/sources/own/alpha\"}], \"failed\": 0, \"changed\": false, \"targets\": [\"<home>/.claude/skills/alpha\", \"<home>/.agents/skills/alpha\"], \"requires_confirmation\": false}\n"
     },
     "pty": {
       "exit": 0,
@@ -662,7 +662,7 @@
         "form": "empty",
         "lines": 0
       },
-      "stdout": "{\"scope\": \"global\", \"dry_run\": true, \"skills\": [{\"skill\": \"alpha\", \"ok\": true, \"links\": [{\"folder\": \"<home>/.claude/skills\", \"path\": \"<home>/.claude/skills/alpha\", \"status\": \"would_install\"}, {\"folder\": \"<home>/.agents/skills\", \"path\": \"<home>/.agents/skills/alpha\", \"status\": \"would_install\"}], \"target\": \"<home>/.agents/sources/own/alpha\"}], \"failed\": 0}\n"
+      "stdout": "{\"scope\": \"global\", \"dry_run\": true, \"skills\": [{\"skill\": \"alpha\", \"ok\": true, \"links\": [{\"folder\": \"<home>/.claude/skills\", \"path\": \"<home>/.claude/skills/alpha\", \"status\": \"would_install\"}, {\"folder\": \"<home>/.agents/skills\", \"path\": \"<home>/.agents/skills/alpha\", \"status\": \"would_install\"}], \"target\": \"<home>/.agents/sources/own/alpha\"}], \"failed\": 0, \"changed\": false, \"targets\": [\"<home>/.claude/skills/alpha\", \"<home>/.agents/skills/alpha\"], \"requires_confirmation\": false}\n"
     }
   },
   "install-library-without-yes": {
@@ -746,7 +746,7 @@
         "form": "object",
         "lines": 1
       },
-      "stdout": "{\"scope\": \"global\", \"dry_run\": false, \"skills\": [{\"skill\": \"nosuch\", \"ok\": false, \"links\": [], \"error\": {\"kind\": \"not_found\", \"message\": \"'nosuch' not found. Run 'skillm list' to see available.\"}}], \"failed\": 1}\n"
+      "stdout": "{\"scope\": \"global\", \"dry_run\": false, \"skills\": [{\"skill\": \"nosuch\", \"ok\": false, \"links\": [], \"error\": {\"kind\": \"not_found\", \"message\": \"'nosuch' not found. Run 'skillm list' to see available.\"}}], \"failed\": 1, \"changed\": false}\n"
     },
     "pipes": {
       "exit": 1,
@@ -763,7 +763,7 @@
         "form": "object",
         "lines": 1
       },
-      "stdout": "{\"scope\": \"global\", \"dry_run\": false, \"skills\": [{\"skill\": \"nosuch\", \"ok\": false, \"links\": [], \"error\": {\"kind\": \"not_found\", \"message\": \"'nosuch' not found. Run 'skillm list' to see available.\"}}], \"failed\": 1}\n"
+      "stdout": "{\"scope\": \"global\", \"dry_run\": false, \"skills\": [{\"skill\": \"nosuch\", \"ok\": false, \"links\": [], \"error\": {\"kind\": \"not_found\", \"message\": \"'nosuch' not found. Run 'skillm list' to see available.\"}}], \"failed\": 1, \"changed\": false}\n"
     },
     "pty": {
       "exit": 1,
@@ -780,7 +780,7 @@
         "form": "object",
         "lines": 1
       },
-      "stdout": "{\"scope\": \"global\", \"dry_run\": false, \"skills\": [{\"skill\": \"nosuch\", \"ok\": false, \"links\": [], \"error\": {\"kind\": \"not_found\", \"message\": \"'nosuch' not found. Run 'skillm list' to see available.\"}}], \"failed\": 1}\n"
+      "stdout": "{\"scope\": \"global\", \"dry_run\": false, \"skills\": [{\"skill\": \"nosuch\", \"ok\": false, \"links\": [], \"error\": {\"kind\": \"not_found\", \"message\": \"'nosuch' not found. Run 'skillm list' to see available.\"}}], \"failed\": 1, \"changed\": false}\n"
     }
   },
   "missing-agent-value": {
@@ -1812,7 +1812,7 @@
         "form": "empty",
         "lines": 0
       },
-      "stdout": "{\"scope\": \"global\", \"dry_run\": false, \"skills\": [{\"skill\": \"alpha\", \"ok\": true, \"links\": [{\"folder\": \"<home>/.claude/skills\", \"path\": \"<home>/.claude/skills/alpha\", \"status\": \"absent\"}, {\"folder\": \"<home>/.agents/skills\", \"path\": \"<home>/.agents/skills/alpha\", \"status\": \"absent\"}]}], \"failed\": 0}\n"
+      "stdout": "{\"scope\": \"global\", \"dry_run\": false, \"skills\": [{\"skill\": \"alpha\", \"ok\": true, \"links\": [{\"folder\": \"<home>/.claude/skills\", \"path\": \"<home>/.claude/skills/alpha\", \"status\": \"absent\"}, {\"folder\": \"<home>/.agents/skills\", \"path\": \"<home>/.agents/skills/alpha\", \"status\": \"absent\"}]}], \"failed\": 0, \"changed\": false}\n"
     },
     "pipes": {
       "exit": 0,
@@ -1820,7 +1820,7 @@
         "form": "empty",
         "lines": 0
       },
-      "stdout": "{\"scope\": \"global\", \"dry_run\": false, \"skills\": [{\"skill\": \"alpha\", \"ok\": true, \"links\": [{\"folder\": \"<home>/.claude/skills\", \"path\": \"<home>/.claude/skills/alpha\", \"status\": \"absent\"}, {\"folder\": \"<home>/.agents/skills\", \"path\": \"<home>/.agents/skills/alpha\", \"status\": \"absent\"}]}], \"failed\": 0}\n"
+      "stdout": "{\"scope\": \"global\", \"dry_run\": false, \"skills\": [{\"skill\": \"alpha\", \"ok\": true, \"links\": [{\"folder\": \"<home>/.claude/skills\", \"path\": \"<home>/.claude/skills/alpha\", \"status\": \"absent\"}, {\"folder\": \"<home>/.agents/skills\", \"path\": \"<home>/.agents/skills/alpha\", \"status\": \"absent\"}]}], \"failed\": 0, \"changed\": false}\n"
     },
     "pty": {
       "exit": 0,
@@ -1828,7 +1828,7 @@
         "form": "empty",
         "lines": 0
       },
-      "stdout": "{\"scope\": \"global\", \"dry_run\": false, \"skills\": [{\"skill\": \"alpha\", \"ok\": true, \"links\": [{\"folder\": \"<home>/.claude/skills\", \"path\": \"<home>/.claude/skills/alpha\", \"status\": \"absent\"}, {\"folder\": \"<home>/.agents/skills\", \"path\": \"<home>/.agents/skills/alpha\", \"status\": \"absent\"}]}], \"failed\": 0}\n"
+      "stdout": "{\"scope\": \"global\", \"dry_run\": false, \"skills\": [{\"skill\": \"alpha\", \"ok\": true, \"links\": [{\"folder\": \"<home>/.claude/skills\", \"path\": \"<home>/.claude/skills/alpha\", \"status\": \"absent\"}, {\"folder\": \"<home>/.agents/skills\", \"path\": \"<home>/.agents/skills/alpha\", \"status\": \"absent\"}]}], \"failed\": 0, \"changed\": false}\n"
     }
   },
   "unknown-command": {

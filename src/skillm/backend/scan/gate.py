@@ -611,7 +611,7 @@ class _ScanGate:
         self.notes += [f"left out of the vetted copy (a link): {p}" for p in vetted.left_out]
         if problem:
             self.notes.append(problem)
-        return GateOutcome(target=vetted.path, notes=tuple(self.notes))
+        return GateOutcome(target=vetted.path, notes=tuple(self.notes), changed=True)
 
 
 def scan_gate(skill: Skill, opts: TargetOptions, commit: str | None = None) -> GateOutcome:

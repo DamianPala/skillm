@@ -1,5 +1,6 @@
 import os
 import stat
+from collections.abc import Sequence
 from pathlib import Path
 
 from skillm.backend.frontmatter import Skill
@@ -30,7 +31,7 @@ from skillm.core.errors import (
     CliError,
     run_context,
 )
-from skillm.core.output import emit_result, fail, log
+from skillm.core.output import emit_result, fail, log, preview_fields
 
 
 def _confirm_problem(skill: Skill, record: ModelScanRecord | None) -> CliError | None:
@@ -112,22 +113,24 @@ def _confirm_store(skill: Skill, clone: str, seen: ModelScanRecord) -> int:
     return _confirm_report(skill, record, changed=True)
 
 
-def _confirm_report(skill: Skill, record: ModelScanRecord, *, changed: bool) -> int:
+def _confirm_report(
+    skill: Skill, record: ModelScanRecord, *, changed: bool, confirmation_item: str | None = None
+) -> int:
     dry_run = run_context().dry_run
     if record.confirmed_at:
         text = f"{skill.name}: the {record.verdict} result is confirmed ({record.confirmed_at})"
     else:
         text = f"{skill.name}: would confirm the stored {record.verdict} result"
-    emit_result(
-        {
-            "skill": skill.name,
-            "verdict": record.verdict,
-            "confirmed_at": record.confirmed_at,
-            "changed": changed,
-            "dry_run": dry_run,
-        },
-        text,
-    )
+    data: dict[str, object] = {
+        "skill": skill.name,
+        "verdict": record.verdict,
+        "confirmed_at": record.confirmed_at,
+        "changed": changed,
+        "dry_run": dry_run,
+    }
+    if dry_run:
+        data.update(preview_fields([], [confirmation_item] if confirmation_item else []))
+    emit_result(data, text)
     return EXIT_OK
 
 
@@ -150,7 +153,7 @@ def _vetted_link_folders() -> tuple[list[Path], list[str]]:
     return list(unique), problems
 
 
-def _links_into(folder: Path, vetted: Path) -> bool:
+def _links_into(folder: Path, vetted: Path, removing: frozenset[str] = frozenset()) -> bool:
     """True when an entry of `folder` is a link that leads to the vetted copy. A
     folder that does not exist holds none; one that cannot be read raises OSError, so
     the caller keeps the copy."""
@@ -158,6 +161,8 @@ def _links_into(folder: Path, vetted: Path) -> bool:
     try:
         with os.scandir(folder) as entries:
             for entry in entries:
+                if os.path.abspath(entry.path) in removing:
+                    continue
                 try:
                     info = os.lstat(entry.path)  # an error here is not "no link"
                 except FileNotFoundError:
@@ -170,7 +175,9 @@ def _links_into(folder: Path, vetted: Path) -> bool:
     return False
 
 
-def _unchecked_or_linked(vetted: Path) -> tuple[bool, str | None]:
+def _unchecked_or_linked(
+    vetted: Path, removing: frozenset[str] = frozenset()
+) -> tuple[bool, str | None]:
     """(a link to the vetted copy was found, why the check could not be completed).
     The copy may be dropped only when both are false and None (R9a)."""
     folders, problems = _vetted_link_folders()
@@ -178,46 +185,76 @@ def _unchecked_or_linked(vetted: Path) -> tuple[bool, str | None]:
         return False, problems[0].strip()
     for folder in folders:
         try:
-            if _links_into(folder, vetted):
+            if _links_into(folder, vetted, removing):
                 return True, None
         except OSError as exc:
             return False, f"{home_short(folder)} cannot be read: {exc.strerror or exc}"
     return False, None
 
 
-def _release_one(key: str) -> list[str]:
+def _release_one(key: str) -> tuple[list[str], bool]:
     clone, _, skill = key.partition("/")
     vetted = vetted_path(clone, skill)
     linked, unchecked = _unchecked_or_linked(vetted)
     if linked:
-        return []
+        return [], False
     if unchecked:
-        return [f"warning: the vetted copy of {skill} ({clone}) stays: {unchecked}"]
+        return [f"warning: the vetted copy of {skill} ({clone}) stays: {unchecked}"], False
     try:
         with locked_lock() as lock:
             entry = lock.skills.get(key)
             if entry is None or entry.vetted is None:
-                return []
+                return [], False
             clear_vetted(entry)  # first: a crash then leaves an orphan, not a bad entry
             drop_vetted_copy(clone, skill)
     except (CopyError, LockFileError, OSError) as exc:
-        return [f"warning: cannot drop the vetted copy of {skill} ({clone}): {exc}"]
+        return [f"warning: cannot drop the vetted copy of {skill} ({clone}): {exc}"], False
     notes = [f"dropped the vetted copy of {skill} ({clone}): nothing links to it"]
     problem = _log_change("vetted_drop", skill, vetted.parent, vetted)
-    return notes + ([problem] if problem else [])
+    return notes + ([problem] if problem else []), True
 
 
 def release_vetted_copies(name: str) -> list[str]:
+    return release_vetted_outcome(name)[0]
+
+
+def _vetted_keys(name: str) -> list[str]:
+    return [
+        key
+        for key, entry in load_lock().skills.items()
+        if entry.vetted is not None and key.partition("/")[2] == name
+    ]
+
+
+def release_vetted_targets(name: str, removing: Sequence[Path]) -> list[str]:
+    """Which copies would no longer have any links after the planned removals."""
+    try:
+        keys = _vetted_keys(name)
+    except LockFileError:
+        return []
+    gone = frozenset(os.path.abspath(path) for path in removing)
+    targets: list[str] = []
+    for key in keys:
+        clone, _, skill = key.partition("/")
+        vetted = vetted_path(clone, skill)
+        if _unchecked_or_linked(vetted, gone) == (False, None):
+            targets.append(str(vetted))
+    return targets
+
+
+def release_vetted_outcome(name: str) -> tuple[list[str], bool]:
     """R9a: drop the vetted copy of every library skill called `name` that no global
     install folder, project install folder or shelf links to, and clear its vetted
     record; the scan results stay. Returns the lines to show the owner. `uninstall`
     and `unshelve` call it after they removed their links."""
     try:
-        keys = [
-            key
-            for key, entry in load_lock().skills.items()
-            if entry.vetted is not None and key.partition("/")[2] == name
-        ]
+        keys = _vetted_keys(name)
     except LockFileError as exc:
-        return [f"warning: no vetted copy was dropped, the lock file is unusable: {exc}"]
-    return [line for key in keys for line in _release_one(key)]
+        return [f"warning: no vetted copy was dropped, the lock file is unusable: {exc}"], False
+    notes: list[str] = []
+    changed = False
+    for key in keys:
+        lines, dropped = _release_one(key)
+        notes.extend(lines)
+        changed |= dropped
+    return notes, changed
