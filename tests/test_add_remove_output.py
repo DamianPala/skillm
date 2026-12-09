@@ -2,7 +2,6 @@
 
 import json
 import logging
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -11,7 +10,6 @@ import send2trash
 from conftest import HomeEnv, _git, write_skill
 from seam import skillm
 from skillm import app as app_module
-from skillm.backend import git as git_module
 from skillm.backend import library as library_module
 from skillm.core.errors import COMMAND_META
 from test_cli_standard import conforms, last_stderr_object
@@ -106,7 +104,7 @@ def test_add_git_r4_r4c_r5a(bare_home: HomeEnv, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize(("scheme", "code"), [("http", 2), ("https", 1)])
-def test_r4_add_git_redacts_credentials_and_configures_a_clean_origin(
+def test_r4_add_git_redacts_credentials_in_diagnostics(
     bare_home: HomeEnv,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -116,23 +114,19 @@ def test_r4_add_git_redacts_credentials_and_configures_a_clean_origin(
     code: int,
 ) -> None:
     source = f"{scheme}://alice:fixture-secret@example.invalid/lib.git"
-    origin = "https://example.invalid/lib.git"
     shown = f"{scheme}://***@example.invalid/lib.git"
     calls = []
 
-    def clone(argv, *, env, **kwargs):
-        calls.append(argv)
-        assert argv[-2] == origin
-        assert env["GIT_CONFIG_KEY_0"] == f"url.{source}.insteadOf"
-        assert env["GIT_CONFIG_VALUE_0"] == origin
-        stderr = f"could not fetch {source}\nauthentication failed for alice:fixture-secret"
-        return subprocess.CompletedProcess(argv, 1, "", stderr)
+    def clone(url, _target):
+        calls.append(url)
+        stderr = f"could not fetch {url}\nauthentication failed for alice:fixture-secret"
+        return False, stderr
 
-    monkeypatch.setattr(git_module.subprocess, "run", clone)
+    monkeypatch.setattr(skillm, "fetch_git_clone", clone)
     with caplog.at_level(logging.INFO):
         assert app_module.main(["add", source, "--json"]) == code
     output = capsys.readouterr()
-    assert bool(calls) == (scheme == "https")
+    assert calls == ([source] if scheme == "https" else [])
     assert shown in output.err
     assert "fixture-secret" not in output.out + output.err + caplog.text
 

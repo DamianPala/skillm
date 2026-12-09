@@ -1,20 +1,23 @@
 """F7: single-file downloads over real loopback connections."""
 
+import base64
 import json
 import logging
 import os
 import socket
 import ssl
+import subprocess
 import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import quote, urlsplit
 
 import pytest
 
-from conftest import HomeEnv
+from conftest import HomeEnv, _git, write_skill
 from seam import skillm
 from skillm import app as app_module
 from skillm.backend import git as git_module
@@ -39,13 +42,20 @@ class _Server(ThreadingHTTPServer):
         self.server_name = str(self.server_address[0])
         self.server_port = self.server_address[1]
 
-    def __init__(self, bind: str, context: ssl.SSLContext, *, tls: bool) -> None:
+    def __init__(
+        self,
+        bind: str,
+        context: ssl.SSLContext,
+        *,
+        tls: bool,
+        handler: type[BaseHTTPRequestHandler],
+    ) -> None:
         self.address_family = socket.AF_INET6 if ":" in bind else socket.AF_INET
         self.context = context
         self.requests: list[tuple[str, str, str | None]] = []
         self.authorization: str | None = None
         self.release = threading.Event()
-        super().__init__((bind, 0), _Handler, bind_and_activate=False)
+        super().__init__((bind, 0), handler, bind_and_activate=False)
         try:
             self.server_bind()
             if tls:
@@ -71,7 +81,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         # Act as the target inside the tunnel, so no onward connection is needed.
         with self.server.context.wrap_socket(self.connection, server_side=True) as tunnel:
-            _Handler(tunnel, self.client_address, self.server)
+            type(self)(tunnel, self.client_address, self.server)
 
     def do_GET(self) -> None:
         self.server.authorization = self.headers.get("Authorization")
@@ -139,6 +149,56 @@ class _Handler(BaseHTTPRequestHandler):
                 self.wfile.write(data)
 
 
+class _GitHandler(_Handler):
+    repo_root: Path
+    git: str
+    expected_auth: str
+
+    def do_GET(self) -> None:
+        self._serve_git()
+
+    def do_POST(self) -> None:
+        self._serve_git()
+
+    def _serve_git(self) -> None:
+        authorization = self.headers.get("Authorization")
+        if authorization != self.expected_auth:
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="skillm test"')
+            self.end_headers()
+            return
+        self.server.authorization = authorization
+        url = urlsplit(self.path)
+        length = self.headers.get("Content-Length", "0")
+        env = dict(
+            os.environ,
+            GIT_PROJECT_ROOT=str(self.repo_root),
+            GIT_HTTP_EXPORT_ALL="1",
+            PATH_INFO=url.path,
+            QUERY_STRING=url.query,
+            REQUEST_METHOD=self.command,
+            CONTENT_TYPE=self.headers.get("Content-Type", ""),
+            CONTENT_LENGTH=length,
+            HTTP_GIT_PROTOCOL=self.headers.get("Git-Protocol", ""),
+        )
+        response = subprocess.run(
+            [self.git, "http-backend"],
+            env=env,
+            input=self.rfile.read(int(length)),
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+        headers, body = response.stdout.split(b"\r\n\r\n", 1)
+        self.send_response(200)
+        for field in headers.decode("ascii").split("\r\n"):
+            name, value = field.split(":", 1)
+            self.send_header(name, value.strip())
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
 @pytest.fixture(autouse=True)
 def _clear_proxy_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in list(os.environ):
@@ -158,9 +218,13 @@ def tls_context(monkeypatch: pytest.MonkeyPatch) -> ssl.SSLContext:
 
 @contextmanager
 def _serve(
-    context: ssl.SSLContext, *, tls: bool = False, bind: str = "127.0.0.1"
+    context: ssl.SSLContext,
+    *,
+    tls: bool = False,
+    bind: str = "127.0.0.1",
+    handler: type[BaseHTTPRequestHandler] = _Handler,
 ) -> Iterator[_Server]:
-    with _Server(bind, context, tls=tls) as server:
+    with _Server(bind, context, tls=tls, handler=handler) as server:
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         try:
@@ -230,6 +294,63 @@ def test_o26_https_keeps_basic_auth(pinned: None, tls_context: ssl.SSLContext) -
         url = f"https://alice:s%40fe@{_HOST}:{server.server_port}/ok.md"
         assert git_module.fetch_url_text(url) == (_BODY.decode(), "")
         assert server.authorization == "Basic YWxpY2U6c0BmZQ=="
+
+
+def test_r4_https_clone_authenticates_without_credentials_in_git_argv(
+    bare_home: HomeEnv, tls_context: ssl.SSLContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git = tools_module.find_tool("git")
+    assert git is not None
+    repo = bare_home.home / "repo.git"
+    write_skill(repo, "served", "fixture from smart HTTP")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "SKILL.md")
+    _git(repo, "commit", "-qm", "Add fixture skill")
+    username = "fixture+alice"
+    password = "fixture-password$%"
+    encoded_userinfo = f"{quote(username, safe='')}:{quote(password, safe='')}"
+    basic_auth = "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode()
+
+    class AuthenticatedGit(_GitHandler):
+        repo_root = repo.parent
+        expected_auth = basic_auth
+
+    AuthenticatedGit.git = git
+    trace_file = bare_home.scratch / "trace.jsonl"
+    monkeypatch.setenv("GIT_SSL_CAINFO", str(_TLS / "ca.pem"))
+    monkeypatch.delenv("GIT_SSL_NO_VERIFY", raising=False)
+    monkeypatch.setenv("GIT_TRACE", "1")
+    monkeypatch.setenv("GIT_TRACE2_EVENT", str(trace_file))
+    monkeypatch.setenv("GIT_TRACE_REDACT", "0")
+    origin = f"https://{_HOST}/repo.git"
+    source = f"https://{encoded_userinfo}@{_HOST}/repo.git"
+    target = bare_home.library / "repo"
+    with _serve(tls_context, handler=AuthenticatedGit) as proxy:
+        monkeypatch.setenv("https_proxy", f"http://127.0.0.1:{proxy.server_port}")
+        ok, trace = git_module.fetch_git_clone(source, target)
+
+    assert ok, trace
+    assert proxy.authorization == basic_auth
+    assert (target / "SKILL.md").read_bytes() == (repo / "SKILL.md").read_bytes()
+    assert "git-remote-https" in trace
+    assert origin in trace
+    trace_events = trace_file.read_text()
+    assert any(
+        "remote-https" in " ".join(event.get("argv", []))
+        for event in map(json.loads, trace_events.splitlines())
+        if event["event"] == "child_start"
+    )
+    for secret in (quote(password, safe=""), password, quote(username, safe=""), username):
+        assert secret not in trace
+        assert secret not in trace_events
+        assert all(
+            secret.encode() not in file.read_bytes()
+            for file in (target / ".git").rglob("*")
+            if file.is_file()
+        )
+    config = (target / ".git" / "config").read_text()
+    assert f"url = {origin}" in config
+    assert "credential" not in config and "insteadOf" not in config
 
 
 def test_f7_https_rejects_a_certificate_for_another_hostname(

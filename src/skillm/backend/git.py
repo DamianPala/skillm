@@ -62,6 +62,38 @@ def _git_clone_env() -> dict[str, str]:
     return {**kept, **_GIT_ENV}
 
 
+_GIT_CREDENTIAL_HELPER = r"""!f() {
+    if test "$1" = get; then
+        printf 'username=%s\npassword=%s\n' "$SKILLM_GIT_USERNAME" "$SKILLM_GIT_PASSWORD"
+    fi
+}; f"""
+
+
+def _git_https_origin(url: str, env: dict[str, str]) -> str:
+    """Pass HTTPS credentials through a host-scoped helper without storing them."""
+    match = _HTTP_USERINFO.match(url)
+    if match is None:
+        return url
+    origin = _HTTP_USERINFO.sub(r"\g<1>", url, count=1)
+    parsed = urlsplit(url)
+    username = url_unquote(parsed.username or "")
+    password = url_unquote(parsed.password or "")
+    if any(char in username + password for char in "\r\n\0"):
+        raise ValueError("Git credentials cannot contain NUL or line breaks")
+
+    authority = urlsplit(origin).netloc
+    env.update(
+        GIT_CONFIG_COUNT="2",
+        GIT_CONFIG_KEY_0="credential.helper",
+        GIT_CONFIG_VALUE_0="",
+        GIT_CONFIG_KEY_1=f"credential.https://{authority}.helper",
+        GIT_CONFIG_VALUE_1=_GIT_CREDENTIAL_HELPER,
+        SKILLM_GIT_USERNAME=username,
+        SKILLM_GIT_PASSWORD=password,
+    )
+    return origin
+
+
 def fetch_git_clone(url: str, target: Path) -> tuple[bool, str]:
     """Clone `url` with depth 1 into `target`. Returns (ok, error text).
 
@@ -71,15 +103,11 @@ def fetch_git_clone(url: str, target: Path) -> tuple[bool, str]:
     git = find_tool("git")  # never one in the current directory
     if git is None:
         return False, "git was not found in PATH"
-    # Rewrite only for this subprocess so Git stores the credential-free origin.
-    origin = _HTTP_USERINFO.sub(r"\g<1>", url, count=1)
     env = _git_clone_env()
-    if origin != url:
-        env.update(
-            GIT_CONFIG_COUNT="1",
-            GIT_CONFIG_KEY_0=f"url.{url}.insteadOf",
-            GIT_CONFIG_VALUE_0=origin,
-        )
+    try:
+        origin = _git_https_origin(url, env)
+    except ValueError as error:
+        return False, redact_source_error(str(error), url)
     result = subprocess.run(
         [
             git,
