@@ -60,8 +60,8 @@ class Node {
 """
     "function walk(n, out = []) { out.push(n); for (const k of n.children || []) "
     "if (!k.isText) walk(k, out); return out; }\n"
-    "function byClass(n, cls) { return walk(n).filter((x) => x.className.split(' ').includes(\n"
-    "  cls)); }\n"
+    "function byClass(n, cls) { return walk(n).filter((x) => x.className.split(' ').includes("
+    "cls)); }\n"
     r"""function byTag(n, tag) { return walk(n).filter((x) => x.tagName === tag.toUpperCase()); }
 function textOf(n) { return n.textContent; }
 function visibleLength(n) {
@@ -170,9 +170,8 @@ class TestDescriptionCutAndExpand:
             const row = () => byTag(app(), 'tr').find((r) => textOf(r).includes('wordy'));
             const toggle = () => byTag(row(), 'button').find((b) => b.attrs['aria-expanded']);
             const shown = () => byClass(row(), 'dline').map(textOf).join('|');
-            const before = { text: textOf(row()), line: shown(),
-              expanded: toggle().attrs['aria-expanded'],
-"""
+            const before = { text: textOf(row()), line: shown(), """
+            "expanded: toggle().attrs['aria-expanded'],\n"
             "              tag: toggle().tagName, type: toggle().type };\n"
             """            toggle().click();
             const after = { text: textOf(row()), expanded: toggle().attrs['aria-expanded'] };
@@ -246,13 +245,13 @@ class TestShelvesTable:
               return { rows: byTag(table, 'tr').map(cells),
 """
             "                warn: byTag(table, 'td').filter((c) => "
-            "c.className.includes('warnings'))\n"
+            "c.className.includes('warnings'))"
             ".map(textOf),\n"
             "                before: walk(app()).indexOf(box()) < walk(app()).indexOf("
             "document.getElementById('table') || document.getElementById('skill-table')),\n"
-            """                links: byTag(box(), 'a').length,
-                header: byClass(hdr, 'shelves').length };
-            };
+            "                links: byTag(box(), 'a').length, "
+            "header: byClass(hdr, 'shelves').length };\n"
+            r"""            };
             const review = grab();
             tab('skills').click(); await tick();
             const skills = grab();
@@ -287,9 +286,9 @@ class TestShelvesTable:
 """
             "            const state = () => ({ text: textOf(cell()), more: textOf(more()), "
             "hidden: more().hidden,\n"
-            """              expanded: more().attrs['aria-expanded'],
-              label: more().attrs['aria-label'],
-              line: byClass(cell(), 'skl-line').length });
+            "              expanded: more().attrs['aria-expanded'], "
+            "label: more().attrs['aria-label'],\n"
+            r"""              line: byClass(cell(), 'skl-line').length });
             const closed = state();
             more().click();
             const open = state();
@@ -328,10 +327,11 @@ class TestShelvesTable:
 """
             "            const kids = bar.children.map((k) => k.tagName + ':' + "
             "(k.attrs['aria-label'] || textOf(k).slice(0, 20)));\n"
-            """            const select = byTag(bar, 'select').find((s) =>
-              s.attrs['aria-label'] === 'shelf');
-            const options = byTag(select, 'option').map((o) => [o.value, textOf(o)]);
-            const all = names().length;
+            "            const select = byTag(bar, 'select').find((s) => "
+            "s.attrs['aria-label'] === 'shelf');\n"
+            "            const options = byTag(select, 'option').map((o) => "
+            "[o.value, textOf(o)]);\n"
+            r"""            const all = names().length;
             select.value = 'web'; select.fire('change');
             const web = names();
             select.value = '__none'; select.fire('change');
@@ -340,7 +340,7 @@ class TestShelvesTable:
             select.value = ''; select.fire('change');
 """
             "            process.stdout.write(JSON.stringify({ kids, options, all, web, none, "
-            "selected, back: names().length }));\n"
+            "selected, back: names().length }));"
             """
             """,
         )

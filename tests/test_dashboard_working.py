@@ -65,8 +65,8 @@ fetch = async (path) => {
 """
     "const rowOf = (name) => byTag(app(), 'tr').find((r) => byClass(r, 'name').some("
     "(n) => textOf(n).startsWith(name)));\n"
-    "const press = (name, label) => byTag(rowOf(name), 'button').find(\n"
-    "  (b) => textOf(b) === label).click();\n"
+    "const press = (name, label) => byTag(rowOf(name), 'button').find("
+    "(b) => textOf(b) === label).click();\n"
     r"""const shown = (name) => {
   const row = rowOf(name);
   const msg = byClass(row, 'msg')[0];
@@ -217,7 +217,8 @@ class TestStepMinimum:
             const last = shown('zeta');
 """
             "            process.stdout.write(JSON.stringify({ placeholder, first, queued, second, "
-            "waiting, last }));\n",
+            "waiting, last }));\n"
+            "            ",
         )
         assert seen["placeholder"]["step"] == "Checking the stored scan\u2026"
         assert seen["first"]["step"] == "step one"
