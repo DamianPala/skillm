@@ -379,7 +379,28 @@ def _plan_shelve(
     )
 
 
-def shelve_skill(req: ShelveRequest, *, dry_run: bool = False) -> ShelfChange | CliError:  # noqa: C901  # split next commit
+def _prepare_shelve_target(
+    req: ShelveRequest, skill: Skill, dry_run: bool
+) -> tuple[Path, list[str]] | CliError:
+    opts = req.target_options()
+    target = _expected_target(skill)
+    notes: list[str] = []
+    if skill.source == "library":
+        if dry_run:
+            notes.append(scan_preview(skill, opts).dry_run_note())
+        else:
+            require_library_yes("shelve", [skill], opts)
+    if dry_run:
+        return target, notes
+    outcome = prepare_outcome(skill, opts)
+    if outcome.error or outcome.target is None:
+        return outcome.error or CliError(
+            KIND_OPERATION_FAILED, f"'{skill.name}' could not be prepared"
+        )
+    return outcome.target, list(outcome.notes)
+
+
+def shelve_skill(req: ShelveRequest, *, dry_run: bool = False) -> ShelfChange | CliError:
     """Put one skill on a topic shelf (R11, R11a to R11e, R14, R37, R38)."""
     checked = _checked_request(req)
     if isinstance(checked, CliError):
@@ -390,21 +411,10 @@ def shelve_skill(req: ShelveRequest, *, dry_run: bool = False) -> ShelfChange | 
         return plan
     # R46, R11a: a library skill is not scanned, vetted or shelved without `--yes`;
     # only the refusals above come first. `--dry-run` runs no scanner.
-    opts = req.target_options()
-    notes: list[str] = []
-    target = _expected_target(skill)
-    if skill.source == "library":
-        if dry_run:
-            notes.append(scan_preview(skill, opts).dry_run_note())
-        else:
-            require_library_yes("shelve", [skill], opts)
-    if not dry_run:
-        outcome = prepare_outcome(skill, opts)
-        if outcome.error or outcome.target is None:
-            return outcome.error or CliError(
-                KIND_OPERATION_FAILED, f"'{skill.name}' could not be prepared"
-            )
-        target, notes = outcome.target, list(outcome.notes)
+    prepared = _prepare_shelve_target(req, skill, dry_run)
+    if isinstance(prepared, CliError):
+        return prepared
+    target, notes = prepared
     plan = _plan_shelve(req, state, skill.name, target)  # the folder it made
     if isinstance(plan, CliError):
         return plan

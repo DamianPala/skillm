@@ -1,5 +1,6 @@
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TypedDict, Unpack
 
 from skillm.backend.apply import ApplyItem, ApplyOptions, build_apply_plan, run_apply
 from skillm.backend.discovery import classify_source, library_repo_name
@@ -162,7 +163,24 @@ def cmd_add(*, source: str, force: bool) -> int:
     return _add_local(source, force)
 
 
-def cmd_remove(*, name: str) -> int:  # noqa: C901  # split next commit
+def _finish_removal(name: str, entry: Path, root: Path, is_clone: bool, names: list[str]) -> int:
+    # Extras first: a failure then leaves the clone in place, so a rerun finds it.
+    if is_clone:
+        try:
+            _drop_clone_extras(name)
+        except (CopyError, LockFileError, OSError) as err:
+            log.error(f"remove: {err}; the clone is kept")
+            return 1
+    if not trash_path(entry):
+        return 1
+    for skill_name in names:
+        append_action_log("remove", skill_name, root, entry)
+    kind = "the library" if is_clone else "the sources folder"
+    log.info(f"Removed '{name}' from {kind}")
+    return 0
+
+
+def cmd_remove(*, name: str) -> int:
     """Remove a source link or a library clone, refusing while it is in use (R50)."""
     found = None
     if safe_folder_name(name) and not _is_git_name(name):
@@ -185,20 +203,7 @@ def cmd_remove(*, name: str) -> int:  # noqa: C901  # split next commit
     if _in_use(name, _removal_roots(entry, vetted)) is not False:
         return 1
     names = [s.name for s in skills] or [name]
-    # Extras first: a failure then leaves the clone in place, so a rerun finds it.
-    if is_clone:
-        try:
-            _drop_clone_extras(name)
-        except (CopyError, LockFileError, OSError) as err:
-            log.error(f"remove: {err}; the clone is kept")
-            return 1
-    if not trash_path(entry):
-        return 1
-    for skill_name in names:
-        append_action_log("remove", skill_name, root, entry)
-    kind = "the library" if is_clone else "the sources folder"
-    log.info(f"Removed '{name}' from {kind}")
-    return 0
+    return _finish_removal(name, entry, root, is_clone, names)
 
 
 def cmd_confirm(*, skill: str, from_repo: str | None, id: str | None) -> int:
@@ -250,29 +255,35 @@ def _shelve_repeat_flags(
     return tuple(flags)
 
 
-def cmd_shelve(  # noqa: PLR0913  # convert to unpacked values next commit
-    *,
-    skill: str,
-    shelf: str,
-    from_repo: str | None,
-    hint: str | None,
-    about: str | None,
-    force: bool,
-    confirm: bool,
-    confirm_id: str | None,
-    eu: bool,
-) -> int:
+class _ShelveValues(TypedDict):
+    skill: str
+    shelf: str
+    from_repo: str | None
+    hint: str | None
+    about: str | None
+    force: bool
+    confirm: bool
+    confirm_id: str | None
+    eu: bool
+
+
+def cmd_shelve(**values: Unpack[_ShelveValues]) -> int:
     req = ShelveRequest(
-        name=skill,
-        topic=shelf,
-        from_repo=from_repo,
-        hint=hint,
-        about=about,
-        force=force,
-        confirm=confirm or confirm_id is not None,
-        confirm_id=confirm_id,
-        eu=eu,
-        repeat_flags=_shelve_repeat_flags(shelf=shelf, hint=hint, about=about, eu=eu),
+        name=values["skill"],
+        topic=values["shelf"],
+        from_repo=values["from_repo"],
+        hint=values["hint"],
+        about=values["about"],
+        force=values["force"],
+        confirm=values["confirm"] or values["confirm_id"] is not None,
+        confirm_id=values["confirm_id"],
+        eu=values["eu"],
+        repeat_flags=_shelve_repeat_flags(
+            shelf=values["shelf"],
+            hint=values["hint"],
+            about=values["about"],
+            eu=values["eu"],
+        ),
     )
     dry_run = run_context().dry_run
     result = shelve_skill(req, dry_run=dry_run)

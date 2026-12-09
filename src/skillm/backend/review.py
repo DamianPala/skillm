@@ -402,7 +402,25 @@ def _skip_entry(name: str, shelf_names: set[str]) -> bool:
     return name.startswith(".") or name in IGNORED_DIRS or name in shelf_names
 
 
-def _install_places(shelf_names: set[str]) -> list[_Place]:  # noqa: C901  # split next commit
+def _install_place(entry: Path, root: Path, shelf_names: set[str]) -> _Place | None:
+    link = _is_link(entry)
+    if _skip_entry(entry.name, shelf_names) or (entry.name.startswith(SHELF_PREFIX) and not link):
+        return None
+    resolved = _resolve_entry(entry)
+    if resolved is None:
+        return None
+    if resolved.is_dir():
+        skill = find_skill(resolved)
+        if skill is None:
+            return None
+    elif link:
+        skill = None
+    else:
+        return None
+    return _Place(TIER_INSTALLED, entry.name, entry, root, resolved, link, skill)
+
+
+def _install_places(shelf_names: set[str]) -> list[_Place]:
     """Every skill entry in the global install folders (R24); a generated topic shelf
     is no skill row, and a broken link is a row with no skill."""
     paths = get_paths()
@@ -414,23 +432,9 @@ def _install_places(shelf_names: set[str]) -> list[_Place]:  # noqa: C901  # spl
         except OSError:
             continue
         for entry in entries:
-            link = _is_link(entry)
-            if _skip_entry(entry.name, shelf_names) or (
-                entry.name.startswith(SHELF_PREFIX) and not link
-            ):
-                continue
-            resolved = _resolve_entry(entry)
-            if resolved is None:
-                continue
-            if resolved.is_dir():
-                skill = find_skill(resolved)
-                if skill is None:
-                    continue
-            elif link:
-                skill = None
-            else:
-                continue
-            found.append(_Place(TIER_INSTALLED, entry.name, entry, root, resolved, link, skill))
+            place = _install_place(entry, root, shelf_names)
+            if place is not None:
+                found.append(place)
     return found
 
 

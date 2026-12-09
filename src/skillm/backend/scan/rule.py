@@ -271,7 +271,20 @@ def _deeper_than(value: Any, limit: int) -> bool:
     return False
 
 
-def _checked_arm(name: str, arm: Any) -> str:  # noqa: C901  # split next commit
+def _checked_arm_reason(where: str, verdict: str, reason: Any) -> None:
+    if reason is not None and not isinstance(reason, str):
+        raise ScanToolError(f"{where}: bad incomplete_reason")
+    # A failed call in one arm cannot ride on another arm's reason into a result the
+    # owner may confirm (R10i).
+    if verdict == "incomplete":
+        if reason not in STORABLE_INCOMPLETE_REASONS:
+            shown = scanner_text(_clip(reason, 64)) if reason else "no reason given"
+            raise ScanToolError(f"the model call failed ({shown})")
+    elif reason is not None:
+        raise ScanToolError(f"{where}: a reason on a {verdict} arm")
+
+
+def _checked_arm(name: str, arm: Any) -> str:
     """One arm of a scan result must hold what skilljudge 0.3.0 writes for it: one of
     the four verdicts, lists `findings` and `notes`, a string or null reason (R10h).
     Returns the arm's verdict."""
@@ -285,17 +298,7 @@ def _checked_arm(name: str, arm: Any) -> str:  # noqa: C901  # split next commit
         if not isinstance(arm.get(key), list):
             raise ScanToolError(f"{where}: {key} is not a list")
     reason = arm.get("incomplete_reason")
-    if reason is not None and not isinstance(reason, str):
-        raise ScanToolError(f"{where}: bad incomplete_reason")
-    # An incomplete arm needs a gap or a refusal as its reason, and only an incomplete
-    # arm has one: so a failed call in one arm can never ride on another arm's reason
-    # into a result the owner may confirm (R10i).
-    if verdict == "incomplete":
-        if reason not in STORABLE_INCOMPLETE_REASONS:
-            shown = scanner_text(_clip(reason, 64)) if reason else "no reason given"
-            raise ScanToolError(f"the model call failed ({shown})")
-    elif reason is not None:
-        raise ScanToolError(f"{where}: a reason on a {verdict} arm")
+    _checked_arm_reason(where, verdict, reason)
     return verdict
 
 
