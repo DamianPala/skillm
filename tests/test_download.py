@@ -338,6 +338,26 @@ def test_f7_unresponsive_address_leaves_time_for_the_next_one(
         assert attempts == [unreachable, "127.0.0.1"]
 
 
+def test_f7_each_connect_attempt_waits_at_most_ten_seconds(
+    pinned: None, tls_context: ssl.SSLContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect = socket.socket.connect
+    timeouts: list[float | None] = []
+
+    def connect_to_checked(sock: socket.socket, address: tuple[str, int]) -> None:
+        timeouts.append(sock.gettimeout())
+        if address[0] == "192.0.2.1":
+            raise TimeoutError
+        connect(sock, address)
+
+    monkeypatch.setattr(socket.socket, "connect", connect_to_checked)
+    monkeypatch.setattr(skillm, "check_download_host", lambda url: (["192.0.2.1", "127.0.0.1"], ""))
+    with _serve(tls_context) as server:
+        url = f"http://{_HOST}:{server.server_port}/ok.md"
+        assert skillm.fetch_url_text(url) == (_BODY.decode(), "")
+    assert timeouts == [10.0, 10.0]
+
+
 @pytest.mark.parametrize(("scheme", "variable"), [("http", "HtTp_PrOxY"), ("https", "ALL_PROXY")])
 def test_f7_proxy_routes_after_checking_the_origin(
     scheme: str,
