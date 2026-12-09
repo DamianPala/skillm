@@ -4,8 +4,9 @@ import json
 
 import pytest
 
+from conftest import write_skill
 from skillm.core.errors import COMMAND_META
-from test_apply_update import IN, apply_args, install_delta, run_update, skill_text
+from test_apply_update import IN, LI, apply_args, install_delta, real_folder, run_update, skill_text
 from test_cli_standard import conforms, last_stderr_object
 
 pytest_plugins = ("test_apply_update",)
@@ -131,6 +132,22 @@ def test_apply_preview_and_noop_after_execution(home, gate):
     assert_real(result(apply_args(home, skills, *args, "--yes")), changed=True)
     assert_preview(result(apply_args(home, skills, *args, "--dry-run")), [])
     assert_real(result(apply_args(home, skills, *args)), changed=False)
+
+
+@pytest.mark.parametrize("where", ["install_folder", "leftover"])
+def test_apply_reports_a_rescue_and_trash_as_a_change(own, where):
+    """R27b, R4c, R5a: a real folder sent to the trash is a state change."""
+    if where == "leftover":
+        write_skill(own.home / ".codex" / "skills" / "solo", "solo", "Old solo")
+    else:
+        real_folder(own, "solo")
+    skills = {"solo": {"decision": LI}}
+    preview = result(apply_args(own, skills, "--go", "--json", "--dry-run"))
+    actual = result(apply_args(own, skills, "--go", "--json"))
+    assert_preview(preview, [f"solo: {c['text']}" for c in actual["plan"][0]["changes"]])
+    assert own.trash_calls()
+    assert_real(actual, changed=True)
+    assert_real(result(apply_args(own, skills, "--go", "--json")), changed=False)
 
 
 def test_update_preview_reports_clone_and_scan_targets(home, gate, up, capsys):
