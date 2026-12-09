@@ -16,6 +16,11 @@ import pytest
 
 from conftest import HomeEnv
 from seam import skillm
+from skillm import app as app_module
+from skillm.backend import git as git_module
+from skillm.backend import library as library_module
+from skillm.backend import tools as tools_module
+from skillm.commands import actions as actions_module
 from test_add_remove_output import assert_add_pair, home_bytes
 
 _HOST = "skills.example.com"
@@ -180,7 +185,7 @@ def test_f7_200_pins_the_address_and_sends_host(
     tls_context.set_servername_callback(lambda sock, name, context: names.append(name))
     with _serve(tls_context, tls=scheme == "https") as server:
         authority = f"{_HOST}:{server.server_port}"
-        assert skillm.fetch_url_text(f"{scheme}://{authority}/ok.md") == (_BODY.decode(), "")
+        assert git_module.fetch_url_text(f"{scheme}://{authority}/ok.md") == (_BODY.decode(), "")
         assert server.requests == [("GET", "/ok.md", authority)]
     assert names == ([_HOST] if scheme == "https" else [])
 
@@ -189,7 +194,9 @@ def test_f7_https_rejects_a_certificate_for_another_hostname(
     pinned: None, tls_context: ssl.SSLContext
 ) -> None:
     with _serve(tls_context, tls=True) as server:
-        text, error = skillm.fetch_url_text(f"https://other.example.com:{server.server_port}/ok.md")
+        text, error = git_module.fetch_url_text(
+            f"https://other.example.com:{server.server_port}/ok.md"
+        )
         assert text is None and "Hostname mismatch" in error
         assert server.requests == []
 
@@ -200,7 +207,7 @@ def test_f7_redirect_names_the_destination_without_following_it(
 ) -> None:
     with _serve(tls_context) as server:
         base = f"http://{_HOST}:{server.server_port}"
-        assert skillm.fetch_url_text(f"{base}/{code}.md") == (
+        assert git_module.fetch_url_text(f"{base}/{code}.md") == (
             None,
             f"redirected (HTTP {code}) to {base}/ok.md; add that URL directly",
         )
@@ -210,11 +217,11 @@ def test_f7_redirect_names_the_destination_without_following_it(
 def test_f7_missing_and_escaped_locations(pinned: None, tls_context: ssl.SSLContext) -> None:
     with _serve(tls_context) as server:
         base = f"http://{_HOST}:{server.server_port}"
-        assert skillm.fetch_url_text(f"{base}/no-location.md") == (
+        assert git_module.fetch_url_text(f"{base}/no-location.md") == (
             None,
             "redirected (HTTP 302) to another address; add that URL directly",
         )
-        assert skillm.fetch_url_text(f"{base}/escaped.md") == (
+        assert git_module.fetch_url_text(f"{base}/escaped.md") == (
             None,
             f"redirected (HTTP 302) to {base}/ok\\t.md\\x1b; add that URL directly",
         )
@@ -231,13 +238,13 @@ def test_add_url_on_loopback_r4_f7_r4c_r5a(
             mp.setattr(
                 skillm, "check_download_host", lambda *_: pytest.fail("preview resolved host")
             )
-            assert skillm.main([*args, "--dry-run"]) == 0
+            assert app_module.main([*args, "--dry-run"]) == 0
         preview = json.loads(capsys.readouterr().out)
         assert home_bytes(bare_home) == before
         assert server.requests == []
-        assert skillm.main(args) == 0
+        assert app_module.main(args) == 0
         actual = json.loads(capsys.readouterr().out)
-        entry = bare_home.library / skillm.url_slug(url)
+        entry = bare_home.library / library_module.url_slug(url)
         assert_add_pair(preview, actual, url, "url", entry)
         assert actual["skills"] == ["served"]
         assert (entry / "served" / "SKILL.md").read_bytes() == _BODY
@@ -252,7 +259,9 @@ def test_f7_add_url_exits_1_on_redirect_and_saves_nothing(
 ) -> None:
     with _serve(tls_context) as server:
         assert (
-            skillm.cmd_add(source=f"http://{_HOST}:{server.server_port}/redirect.md", force=False)
+            actions_module.cmd_add(
+                source=f"http://{_HOST}:{server.server_port}/redirect.md", force=False
+            )
             == 1
         )
     assert "169.254.169.254" in capsys.readouterr().err
@@ -261,7 +270,7 @@ def test_f7_add_url_exits_1_on_redirect_and_saves_nothing(
 
 def test_f7_real_fetch_refuses_a_loopback_server(tls_context: ssl.SSLContext) -> None:
     with _serve(tls_context) as server:
-        text, error = skillm.fetch_url_text(f"http://127.0.0.1:{server.server_port}/ok.md")
+        text, error = git_module.fetch_url_text(f"http://127.0.0.1:{server.server_port}/ok.md")
         assert text is None and "not a public address" in error
         assert server.requests == []
 
@@ -279,7 +288,9 @@ def test_f7_download_errors(
     path: str, message: str, pinned: None, tls_context: ssl.SSLContext
 ) -> None:
     with _serve(tls_context) as server:
-        assert skillm.fetch_url_text(f"http://{_HOST}:{server.server_port}/{path}", timeout=1) == (
+        assert git_module.fetch_url_text(
+            f"http://{_HOST}:{server.server_port}/{path}", timeout=1
+        ) == (
             None,
             message,
         )
@@ -289,13 +300,13 @@ def test_f7_a_malformed_status_line_is_not_echoed_whole(
     pinned: None, tls_context: ssl.SSLContext
 ) -> None:
     with _serve(tls_context) as server:
-        text, error = skillm.fetch_url_text(f"http://{_HOST}:{server.server_port}/garbage.md")
+        text, error = git_module.fetch_url_text(f"http://{_HOST}:{server.server_port}/garbage.md")
     assert text is None and error == "X" * 200 + "..."
 
 
 def test_f7_exactly_one_mib_is_allowed(pinned: None, tls_context: ssl.SSLContext) -> None:
     with _serve(tls_context) as server:
-        assert skillm.fetch_url_text(f"http://{_HOST}:{server.server_port}/exact.md") == (
+        assert git_module.fetch_url_text(f"http://{_HOST}:{server.server_port}/exact.md") == (
             "x" * _LIMIT,
             "",
         )
@@ -304,7 +315,7 @@ def test_f7_exactly_one_mib_is_allowed(pinned: None, tls_context: ssl.SSLContext
 def test_f7_skips_informational_replies(pinned: None, tls_context: ssl.SSLContext) -> None:
     with _serve(tls_context) as server:
         authority = f"{_HOST}:{server.server_port}"
-        assert skillm.fetch_url_text(f"http://{authority}/hints.md") == (_BODY.decode(), "")
+        assert git_module.fetch_url_text(f"http://{authority}/hints.md") == (_BODY.decode(), "")
         assert server.requests == [("GET", "/hints.md", authority)]
 
 
@@ -314,7 +325,7 @@ def test_f7_deadline_stops_a_trickling_response(
 ) -> None:
     with _serve(tls_context) as server:
         start = time.monotonic()
-        assert skillm.fetch_url_text(
+        assert git_module.fetch_url_text(
             f"http://{_HOST}:{server.server_port}/{path}", timeout=0.5
         ) == (None, "download timed out after 0.5 seconds")
         assert time.monotonic() - start < 1.5
@@ -336,7 +347,7 @@ def test_f7_ipv6_falls_back_to_the_next_checked_address(
     loopback = "::ffff:127.0.0.1"
     monkeypatch.setattr(skillm, "check_download_host", lambda url: (["::1", loopback], ""))
     with _serve(tls_context, bind=loopback) as server:
-        assert skillm.fetch_url_text(f"http://{_HOST}:{server.server_port}/ok.md") == (
+        assert git_module.fetch_url_text(f"http://{_HOST}:{server.server_port}/ok.md") == (
             _BODY.decode(),
             "",
         )
@@ -363,7 +374,9 @@ def test_f7_unresponsive_address_leaves_time_for_the_next_one(
     monkeypatch.setattr(socket.socket, "connect", connect_to_checked)
     monkeypatch.setattr(skillm, "check_download_host", lambda url: ([unreachable, "127.0.0.1"], ""))
     with _serve(tls_context) as server:
-        assert skillm.fetch_url_text(f"http://{_HOST}:{server.server_port}/ok.md", timeout=1) == (
+        assert git_module.fetch_url_text(
+            f"http://{_HOST}:{server.server_port}/ok.md", timeout=1
+        ) == (
             _BODY.decode(),
             "",
         )
@@ -386,7 +399,7 @@ def test_f7_each_connect_attempt_waits_at_most_ten_seconds(
     monkeypatch.setattr(skillm, "check_download_host", lambda url: (["192.0.2.1", "127.0.0.1"], ""))
     with _serve(tls_context) as server:
         url = f"http://{_HOST}:{server.server_port}/ok.md"
-        assert skillm.fetch_url_text(url) == (_BODY.decode(), "")
+        assert git_module.fetch_url_text(url) == (_BODY.decode(), "")
     assert timeouts == [10.0, 10.0]
 
 
@@ -408,7 +421,7 @@ def test_f7_proxy_routes_after_checking_the_origin(
     with _serve(tls_context) as proxy, caplog.at_level(logging.DEBUG):
         monkeypatch.setenv(variable, f"http://127.0.0.1:{proxy.server_port}")
         url = f"{scheme}://{_HOST}/ok.md"
-        assert skillm.fetch_url_text(url) == (_BODY.decode(), "")
+        assert git_module.fetch_url_text(url) == (_BODY.decode(), "")
         assert checked == [url]
         if scheme == "https":
             assert proxy.requests[0][:2] == ("CONNECT", f"{_HOST}:443")
@@ -424,7 +437,7 @@ def test_f7_proxy_receives_no_request_if_the_origin_is_refused(
 ) -> None:
     with _serve(tls_context) as proxy:
         monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{proxy.server_port}")
-        assert skillm.fetch_url_text("http://127.0.0.1/ok.md") == (
+        assert git_module.fetch_url_text("http://127.0.0.1/ok.md") == (
             None,
             "127.0.0.1 resolves to 127.0.0.1, which is not a public address",
         )
@@ -440,7 +453,7 @@ def test_f7_no_proxy_uses_checked_address(
     with _serve(tls_context) as server, caplog.at_level(logging.DEBUG):
         monkeypatch.setenv("http_proxy", "http://unused.invalid:3128")
         monkeypatch.setenv("no_proxy", _HOST)
-        assert skillm.fetch_url_text(f"http://{_HOST}:{server.server_port}/ok.md") == (
+        assert git_module.fetch_url_text(f"http://{_HOST}:{server.server_port}/ok.md") == (
             _BODY.decode(),
             "",
         )
@@ -453,7 +466,7 @@ def test_f7_unsupported_proxy_names_the_variable_without_its_value(
 ) -> None:
     monkeypatch.setenv("HTTPS_PROXY", proxy)
     with caplog.at_level(logging.DEBUG):
-        text, error = skillm.fetch_url_text(f"https://{_HOST}/ok.md")
+        text, error = git_module.fetch_url_text(f"https://{_HOST}/ok.md")
     assert text is None and "https_proxy" in error
     assert "https_proxy" in caplog.text and "pinning does not apply" in caplog.text
     assert "proxy.invalid" not in error + caplog.text and "secret" not in error + caplog.text
@@ -467,10 +480,10 @@ def test_f7_download_without_external_tools_or_url_globbing(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     monkeypatch.setenv("PATH", str(bare_home.bin_dir))
-    assert skillm.find_tool("curl") is None
+    assert tools_module.find_tool("curl") is None
     with _serve(tls_context) as server, caplog.at_level(logging.DEBUG):
         path = "/[one].md?key=[two]"
-        assert skillm.fetch_url_text(f"http://{_HOST}:{server.server_port}{path}") == (
+        assert git_module.fetch_url_text(f"http://{_HOST}:{server.server_port}{path}") == (
             _BODY.decode(),
             "",
         )
@@ -479,7 +492,7 @@ def test_f7_download_without_external_tools_or_url_globbing(
 
 
 def test_f7_unsupported_scheme_is_refused_before_resolving(pinned: None) -> None:
-    assert skillm.fetch_url_text("file:///SKILL.md") == (
+    assert git_module.fetch_url_text("file:///SKILL.md") == (
         None,
         "only http and https URLs can be downloaded",
     )
