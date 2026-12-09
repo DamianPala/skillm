@@ -16,6 +16,9 @@ import pytest
 
 from conftest import HomeEnv, _git, write_skill
 from seam import skillm
+from skillm import app as app_api
+from skillm.backend import git as git_api
+from skillm.backend import update as update_api
 from test_cli_standard import last_stderr_object
 
 NEEDS_GIT = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
@@ -91,9 +94,9 @@ class TestTheAllowlistIsGrounded:
         assert {"remote.origin.url", "remote.origin.fetch"} <= observed
         assert {"branch.main.remote", "branch.main.merge"} <= observed
         for key in observed:
-            assert skillm._update_config_allowed(key), key
+            assert update_api._update_config_allowed(key), key
         for repo in (shallow, full, *formats.values()):
-            skillm._check_update_config(repo, skillm._Deadline(30.0))
+            update_api._check_update_config(repo, git_api._Deadline(30.0))
 
     @pytest.mark.parametrize(
         "key",
@@ -109,7 +112,7 @@ class TestTheAllowlistIsGrounded:
         ],
     )
     def test_allowed(self, key):
-        assert skillm._update_config_allowed(key)
+        assert update_api._update_config_allowed(key)
 
     @pytest.mark.parametrize(
         "key",
@@ -142,7 +145,7 @@ class TestTheAllowlistIsGrounded:
         ],
     )
     def test_refused(self, key):
-        assert not skillm._update_config_allowed(key)
+        assert not update_api._update_config_allowed(key)
 
 
 @NEEDS_GIT
@@ -167,7 +170,7 @@ class TestUpdateRefusesEverythingElse:
     )
     def test_a_clone_with_another_key_is_refused_by_name(self, lib, capsys, key, value):
         _git(lib, "config", key, value)
-        code = skillm.main(["update", "lib"])
+        code = app_api.main(["update", "lib"])
         err = capsys.readouterr().err
         assert code == 1
         assert key.lower() in err.lower()
@@ -177,7 +180,7 @@ class TestUpdateRefusesEverythingElse:
         alternates = lib / ".git" / "objects" / "info" / "alternates"
         alternates.parent.mkdir(parents=True, exist_ok=True)
         alternates.write_text("/somewhere/else/objects\n")
-        code = skillm.main(["update", "lib"])
+        code = app_api.main(["update", "lib"])
         err = capsys.readouterr().err
         assert code == 1 and "alternates" in err
 
@@ -188,7 +191,7 @@ class TestUpdateRefusesEverythingElse:
             "fetch_git_update",
             lambda c: (reached.append(c), (False, "stop"))[1],
         )
-        skillm.main(["update", "lib"])
+        app_api.main(["update", "lib"])
         capsys.readouterr()
         assert reached == [spec_home.library / "lib"]
 
@@ -202,8 +205,8 @@ class TestEveryGitCallDisablesFsmonitor:
         hook.write_text(f"#!/bin/sh\ntouch {marker}\nexit 1\n")
         hook.chmod(0o755)
         _git(clone, "config", "core.fsmonitor", str(hook))
-        deadline = skillm._Deadline(30.0)
-        skillm._git_out(clone, ("status", "--porcelain"), deadline)
+        deadline = git_api._Deadline(30.0)
+        git_api._git_out(clone, ("status", "--porcelain"), deadline)
         deadline.cancel()
         assert not marker.exists()
 
@@ -215,7 +218,7 @@ class TestEveryGitCallDisablesFsmonitor:
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
         monkeypatch.setattr(subprocess, "run", fake_run)
-        skillm.fetch_git_clone("https://host.example/o/r.git", Path("/x/r"))
+        git_api.fetch_git_clone("https://host.example/o/r.git", Path("/x/r"))
         pairs = [seen["cmd"][i + 1] for i, a in enumerate(seen["cmd"]) if a == "-c"]
         assert "core.fsmonitor=false" in pairs
 
@@ -223,6 +226,6 @@ class TestEveryGitCallDisablesFsmonitor:
 def test_the_error_of_a_refused_clone_is_one_json_object(spec_home, monkeypatch, capsys):
     monkeypatch.setattr(skillm, "fetch_git_update", lambda c: pytest.fail("fetched"))
     _git(spec_home.library / "lib", "config", "filter.x.smudge", "cat")
-    skillm.main(["update", "lib", "--json"])
+    app_api.main(["update", "lib", "--json"])
     err = capsys.readouterr().err
     assert "filter.x.smudge" in json.dumps(last_stderr_object(err))
