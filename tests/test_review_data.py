@@ -16,7 +16,8 @@ import pytest
 
 import usage_fixtures
 from conftest import HomeEnv, write_skill
-from seam import skillm
+from skillm.backend import paths, review, shelf_state
+from skillm.backend.usage import readers
 
 UTC = UTC
 NOW = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
@@ -47,31 +48,31 @@ def link(env: HomeEnv, name: str, target: Path, *, claude=True, shared=True) -> 
 
 def shelve(env: HomeEnv, entries: dict[str, tuple[Path, str]]) -> None:
     """Write the shelf state and the shelf links for name -> (folder, topic)."""
-    state = skillm.ShelfState()
+    state = shelf_state.ShelfState()
     links = env.skillm_dir / "shelf"
     links.mkdir(parents=True, exist_ok=True)
     for name, (folder, topic) in entries.items():
-        state.entries[name] = skillm.ShelfEntry(name, str(folder), topic)
+        state.entries[name] = shelf_state.ShelfEntry(name, str(folder), topic)
         (links / name).symlink_to(folder, target_is_directory=True)
-    skillm.save_shelf_state(state)
+    shelf_state.save_shelf_state(state)
 
 
 def log(name: str, action: str, when: datetime) -> None:
-    skillm.append_action_log(action, name, "/x/folder", "/x/target", when)
+    paths.append_action_log(action, name, "/x/folder", "/x/target", when)
 
 
 def use(skill: str, session: str, when: datetime, harness: str = "claude"):
-    return skillm.SkillUse(skill, harness, session, when)
+    return readers.SkillUse(skill, harness, session, when)
 
 
 def rows(*uses: Any, now: datetime = NOW) -> dict[str, dict]:
-    data = skillm.UsageData(list(uses))
-    found, _ = skillm.build_review_rows(data, now)
+    data = readers.UsageData(list(uses))
+    found, _ = review.build_review_rows(data, now)
     return {r.name: r.as_dict() for r in found}
 
 
 def warnings_of(*uses: Any) -> list[str]:
-    return skillm.build_review_rows(skillm.UsageData(list(uses)), NOW)[1]
+    return review.build_review_rows(readers.UsageData(list(uses)), NOW)[1]
 
 
 def set_mtime(path: Path, when: datetime) -> None:
@@ -159,7 +160,7 @@ class TestRowsAndColumns:
     def test_a_description_with_markup_stays_a_plain_string(self, bare_home: HomeEnv) -> None:
         text = "<script>alert(1)</script> & <b>bold</b>"
         link(bare_home, "alpha", own(bare_home, "alpha", text))
-        data = skillm.dashboard_document(now=NOW, usage=skillm.UsageData())
+        data = review.dashboard_document(now=NOW, usage=readers.UsageData())
         assert data["rows"][0]["description"] == text  # type: ignore[index]
         assert text in json.dumps(data, ensure_ascii=False)
 
@@ -246,7 +247,7 @@ class TestTokens:
     def test_installed_is_the_idle_cost_with_nothing_beside_it(self, bare_home: HomeEnv) -> None:
         link(bare_home, "alpha", own(bare_home, "alpha", "z" * 100))
         row = rows()["alpha"]
-        assert row["tokens"] == (len("- alpha") + 100) // skillm.CHARS_PER_TOKEN
+        assert row["tokens"] == (len("- alpha") + 100) // paths.CHARS_PER_TOKEN
         assert row["idle_tokens"] is None
 
 
@@ -301,13 +302,13 @@ class TestStateAndSuggestion:
 
 
 def shelve_more(env: HomeEnv, name: str, folder: Path) -> None:
-    state = skillm.load_shelf_state()
-    assert isinstance(state, skillm.ShelfState)
-    state.entries[name] = skillm.ShelfEntry(name, str(folder), "misc")
+    state = shelf_state.load_shelf_state()
+    assert isinstance(state, shelf_state.ShelfState)
+    state.entries[name] = shelf_state.ShelfEntry(name, str(folder), "misc")
     links = env.skillm_dir / "shelf"
     links.mkdir(parents=True, exist_ok=True)
     (links / name).symlink_to(folder, target_is_directory=True)
-    skillm.save_shelf_state(state)
+    shelf_state.save_shelf_state(state)
 
 
 class TestInstallDate:
@@ -481,7 +482,7 @@ class TestInstaller:
 
     def test_a_record_over_the_size_cap_is_skipped_with_a_warning(self, bare_home: HomeEnv) -> None:
         self.mk(bare_home)
-        padding = " " * (skillm.RECORD_MAX_BYTES + 1)
+        padding = " " * (review.RECORD_MAX_BYTES + 1)
         write_skill_lock(bare_home, '{"skills": {"a1": {}}}' + padding)
         assert rows()["a1"]["installer"]["name"] == "unknown"
         assert any("over" in w for w in warnings_of())
@@ -503,7 +504,7 @@ class TestInstaller:
 class TestJsonc:
     def test_comments_and_trailing_commas_go_but_not_inside_strings(self) -> None:
         text = '{"url": "http://x//y", "n": "a,}", /* c */ "list": [1, 2,], // end\n}'
-        assert json.loads(skillm.strip_jsonc(text)) == {
+        assert json.loads(review.strip_jsonc(text)) == {
             "url": "http://x//y",
             "n": "a,}",
             "list": [1, 2],
@@ -511,10 +512,10 @@ class TestJsonc:
 
     def test_an_escaped_quote_does_not_end_the_string(self) -> None:
         text = r'{"a": "q\" // not a comment"}'
-        assert json.loads(skillm.strip_jsonc(text)) == {"a": 'q" // not a comment'}
+        assert json.loads(review.strip_jsonc(text)) == {"a": 'q" // not a comment'}
 
     def test_an_unclosed_comment_swallows_the_rest(self) -> None:
-        assert json.loads(skillm.strip_jsonc('{"a": 1} /* open')) == {"a": 1}
+        assert json.loads(review.strip_jsonc('{"a": 1} /* open')) == {"a": 1}
 
 
 class TestNotes:
@@ -558,7 +559,7 @@ class TestLeftovers:
 
     def test_a_skill_in_the_codex_folder_is_a_leftover(self, bare_home: HomeEnv) -> None:
         self.codex_skill(bare_home, "old-one")
-        found = skillm.find_leftovers()
+        found = review.find_leftovers()
         assert [(f.name, f.harness) for f in found] == [("old-one", "codex")]
         assert found[0].is_link is False
         assert found[0].as_dict()["real_folder"] is True
@@ -569,7 +570,7 @@ class TestLeftovers:
         folder = bare_home.home / ".codex" / "skills"
         folder.mkdir(parents=True)
         (folder / "alpha").symlink_to(target, target_is_directory=True)
-        (found,) = skillm.find_leftovers()
+        (found,) = review.find_leftovers()
         assert found.is_link is True
         assert found.resolved == target.resolve()
 
@@ -580,10 +581,10 @@ class TestLeftovers:
         (folder / "no-skill").mkdir()
         (folder / "a-file").write_text("x", encoding="utf-8")
         (folder / "broken").symlink_to(bare_home.home / "gone", target_is_directory=True)
-        assert skillm.find_leftovers() == []
+        assert review.find_leftovers() == []
 
     def test_no_codex_folder_is_no_leftover(self, bare_home: HomeEnv) -> None:
-        assert skillm.find_leftovers() == []
+        assert review.find_leftovers() == []
 
     def test_a_codex_skills_folder_that_is_the_shared_folder_holds_none(
         self, bare_home: HomeEnv
@@ -593,7 +594,7 @@ class TestLeftovers:
         (bare_home.home / ".codex" / "skills").symlink_to(
             bare_home.home / ".agents" / "skills", target_is_directory=True
         )
-        assert skillm.find_leftovers() == []
+        assert review.find_leftovers() == []
         assert list(rows()) == ["alpha"]
 
     def test_codex_home_follows_the_env_variable(
@@ -603,7 +604,7 @@ class TestLeftovers:
         write_skill(elsewhere / "skills" / "moved", "moved", "x")
         self.codex_skill(bare_home, "in-home")
         monkeypatch.setenv("CODEX_HOME", str(elsewhere))
-        assert [f.name for f in skillm.find_leftovers()] == ["moved"]
+        assert [f.name for f in review.find_leftovers()] == ["moved"]
 
     def test_a_leftover_row_has_no_tier_suggestion_or_listing_cost(
         self, bare_home: HomeEnv
@@ -646,7 +647,7 @@ class TestUsageThroughTheDocument:
         usage_fixtures.write_lines(proj / "sid-1.jsonl", [json.dumps(call)])
         for rel in ("subagents/agent-a.jsonl", "subagents/agent-b.jsonl"):
             usage_fixtures.write_lines(proj / "sid-1" / rel, [json.dumps(call)])
-        doc = skillm.dashboard_document(now=NOW)
+        doc = review.dashboard_document(now=NOW)
         header = doc["usage"]
         assert header["claude_transcripts"] == 3  # type: ignore[index]
         assert header["claude_sessions"] == 1  # type: ignore[index]
@@ -659,7 +660,7 @@ class TestUsageThroughTheDocument:
     def test_every_counting_rule_reaches_the_rows(self, usage_home: HomeEnv) -> None:
         for name in ("alpha", "beta", "gamma", "delta", "epsilon", "ten-00"):
             link(usage_home, name, own(usage_home, name))
-        doc = skillm.dashboard_document(now=NOW)
+        doc = review.dashboard_document(now=NOW)
         found = {r["name"]: r for r in doc["rows"]}  # type: ignore[index]
         # alpha: two Claude Code sessions, one Codex read of alpha/SKILL.md
         assert found["alpha"]["uses"] == {"claude": 2, "codex": 1, "total": 3}
@@ -685,14 +686,14 @@ class TestUsageThroughTheDocument:
         path = usage_home.home / ".claude" / "projects" / "proj" / "session-b.jsonl"
         path.chmod(0)
         try:
-            doc = skillm.dashboard_document(now=NOW)
+            doc = review.dashboard_document(now=NOW)
         finally:
             path.chmod(0o644)
         assert doc["usage"]["skipped_unreadable"] == 1  # type: ignore[index]
         assert doc["rows"][0]["uses"]["claude"] == 1  # type: ignore[index]
 
     def test_an_empty_home_gives_no_rows_and_no_warnings(self, bare_home: HomeEnv) -> None:
-        doc = skillm.dashboard_document(now=NOW)
+        doc = review.dashboard_document(now=NOW)
         assert doc["rows"] == []
         assert doc["warnings"] == []
         header = doc["usage"]
@@ -705,7 +706,7 @@ class TestUsageThroughTheDocument:
         before = snapshot(usage_home.home)
         # The usage cache (R45) is the one file a read may add; tests/test_usage_cache.py
         # covers it, so the read here runs without it.
-        skillm.dashboard_document(now=NOW, use_cache=False)
+        review.dashboard_document(now=NOW, use_cache=False)
         assert snapshot(usage_home.home) == before
 
 
