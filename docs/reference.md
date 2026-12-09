@@ -31,8 +31,8 @@ If that link cannot be created, `skillm` changes nothing and reports an error.
 
 Removed folders go to the system trash through Send2Trash: freedesktop trash on Linux, Trash on macOS, and the Recycle Bin on Windows.
 Removed links are deleted directly.
-Reinstalling recreates links only in install folders that skillm writes to.
-Skillm does not recreate leftover links removed from other folders such as `~/.codex/skills`.
+Reinstalling recreates links only in install folders that `skillm` writes to.
+`skillm` does not recreate leftover links removed from other folders such as `~/.codex/skills`.
 To revert a change, run `skillm uninstall <skill>` or `skillm unshelve <skill>`.
 
 Remove `skillm` itself with `uv tool uninstall skillm`.
@@ -173,7 +173,7 @@ An entry may also include an optional absolute `folder` path.
 Sometimes `--go` removes a real folder with no source repository behind it (a copy-only skill).
 `skillm` copies it to `~/.agents/_skillm/rescued` first, then sends the original to the system trash through Send2Trash: freedesktop trash on Linux, Trash on macOS, and the Recycle Bin on Windows.
 Links are removed directly, while folders and files go to the system trash.
-Reinstalling recreates links only in install folders that skillm writes to.
+Reinstalling recreates links only in install folders that `skillm` writes to.
 
 ## Output and exit codes
 
