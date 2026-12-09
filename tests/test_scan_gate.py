@@ -20,6 +20,17 @@ import pytest
 import seam
 from conftest import HomeEnv, _git, write_skill
 from seam import skillm
+from skillm import app as app_api
+from skillm.backend import copies as copies_api
+from skillm.backend import frontmatter as frontmatter_api
+from skillm.backend import links as links_api
+from skillm.backend import lock as lock_api
+from skillm.backend import snapshot as snapshot_api
+from skillm.backend import tools as tools_api
+from skillm.backend import vetted as vetted_api
+from skillm.backend.scan import gate as scan_gate
+from skillm.backend.scan import rule as scan_rule
+from skillm.core import errors as core_errors_api
 from test_cli_standard import last_stderr_object
 from textrun import run_text
 
@@ -200,9 +211,9 @@ class Gate:
 
 @pytest.fixture
 def gate(spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch) -> Iterator[Gate]:
-    skillm.set_run_context(skillm.RunContext())
+    core_errors_api.set_run_context(core_errors_api.RunContext())
     yield Gate(spec_home, monkeypatch)
-    skillm.set_run_context(skillm.RunContext())
+    core_errors_api.set_run_context(core_errors_api.RunContext())
 
 
 @pytest.fixture
@@ -229,7 +240,7 @@ def commit_lib(env: HomeEnv, message: str) -> None:
 
 
 def lock_entry(name: str, clone: str = "lib") -> Any | None:
-    return skillm.load_lock().skills.get(f"{clone}/{name}")
+    return lock_api.load_lock().skills.get(f"{clone}/{name}")
 
 
 def record_of(name: str) -> Any:
@@ -273,7 +284,7 @@ def install(env: HomeEnv, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def inproc(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]:
-    code = skillm.main(list(argv))
+    code = app_api.main(list(argv))
     captured = capsys.readouterr()
     return code, captured.out, captured.err
 
@@ -366,14 +377,14 @@ class TestYesGate:
         assert install(home, "epsilon").returncode == 0
 
     def test_scan_gate_itself_refuses_without_yes(self, home, gate):
-        skill = skillm.resolve_skill("epsilon", "lib")
-        assert isinstance(skill, skillm.Skill)
+        skill = links_api.resolve_skill("epsilon", "lib")
+        assert isinstance(skill, frontmatter_api.Skill)
         for ctx in (
-            skillm.RunContext(),
-            skillm.RunContext(dry_run=True, yes=True),
+            core_errors_api.RunContext(),
+            core_errors_api.RunContext(dry_run=True, yes=True),
         ):
-            skillm.set_run_context(ctx)
-            outcome = skillm.scan_gate(skill, skillm.TargetOptions())
+            core_errors_api.set_run_context(ctx)
+            outcome = scan_gate.scan_gate(skill, links_api.TargetOptions())
             assert outcome.target is None
             assert outcome.error is not None
             assert outcome.error.kind == "confirmation_required"
@@ -419,8 +430,8 @@ class TestRuleScan:
         assert not folder.exists()  # the scanned copy is removed after the run
 
     def test_the_pin_is_one_exact_release(self):
-        assert skillm.RULE_SCANNER_VERSION == "2.3.2"
-        assert skillm.RULE_SCANNER_PACKAGE == "cisco-ai-skill-scanner"
+        assert scan_rule.RULE_SCANNER_VERSION == "2.3.2"
+        assert scan_rule.RULE_SCANNER_PACKAGE == "cisco-ai-skill-scanner"
 
     def test_a_refusal_skips_the_skill_with_the_scanners_output(self, home, gate):
         result = install(home, "delta", "--from", "lib")
@@ -467,7 +478,7 @@ class TestRuleScan:
     def test_a_missing_uvx_fails_the_skill_and_names_the_cause(
         self, home, gate, monkeypatch, capsys
     ):
-        real = skillm.find_tool
+        real = tools_api.find_tool
 
         def find(name: str) -> str | None:
             return None if name == "uvx" else real(name)
@@ -506,8 +517,8 @@ class TestRuleScan:
         old = os.environ["PATH"]
         os.environ["PATH"] = f"{tmp_path}{os.pathsep}{old}"
         try:
-            with pytest.raises(skillm.ScanToolError, match="killed"):
-                skillm.run_rule_scanner(tmp_path)
+            with pytest.raises(scan_rule.ScanToolError, match="killed"):
+                scan_rule.run_rule_scanner(tmp_path)
         finally:
             os.environ["PATH"] = old
 
@@ -825,7 +836,7 @@ class TestFailedCalls:
 
 
 class TestParseModelOutput:
-    EXPECTED = skillm.SkillHash("a" * 64, "b" * 64, "0.3.0")
+    EXPECTED = scan_rule.SkillHash("a" * 64, "b" * 64, "0.3.0")
 
     @staticmethod
     def _arm(verdict: str = "pass", **over: Any) -> dict[str, Any]:
@@ -847,27 +858,27 @@ class TestParseModelOutput:
         return json.dumps({**data, **over})
 
     def test_each_exit_code_has_one_verdict(self):
-        for code, verdict in skillm.MODEL_EXIT_VERDICTS.items():
+        for code, verdict in scan_rule.MODEL_EXIT_VERDICTS.items():
             arms = {"x": self._arm(verdict)}
             if verdict == "incomplete":
                 arms["x"]["incomplete_reason"] = "refusal"
-            got = skillm.parse_model_output(self._ok(verdict, arms=arms), code, self.EXPECTED)
+            got = scan_rule.parse_model_output(self._ok(verdict, arms=arms), code, self.EXPECTED)
             assert got[0] == verdict
 
     @pytest.mark.parametrize("code", [4, 5, 127, -9])
     def test_other_exit_codes_fail(self, code):
-        with pytest.raises(skillm.ScanToolError):
-            skillm.parse_model_output(self._ok(), code, self.EXPECTED)
+        with pytest.raises(scan_rule.ScanToolError):
+            scan_rule.parse_model_output(self._ok(), code, self.EXPECTED)
 
     def test_the_arms_are_reduced_to_the_three_fields(self):
         arms = {"x": self._arm(findings=["f"], extra=1)}
-        _, kept = skillm.parse_model_output(self._ok(arms=arms), 0, self.EXPECTED)
+        _, kept = scan_rule.parse_model_output(self._ok(arms=arms), 0, self.EXPECTED)
         assert kept == {"x": {"findings": ["f"], "notes": [], "incomplete_reason": None}}
 
     def test_a_refusal_and_a_gap_are_storable_incompletes(self):
         for reason in ("refusal", "oversize", "unreadable", "missing_skill_md"):
             arms = {"x": self._arm("incomplete", incomplete_reason=reason)}
-            skillm.parse_model_output(self._ok("incomplete", arms=arms), 3, self.EXPECTED)
+            scan_rule.parse_model_output(self._ok("incomplete", arms=arms), 3, self.EXPECTED)
 
 
 # --- R10f: links in the scanned copy ---
@@ -944,10 +955,10 @@ class TestLinkRule:
 
     def test_apply_link_rule_leaves_a_clean_copy_alone(self, tmp_path):
         arms = {"x": {"findings": [], "notes": [], "incomplete_reason": None}}
-        copy = skillm.ScannedCopy(tmp_path, tmp_path, None)
-        assert skillm.apply_link_rule("pass", arms, copy) == ("pass", arms)
+        copy = snapshot_api.ScannedCopy(tmp_path, tmp_path, None)
+        assert scan_gate.apply_link_rule("pass", arms, copy) == ("pass", arms)
         copy.links.append(("a", "../b"))
-        verdict, forced = skillm.apply_link_rule("pass", arms, copy)
+        verdict, forced = scan_gate.apply_link_rule("pass", arms, copy)
         assert verdict == "incomplete" and len(forced) == 2
 
 
@@ -1011,8 +1022,8 @@ class TestVettedCopy:
         vetted = vetted_of(home, "epsilon")
         entry = lock_entry("epsilon")
         assert entry is not None and entry.vetted is not None
-        assert entry.vetted.sha256 == skillm.hash_folder(vetted, require_read_only=True)
-        assert skillm.check_vetted_copy(vetted, entry.vetted.sha256) == "ok"
+        assert entry.vetted.sha256 == copies_api.hash_folder(vetted, require_read_only=True)
+        assert vetted_api.check_vetted_copy(vetted, entry.vetted.sha256) == "ok"
         assert entry.vetted.skill_sha256 == entry.model_scan.skill_sha256  # type: ignore[union-attr]
         assert entry.vetted.commit == entry.model_scan.commit  # type: ignore[union-attr]
         assert not os.access(vetted / "SKILL.md", os.W_OK) or os.geteuid() == 0
@@ -1063,15 +1074,15 @@ class TestVettedCopy:
     def test_a_scanner_that_changes_the_copy_fails_the_skill_item(self, home, gate):
         # the vetted copy is checked against the hash taken when the copy was built
         gate.judge("epsilon", verdict="pass")
-        real = skillm.make_vetted_copy
+        real = vetted_api.make_vetted_copy
 
         def tampered(source, clone, skill, expected_hash=None):
             return real(source, clone, skill, "0" * 64)
 
-        old = skillm.make_vetted_copy
+        old = vetted_api.make_vetted_copy
         skillm.make_vetted_copy = tampered
         try:
-            code = skillm.main(["install", "epsilon", "--yes"])
+            code = app_api.main(["install", "epsilon", "--yes"])
         finally:
             skillm.make_vetted_copy = old
         assert code == 1
@@ -1303,8 +1314,8 @@ class TestOldPrototypeIsGone:
             return 0
 
         monkeypatch.setattr(skillm, "cmd_install", install)
-        assert skillm.main(["install", "--force", "x"]) == 0
-        assert skillm.main(["confirm", "--force", "x", "--json"]) == 2
+        assert app_api.main(["install", "--force", "x"]) == 0
+        assert app_api.main(["confirm", "--force", "x", "--json"]) == 2
         error = json.loads(capsys.readouterr().err)["error"]
         assert error["kind"] == "invalid_input"
         assert "--force" in error["message"]

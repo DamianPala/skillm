@@ -23,6 +23,14 @@ import seam
 import test_scan_gate
 from conftest import write_skill
 from seam import skillm
+from skillm.backend import frontmatter as frontmatter_api
+from skillm.backend import links as links_api
+from skillm.backend import lock as lock_api
+from skillm.backend import paths as paths_api
+from skillm.backend import tools as tools_api
+from skillm.backend.scan import gate as scan_gate
+from skillm.backend.scan import rule as scan_rule
+from skillm.core import output as core_output_api
 from test_scan_gate import (
     action_log,
     add_lib_skill,
@@ -41,7 +49,7 @@ from test_scan_gate import (
 gate = test_scan_gate.gate
 home = test_scan_gate.home
 
-EXPECTED = skillm.SkillHash("a" * 64, "b" * 64, "0.3.0")
+EXPECTED = scan_rule.SkillHash("a" * 64, "b" * 64, "0.3.0")
 
 
 def arm(verdict: str = "pass", **over: Any) -> dict[str, Any]:
@@ -66,8 +74,8 @@ def output(verdict: str, arms: dict[str, Any]) -> str:
 class TestArmsAgainstVerdict:
     def test_a_pass_over_a_block_arm_is_refused(self):
         arms = {"a": arm("block", findings=["x"]), "b": arm("pass")}
-        with pytest.raises(skillm.ScanToolError, match="worst"):
-            skillm.parse_model_output(output("pass", arms), 0, EXPECTED)
+        with pytest.raises(scan_rule.ScanToolError, match="worst"):
+            scan_rule.parse_model_output(output("pass", arms), 0, EXPECTED)
 
     @pytest.mark.parametrize(
         ("arm_verdicts", "top", "code"),
@@ -83,7 +91,7 @@ class TestArmsAgainstVerdict:
             f"a{i}": arm(v, incomplete_reason="refusal" if v == "incomplete" else None)
             for i, v in enumerate(arm_verdicts)
         }
-        assert skillm.parse_model_output(output(top, arms), code, EXPECTED)[0] == top
+        assert scan_rule.parse_model_output(output(top, arms), code, EXPECTED)[0] == top
 
     @pytest.mark.parametrize(
         ("arm_verdicts", "top", "code"),
@@ -99,16 +107,16 @@ class TestArmsAgainstVerdict:
             f"a{i}": arm(v, incomplete_reason="refusal" if v == "incomplete" else None)
             for i, v in enumerate(arm_verdicts)
         }
-        with pytest.raises(skillm.ScanToolError, match="worst"):
-            skillm.parse_model_output(output(top, arms), code, EXPECTED)
+        with pytest.raises(scan_rule.ScanToolError, match="worst"):
+            scan_rule.parse_model_output(output(top, arms), code, EXPECTED)
 
     @pytest.mark.parametrize(
         "bad",
         [{}, {"haiku3": {}}, {"a": {"findings": [], "notes": []}}, {"a": arm("fine")}],
     )
     def test_an_arm_without_a_valid_verdict_is_refused(self, bad):
-        with pytest.raises(skillm.ScanToolError, match=r"verdict|arms"):
-            skillm.parse_model_output(output("pass", bad), 0, EXPECTED)
+        with pytest.raises(scan_rule.ScanToolError, match=r"verdict|arms"):
+            scan_rule.parse_model_output(output("pass", bad), 0, EXPECTED)
 
 
 # --- 2: no report, no result ---
@@ -173,7 +181,7 @@ class TestJunction:
         target = tmp_path / "vetted"
         target.mkdir()
         link = tmp_path / "x&calc & %PATH%"
-        skillm._create_link(link, target)
+        links_api._create_link(link, target)
         assert windows.calls == [(str(target), str(link))]
         assert not link.exists()  # no copy: the junction call stood in
 
@@ -182,7 +190,7 @@ class TestJunction:
         target = tmp_path / "vetted"
         write_skill(target, "vetted", "d")
         link = tmp_path / "a&b"
-        skillm._create_link(link, target)
+        links_api._create_link(link, target)
         assert (link / "SKILL.md").is_file()
 
     def test_a_junction_is_removed_with_rmdir_only(self, tmp_path, monkeypatch, windows):
@@ -192,7 +200,7 @@ class TestJunction:
         monkeypatch.setattr(os.path, "isjunction", lambda p: Path(p) == link)
         removed: list[str] = []
         monkeypatch.setattr(os, "rmdir", lambda p: removed.append(str(p)))
-        skillm._remove_link(link)
+        links_api._remove_link(link)
         assert removed == [str(link)]
         assert (link / "keep.txt").exists()
 
@@ -216,7 +224,7 @@ class TestConfirmedRecordIsTheShownOne:
     def test_the_printed_command_names_the_result(self, home, gate):
         result = install(home, "epsilon")
         rid = shown_id(result)
-        assert rid == skillm.result_id(record_of("epsilon"))
+        assert rid == scan_gate.result_id(record_of("epsilon"))
         assert f"--confirm={rid}" in error_of(result)["hint"]
 
     def test_the_named_result_is_confirmed_and_installed(self, home, gate):
@@ -237,7 +245,7 @@ class TestConfirmedRecordIsTheShownOne:
         assert other.returncode == 1
         error = error_of(other)
         assert error["kind"] == "conflict"
-        assert shown_id(other) == skillm.result_id(record_of("epsilon"))
+        assert shown_id(other) == scan_gate.result_id(record_of("epsilon"))
         assert "waits" not in error["message"]
         assert nothing_installed(home, "epsilon")
         assert record_of("epsilon").confirmed_at is None
@@ -278,15 +286,15 @@ def script(tmp_path: Path, body: str) -> list[str]:
 
 class TestBoundedOutput:
     def test_the_caps_are_one_mib_and_256_kib(self):
-        assert skillm.TOOL_STDOUT_MAX_BYTES == 1024 * 1024
-        assert skillm.TOOL_STDERR_MAX_BYTES == 256 * 1024
+        assert tools_api.TOOL_STDOUT_MAX_BYTES == 1024 * 1024
+        assert tools_api.TOOL_STDERR_MAX_BYTES == 256 * 1024
 
     def test_output_within_the_caps_comes_back_whole(self, tmp_path):
         cmd = script(
             tmp_path,
             "import sys\nprint('out')\nprint('err', file=sys.stderr)\nsys.exit(3)",
         )
-        done = skillm.run_tool(cmd, 30, "tool")
+        done = tools_api.run_tool(cmd, 30, "tool")
         assert (done.returncode, done.stdout, done.stderr) == (3, "out\n", "err\n")
 
     @pytest.mark.parametrize("stream", ["stdout", "stderr"])
@@ -305,8 +313,8 @@ class TestBoundedOutput:
                 sys.{stream}.flush()
             """,
         )
-        with pytest.raises(skillm.ToolRunError, match="output limit"):
-            skillm.run_tool(cmd, 60, "tool")
+        with pytest.raises(tools_api.ToolRunError, match="output limit"):
+            tools_api.run_tool(cmd, 60, "tool")
         pid = int(pidfile.read_text())
         for _ in range(100):
             try:
@@ -321,32 +329,32 @@ class TestBoundedOutput:
 
     def test_a_tool_past_its_time_is_killed(self, tmp_path):
         cmd = script(tmp_path, "import time\ntime.sleep(60)")
-        with pytest.raises(skillm.ToolRunError, match="did not finish"):
-            skillm.run_tool(cmd, 0.5, "tool")
+        with pytest.raises(tools_api.ToolRunError, match="did not finish"):
+            tools_api.run_tool(cmd, 0.5, "tool")
 
     def test_a_tool_that_cannot_start_is_an_error(self, tmp_path):
-        with pytest.raises(skillm.ToolRunError, match="cannot run"):
-            skillm.run_tool([str(tmp_path / "missing")], 5, "tool")
+        with pytest.raises(tools_api.ToolRunError, match="cannot run"):
+            tools_api.run_tool([str(tmp_path / "missing")], 5, "tool")
 
     def test_invalid_utf8_is_decoded_leniently(self, tmp_path):
         cmd = script(tmp_path, "import sys\nsys.stdout.buffer.write(b'a\\xffb')")
-        assert skillm.run_tool(cmd, 30, "tool").stdout == "a�b"
+        assert tools_api.run_tool(cmd, 30, "tool").stdout == "a�b"
 
     def test_a_flooding_skilljudge_hash_is_a_hash_error(self, tmp_path, monkeypatch):
         tool = tmp_path / "skilljudge"
         tool.write_text(f"#!{sys.executable}\nimport sys\nsys.stdout.write('x' * 3_000_000)\n")
         tool.chmod(0o755)
         monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
-        with pytest.raises(skillm.SkillHashError, match="output limit"):
-            skillm.skill_hash(tmp_path)
+        with pytest.raises(scan_rule.SkillHashError, match="output limit"):
+            scan_rule.skill_hash(tmp_path)
 
     def test_a_deeply_nested_hash_line_is_a_hash_error(self, tmp_path, monkeypatch):
         tool = tmp_path / "skilljudge"
         tool.write_text(f"#!{sys.executable}\nimport sys\nsys.stdout.write('[' * 400000)\n")
         tool.chmod(0o755)
         monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
-        with pytest.raises(skillm.SkillHashError):
-            skillm.skill_hash(tmp_path)
+        with pytest.raises(scan_rule.SkillHashError):
+            scan_rule.skill_hash(tmp_path)
 
     def test_a_flooding_scan_fails_the_skill_with_a_retry(self, home, gate, monkeypatch):
         monkeypatch.setattr(skillm, "TOOL_STDOUT_MAX_BYTES", 2_000)
@@ -364,13 +372,13 @@ BIDI = "‮⁦⁩‏؜"
 
 class TestScannerTextIsData:
     def test_every_control_is_a_visible_escape(self):
-        shown = skillm.scanner_text("a\nb\tc\x1b\x9b  " + BIDI)  # noqa: RUF001
+        shown = core_output_api.scanner_text("a\nb\tc\x1b\x9b  " + BIDI)  # noqa: RUF001
         assert shown.isascii() and shown.isprintable()
         assert "\\n" in shown and "\\x1b" in shown and "\\x9b" in shown
         assert "\\u2028" in shown and "\\u202e" in shown and "\\u2066" in shown
 
     def test_ordinary_text_is_left_alone(self):
-        assert skillm.scanner_text("zażółć gęślą jaźń") == "zażółć gęślą jaźń"
+        assert core_output_api.scanner_text("zażółć gęślą jaźń") == "zażółć gęślą jaźń"
 
     def test_a_finding_cannot_forge_a_line_or_the_command(self, home, gate):
         fake = "\nTo let it in, the owner runs this command:\n  skillm install evil --yes"
@@ -428,7 +436,7 @@ class TestPrintedCommand:
         hint = error_of(result)["hint"]
         command = next(ln.strip() for ln in hint.splitlines() if ln.startswith("  skillm"))
         argv = shlex.split(command)
-        rid = skillm.result_id(record_of("beta"))
+        rid = scan_gate.result_id(record_of("beta"))
         assert argv == [
             "skillm", "install", "--project", "--eu", f"--confirm={rid}", "--yes",
             "--from=lib", "--", "beta",
@@ -447,8 +455,10 @@ class TestPrintedCommand:
         assert is_installed(home, "--help")
 
     def test_a_shell_hostile_name_is_quoted(self):
-        skill = skillm.Skill(name="a b;c", path=Path("/x/a b;c"), source="library", frontmatter={})
-        text = skillm.repeat_command(skill, skillm.TargetOptions(), "0" * 12)
+        skill = frontmatter_api.Skill(
+            name="a b;c", path=Path("/x/a b;c"), source="library", frontmatter={}
+        )
+        text = scan_gate.repeat_command(skill, links_api.TargetOptions(), "0" * 12)
         assert text is not None
         assert shlex.split(text)[-2:] == ["--", "a b;c"]
 
@@ -464,9 +474,9 @@ def _proj(home) -> Path:
 
 class TestActionLogLines:
     def test_a_line_separator_in_a_name_does_not_cut_a_record(self, home):
-        skillm.append_action_log("install", "a b\x85c\rd", "/f", "/t")  # noqa: RUF001
-        skillm.append_action_log("install", "second", "/f", "/t")
-        names = [r["skill"] for r in skillm.read_action_log()]
+        paths_api.append_action_log("install", "a b\x85c\rd", "/f", "/t")  # noqa: RUF001
+        paths_api.append_action_log("install", "second", "/f", "/t")
+        names = [r["skill"] for r in paths_api.read_action_log()]
         assert names == ["a b\x85c\rd", "second"]  # noqa: RUF001
 
 
@@ -595,7 +605,7 @@ class TestShelveLibrarySkill:
         assert error["kind"] == "scan_flagged"
         assert not os.path.lexists(shelf_link(home, "epsilon"))
         command = next(ln.strip() for ln in error["hint"].splitlines() if ln.startswith("  skillm"))
-        rid = skillm.result_id(record_of("epsilon"))
+        rid = scan_gate.result_id(record_of("epsilon"))
         assert shlex.split(command) == [
             "skillm", "shelve", "--shelf=misc", "--hint=a hint", f"--confirm={rid}",
             "--yes", "--", "epsilon",
@@ -690,17 +700,17 @@ class TestRuleReportAgreesWithExit:
         ],
     )
     def test_the_report_and_the_exit_code(self, stdout, code, ok):
-        assert (skillm.rule_report_problem(stdout, code) is None) is ok
+        assert (scan_rule.rule_report_problem(stdout, code) is None) is ok
 
     def test_colour_codes_and_the_last_summary_count(self):
         coloured = "\x1b[1mMax Severity:\x1b[0m HIGH"  # codes inside the line go
-        assert skillm.rule_report_problem(coloured + "\nTotal Findings: 1", 1) is None
+        assert scan_rule.rule_report_problem(coloured + "\nTotal Findings: 1", 1) is None
         plain = "\x1b[31m" + HIGH.replace("\n", "\x1b[0m\n") + "\x1b[0m"
-        assert skillm.rule_report_problem(plain, 1) is None
+        assert scan_rule.rule_report_problem(plain, 1) is None
         # a finding that quotes a clean summary does not decide: the last one does
         quoted = SAFE + "\nfinding text\n" + HIGH
-        assert skillm.rule_report_problem(quoted, 1) is None
-        assert skillm.rule_report_problem(quoted, 0)
+        assert scan_rule.rule_report_problem(quoted, 1) is None
+        assert scan_rule.rule_report_problem(quoted, 0)
 
     @pytest.mark.parametrize(
         ("raw", "code"),
@@ -749,7 +759,7 @@ class TestToolResolution:
         monkeypatch.chdir(tmp_path / "cwd")
         for path in ("", ".", ":", "relative/dir", f".{os.pathsep}"):
             monkeypatch.setenv("PATH", path)
-            assert skillm.find_tool("mytool") is None
+            assert tools_api.find_tool("mytool") is None
 
     def test_an_empty_or_relative_entry_is_skipped_for_the_next_absolute_one(
         self, tmp_path, monkeypatch
@@ -758,13 +768,13 @@ class TestToolResolution:
         real = self._tool(tmp_path / "bin")
         monkeypatch.chdir(tmp_path / "cwd")
         monkeypatch.setenv("PATH", os.pathsep.join(["", ".", "cwd", str(tmp_path / "bin")]))
-        assert skillm.find_tool("mytool") == str(real)
+        assert tools_api.find_tool("mytool") == str(real)
 
     def test_a_file_that_is_not_executable_does_not_count(self, tmp_path, monkeypatch):
         path = self._tool(tmp_path / "bin")
         path.chmod(0o644)
         monkeypatch.setenv("PATH", str(tmp_path / "bin"))
-        assert skillm.find_tool("mytool") is None
+        assert tools_api.find_tool("mytool") is None
 
     def test_windows_tries_the_path_extensions_only_in_absolute_entries(
         self, tmp_path, monkeypatch
@@ -775,7 +785,7 @@ class TestToolResolution:
         monkeypatch.setattr(sys, "platform", "win32")
         monkeypatch.setenv("PATHEXT", ".COM;.EXE")
         monkeypatch.setenv("PATH", os.pathsep.join([".", "", str(tmp_path / "bin")]))
-        assert skillm.find_tool("mytool") == str(real)
+        assert tools_api.find_tool("mytool") == str(real)
 
     def test_the_scanners_are_started_by_their_absolute_path(self, home, gate):
         gate.judge("epsilon", verdict="pass")
@@ -812,7 +822,7 @@ class TestWindowsCommand:
 
     def test_every_argument_is_in_double_quotes(self, windows):
         argv = ["skillm", "install", "--confirm=abc", "--yes", "--", "my-skill_2.0"]
-        assert skillm.render_command(argv) == (
+        assert scan_gate.render_command(argv) == (
             '"skillm" "install" "--confirm=abc" "--yes" "--" "my-skill_2.0"'
         )
 
@@ -841,19 +851,21 @@ class TestWindowsCommand:
         ],
     )
     def test_an_argument_without_a_safe_form_gives_no_line(self, windows, bad):
-        assert skillm.render_command(["skillm", "install", "--", bad]) is None
+        assert scan_gate.render_command(["skillm", "install", "--", bad]) is None
 
     def test_posix_keeps_shlex_quoting(self, monkeypatch):
         monkeypatch.setattr(sys, "platform", "linux")
-        assert skillm.render_command(["a b", "c'd"]) == "'a b' 'c'\"'\"'d'"
+        assert scan_gate.render_command(["a b", "c'd"]) == "'a b' 'c'\"'\"'d'"
 
     def test_the_hint_gives_the_arguments_as_json_when_no_line_is_safe(self, windows, monkeypatch):
-        skill = skillm.Skill(name="50%off", path=Path("/x/y"), source="library", frontmatter={})
+        skill = frontmatter_api.Skill(
+            name="50%off", path=Path("/x/y"), source="library", frontmatter={}
+        )
         monkeypatch.setattr(skillm, "find_all_by_name", lambda _n: [skill])
-        gate_ = skillm._ScanGate.__new__(skillm._ScanGate)
+        gate_ = scan_gate._ScanGate.__new__(scan_gate._ScanGate)
         gate_.skill = skill
-        gate_.opts = skillm.TargetOptions()
-        record = skillm.ModelScanRecord(
+        gate_.opts = links_api.TargetOptions()
+        record = lock_api.ModelScanRecord(
             "a" * 64, "warn", "b" * 64, "0.3.0", {}, "2026-12-05T00:00:00+00:00"
         )
         lines = gate_._how_to_confirm(record)
@@ -870,13 +882,13 @@ class TestArmChecks:
     @pytest.mark.parametrize("bad", [[], {}, 5, None, True])
     def test_an_odd_verdict_type_is_a_failed_call_never_a_traceback(self, bad):
         arms = {"a": {"verdict": bad, "findings": [], "notes": []}}
-        with pytest.raises(skillm.ScanToolError):
-            skillm.parse_model_output(output("pass", arms), 0, EXPECTED)
+        with pytest.raises(scan_rule.ScanToolError):
+            scan_rule.parse_model_output(output("pass", arms), 0, EXPECTED)
 
     def test_a_long_arm_name_is_cut_in_the_error(self):
         arms = {"x" * 100_000: {"verdict": [], "findings": [], "notes": []}}
-        with pytest.raises(skillm.ScanToolError) as caught:
-            skillm.parse_model_output(output("pass", arms), 0, EXPECTED)
+        with pytest.raises(scan_rule.ScanToolError) as caught:
+            scan_rule.parse_model_output(output("pass", arms), 0, EXPECTED)
         assert len(str(caught.value)) < 200
 
     def test_a_top_level_verdict_of_another_type_is_a_failed_call(self):
@@ -885,8 +897,8 @@ class TestArmChecks:
                 {"verdict": bad, "skill_sha256": "a" * 64, "prompt_hash": "b" * 64,
                  "arms": {"a": arm()}}
             )  # fmt: skip
-            with pytest.raises(skillm.ScanToolError):
-                skillm.parse_model_output(text, 0, EXPECTED)
+            with pytest.raises(scan_rule.ScanToolError):
+                scan_rule.parse_model_output(text, 0, EXPECTED)
 
     @pytest.mark.parametrize(
         "arms",
@@ -904,26 +916,26 @@ class TestArmChecks:
         ],
     )
     def test_an_incomplete_arm_needs_its_own_gap_or_refusal(self, arms):
-        with pytest.raises(skillm.ScanToolError):
-            skillm.parse_model_output(output("incomplete", arms), 3, EXPECTED)
+        with pytest.raises(scan_rule.ScanToolError):
+            scan_rule.parse_model_output(output("incomplete", arms), 3, EXPECTED)
 
     def test_only_an_incomplete_arm_may_carry_a_reason_r10i(self):
         arms = {"a": arm("pass", incomplete_reason="refusal"), "b": arm("pass")}
-        with pytest.raises(skillm.ScanToolError, match="a reason on a pass arm"):
-            skillm.parse_model_output(output("pass", arms), 0, EXPECTED)
+        with pytest.raises(scan_rule.ScanToolError, match="a reason on a pass arm"):
+            scan_rule.parse_model_output(output("pass", arms), 0, EXPECTED)
 
     def test_a_failed_call_beside_a_block_is_still_a_failed_call(self):
         arms = {"a": arm("block", findings=["x"]), "b": arm("incomplete")}
-        with pytest.raises(skillm.ScanToolError):
-            skillm.parse_model_output(output("block", arms), 2, EXPECTED)
+        with pytest.raises(scan_rule.ScanToolError):
+            scan_rule.parse_model_output(output("block", arms), 2, EXPECTED)
 
     def test_every_incomplete_arm_with_a_gap_or_refusal_is_confirmable(self):
         arms = {
             "a": arm("incomplete", incomplete_reason="oversize"),
             "b": arm("incomplete", incomplete_reason="refusal"),
         }
-        verdict, kept = skillm.parse_model_output(output("incomplete", arms), 3, EXPECTED)
-        assert verdict == "incomplete" and skillm.incomplete_is_storable(kept)
+        verdict, kept = scan_rule.parse_model_output(output("incomplete", arms), 3, EXPECTED)
+        assert verdict == "incomplete" and lock_api.incomplete_is_storable(kept)
 
     def test_a_verdict_list_in_an_arm_gives_scan_failed_on_the_command_line(self, home, gate):
         gate.judge(
@@ -966,8 +978,8 @@ class TestProcessTree:
             sys.stdout.flush()
             """,
         )
-        with pytest.raises(skillm.ToolRunError, match="output limit"):
-            skillm.run_tool(cmd, 60, "tool")
+        with pytest.raises(tools_api.ToolRunError, match="output limit"):
+            tools_api.run_tool(cmd, 60, "tool")
         assert self._wait_dead(int(pidfile.read_text()))
 
     def test_a_child_that_keeps_the_pipe_open_does_not_hang_the_run(self, tmp_path):
@@ -982,7 +994,7 @@ class TestProcessTree:
             """,
         )
         started = time.monotonic()
-        done = skillm.run_tool(cmd, 60, "tool")
+        done = tools_api.run_tool(cmd, 60, "tool")
         assert time.monotonic() - started < 15
         assert done.stdout == "done\n"
         assert self._wait_dead(int(pidfile.read_text()))
@@ -995,7 +1007,7 @@ class TestRenderLimits:
     def test_a_long_arm_name_is_cut_and_each_list_is_capped(self):
         arms = {"n" * 65536: {"findings": ["f"] * 2000, "notes": ["n"] * 2000,
                               "incomplete_reason": None}}  # fmt: skip
-        for lines in (skillm._finding_lines(arms), skillm._note_lines(arms)):
+        for lines in (scan_gate._finding_lines(arms), scan_gate._note_lines(arms)):
             assert len(lines) <= 60
             assert sum(len(ln) + 1 for ln in lines) < 8192
             assert "more" in lines[-1]
@@ -1009,13 +1021,13 @@ class TestRenderLimits:
             }
             for i in range(16)
         }
-        lines = skillm._note_lines(arms)
+        lines = scan_gate._note_lines(arms)
         assert sum(len(ln) + 1 for ln in lines) <= 64 * 1024 + 100
         assert "output cut" in lines[-1]
 
     def test_the_label_is_at_most_64_characters(self):
         arms = {"z" * 1000: {"findings": ["f"], "notes": [], "incomplete_reason": None}}
-        line = skillm._finding_lines(arms)[0]
+        line = scan_gate._finding_lines(arms)[0]
         assert len(line) < 64 + 80
 
     def test_a_big_result_gives_a_small_refusal(self, home, gate):
@@ -1057,7 +1069,7 @@ class TestRecordId:
     def test_the_id_of_a_reused_pass_goes_through(self, home, gate):
         gate.judge("epsilon", verdict="pass")
         install(home, "epsilon")
-        rid = skillm.result_id(record_of("epsilon"))
+        rid = scan_gate.result_id(record_of("epsilon"))
         home.run("uninstall", "epsilon")
         assert install(home, "epsilon", f"--confirm={rid}").returncode == 0
 
@@ -1074,7 +1086,7 @@ class TestRecordId:
 
     def test_the_id_is_read_only_with_an_equals_sign(self, home, gate):
         install(home, "epsilon")
-        rid = skillm.result_id(record_of("epsilon"))
+        rid = scan_gate.result_id(record_of("epsilon"))
         # a bare id after the switch is a skill name, which does not exist
         result = home.run("install", "--confirm", rid, "--yes")
         assert result.returncode == 1
