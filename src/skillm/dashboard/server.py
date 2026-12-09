@@ -163,7 +163,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             handler(parts)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             return
-        except Exception:
+        except Exception:  # one bad request must not stop the server
             log.exception("dashboard: a request failed")
             try:
                 self._json(500, {"error": "internal error"})

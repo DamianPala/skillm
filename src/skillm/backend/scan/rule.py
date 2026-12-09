@@ -274,8 +274,9 @@ def _deeper_than(value: Any, limit: int) -> bool:
 def _checked_arm_reason(where: str, verdict: str, reason: Any) -> None:
     if reason is not None and not isinstance(reason, str):
         raise ScanToolError(f"{where}: bad incomplete_reason")
-    # A failed call in one arm cannot ride on another arm's reason into a result the
-    # owner may confirm (R10i).
+    # An incomplete arm needs a gap or a refusal as its reason, and only an incomplete
+    # arm has one: so a failed call in one arm can never ride on another arm's reason
+    # into a result the owner may confirm (R10i).
     if verdict == "incomplete":
         if reason not in STORABLE_INCOMPLETE_REASONS:
             shown = scanner_text(_clip(reason, 64)) if reason else "no reason given"

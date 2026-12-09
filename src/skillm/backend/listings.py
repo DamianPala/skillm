@@ -217,7 +217,8 @@ def _antigravity_newest_row(path: Path) -> tuple[Any, ...] | None:
     with tempfile.TemporaryDirectory(prefix="skillm-antigravity-") as work:
         copy = Path(work) / path.name
         wal = path.with_name(path.name + "-wal")
-        # Copy the log first: a checkpoint between copies then only repeats it.
+        # Copy the log first: a checkpoint between copies then only repeats it. A missing
+        # log is fine: there is none, or the app folded it into the database and removed it.
         with suppress(FileNotFoundError):
             shutil.copyfile(wal, copy.with_name(copy.name + "-wal"))
         shutil.copyfile(path, copy)

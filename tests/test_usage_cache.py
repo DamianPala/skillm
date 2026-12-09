@@ -413,8 +413,7 @@ let lastPath = null;
 """
     "let reply = { ok: true, status: 200, json: { running: true, "
     "text: 'Reading sessions: 4 200 of 13 377' } };\n"
-    """
-async function api(path) { lastPath = path; return reply; }
+    """async function api(path) { lastPath = path; return reply; }
 const document = { getElementById: (id) => (id === 'loading' ? box : null) };
 let now = 0;
 Date.now = () => now;

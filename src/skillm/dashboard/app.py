@@ -178,7 +178,7 @@ class DashboardApp:
             progress = self.progress[PROGRESS_REVIEW]
             try:
                 flight.usage = usage_collect(use_cache=self.use_cache, progress=progress)
-            except Exception as err:
+            except Exception as err:  # every waiter gets the same error
                 flight.error = err
             finally:
                 progress.finish()

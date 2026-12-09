@@ -142,7 +142,7 @@ class FakeWinapi:
         self.calls: list[tuple[str, str]] = []
         self.fail = False
 
-    def CreateJunction(self, target: str, link: str) -> None:  # noqa: N802
+    def CreateJunction(self, target: str, link: str) -> None:  # noqa: N802 - the Windows API name
         if self.fail:
             raise OSError("no junction here")
         self.calls.append((target, link))

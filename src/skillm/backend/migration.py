@@ -56,10 +56,9 @@ def _split_link_folders(
 def _repoint_plan(
     moves: list[tuple[Path, Path]], folders: list[tuple[Path, Path]]
 ) -> list[tuple[Path, Path]]:
-    "(link, new target) for the links directly in `folders` whose target lies in a\n"
-    "    moved old folder and whose new target exists, a link counting as existing (F2). "
-    "Read-only: a link is judged\n"
-    "    by its own target text and nothing is followed."
+    """(link, new target) for the links directly in `folders` whose target lies in a
+    moved old folder and whose new target exists, a link counting as existing (F2).
+    Read-only: a link is judged by its own target text and nothing is followed."""
     plan: list[tuple[Path, Path]] = []
     for folder, base in folders:
         if not folder.is_dir():

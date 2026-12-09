@@ -476,7 +476,7 @@ def iter_claude_uses(
 # Codex sessions
 
 
-def _zstd_module():
+def _zstd_module():  # the module only exists on Python 3.14+
     try:
         return importlib.import_module("compression.zstd")
     except ImportError:
