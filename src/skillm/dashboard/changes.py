@@ -378,7 +378,7 @@ def rescue_real_folders(name: str, real: Sequence[_Place]) -> CliError | None:
     it counts as the owner's own skill, then send every real folder of that name in
     the install folders to the trash, one `uninstall` line each (R26a). The copy is in
     place before the first goes."""
-    dest, err = _rescue_copy(name, real[0].resolved)
+    dest, err, _ = _rescue_copy(name, real[0].resolved)
     if err or dest is None:
         return err
     for place in real:

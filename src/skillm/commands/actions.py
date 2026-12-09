@@ -367,15 +367,11 @@ def cmd_apply(*, file: str, go: bool, eu: bool, confirm: bool) -> int:
         "changed": False,
     }
     if dry_run:
-        preview = (
-            apply_preview(items, TargetOptions(eu=eu, confirm=confirm))
-            if go
-            else preview_fields([])
-        )
-        if isinstance(preview, CliError):
-            return fail(preview)
-        data.update(preview)
-    if dry_run or not go:
+        if go:
+            return _emit_apply_preview(items, data, TargetOptions(eu=eu, confirm=confirm))
+        data.update(preview_fields([]))
+        return _emit_apply_plan(items, data)
+    if not go:
         return _emit_apply_plan(items, data)
     results = run_apply(items, ApplyOptions(eu=eu, confirm=confirm))
     if isinstance(results, CliError):
@@ -385,6 +381,17 @@ def cmd_apply(*, file: str, go: bool, eu: bool, confirm: bool) -> int:
     data["changed"] = any(r.changed for r in results)
     emit_result(data, _result_text(results) or "Nothing to change")
     failure = _failure_error("apply", results)
+    return fail(failure) if failure else EXIT_OK
+
+
+def _emit_apply_preview(
+    items: list[ApplyItem], data: dict[str, object], opts: TargetOptions
+) -> int:
+    preview, failure = apply_preview(items, opts)
+    if preview is not None:
+        data.update(preview)
+        data["plan"] = [item.as_dict() for item in items]
+        _emit_apply_plan(items, data)
     return fail(failure) if failure else EXIT_OK
 
 

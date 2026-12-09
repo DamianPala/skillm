@@ -1,13 +1,27 @@
 """R5a and R4c: mutation outcomes and R46 confirmation in structured CLI results."""
 
 import json
+import sys
 
 import pytest
 
 from conftest import write_skill
+from seam import skillm
+from skillm.commands import actions
 from skillm.core.errors import COMMAND_META
-from test_apply_update import IN, LI, apply_args, install_delta, real_folder, run_update, skill_text
+from test_apply_update import (
+    IN,
+    LI,
+    apply_args,
+    decisions,
+    install_delta,
+    real_folder,
+    run_update,
+    skill_text,
+    snapshot,
+)
 from test_cli_standard import conforms, last_stderr_object
+from test_scan_gate import install_links, vetted_of
 
 pytest_plugins = ("test_apply_update",)
 
@@ -85,6 +99,9 @@ def test_library_preview_names_what_the_confirmation_gate_lists(home, gate, comm
     assert preview["requires_confirmation"] is True
     assert preview["targets"][: len(refusal)] == refusal
     assert_real(result(home.run(*args, "--yes")), changed=True)
+    before = snapshot(home)
+    assert_real(result(home.run(*args, "--yes")), changed=False)
+    assert snapshot(home) == before
 
 
 def test_shelve_reports_a_noop_and_unshelve_reports_removal(spec_home):
@@ -132,6 +149,57 @@ def test_apply_preview_and_noop_after_execution(home, gate):
     assert_real(result(apply_args(home, skills, *args, "--yes")), changed=True)
     assert_preview(result(apply_args(home, skills, *args, "--dry-run")), [])
     assert_real(result(apply_args(home, skills, *args)), changed=False)
+
+
+def test_apply_preview_keeps_targets_for_other_decisions(home):
+    """R4b, R27: a local refusal does not suppress the rest of the preview."""
+    (home.skillm_dir / "lock.json").write_text("{")
+    skills = {"epsilon": {"decision": IN}, "alpha": {"decision": IN}}
+    before = snapshot(home)
+    call = apply_args(home, skills, "--go", "--yes", "--json", "--dry-run")
+    assert call.returncode == 1
+    preview = json.loads(call.stdout)
+    assert preview["failed"] == 1
+    items = {item["skill"]: item for item in preview["plan"]}
+    assert_preview(preview, [f"alpha: {c['text']}" for c in items["alpha"]["changes"]], gated=True)
+    assert any(note.startswith("--go will refuse this:") for note in items["epsilon"]["notes"])
+    assert snapshot(home) == before
+    actual = apply_args(home, skills, "--go", "--yes", "--json")
+    assert actual.returncode == call.returncode
+    assert last_stderr_object(actual.stderr) == last_stderr_object(call.stderr)
+    results = {item["skill"]: item for item in json.loads(actual.stdout)["results"]}
+    assert results["alpha"]["ok"] and not results["epsilon"]["ok"]
+
+
+def test_apply_reports_a_new_rescue_when_trash_fails(own):
+    """R27b, R5a: the rescue survives a failed removal, including on retries."""
+    folder = real_folder(own, "solo")
+    (own.bin_dir / "trash-put").write_text(f"#!{sys.executable}\nraise SystemExit(1)\n")
+    for changed in (True, False):
+        call = apply_args(own, {"solo": {"decision": LI}}, "--go", "--json")
+        assert call.returncode == 1
+        assert_real(json.loads(call.stdout), changed=changed)
+        assert folder.is_dir()
+        assert (own.skillm_dir / "rescued" / "solo" / "SKILL.md").is_file()
+
+
+def test_apply_reports_release_as_the_only_change(home, gate, monkeypatch, capsys):
+    """R9a, R5a: apply can release a copy even if its links disappear after planning."""
+    install_delta(home, gate)
+    file = decisions(home, {"delta": {"decision": LI}})
+    run_apply = actions.run_apply
+
+    def remove_links_before_execution(items, options):
+        for link in install_links(home, "delta"):
+            link.unlink()
+        return run_apply(items, options)
+
+    monkeypatch.setattr(actions, "run_apply", remove_links_before_execution)
+    assert skillm.main(["apply", file, "--go", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["results"][0]["links"] == []
+    assert_real(data, changed=True)
+    assert not vetted_of(home, "delta").exists()
 
 
 @pytest.mark.parametrize("where", ["install_folder", "leftover"])

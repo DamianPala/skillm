@@ -445,24 +445,30 @@ def build_apply_plan(path: Path) -> list[ApplyItem] | CliError:
 # Making the changes (R27a, R27b)
 
 
-def _rescue_copy(name: str, entry: Path) -> tuple[Path | None, CliError | None]:
+def _rescue_copy(name: str, entry: Path) -> tuple[Path | None, CliError | None, bool]:
     """Copy a real folder to `rescued/<name>`, links kept as links; a copy that is
     already there and equal is kept (an interrupted run). R27b."""
     paths = get_paths()
     problem = link_free_problem(paths.rescued, paths.home)
     if problem:
-        return None, CliError(
-            KIND_PRECONDITION_FAILED, f"the rescued folder is unusable: {problem}"
+        return (
+            None,
+            CliError(KIND_PRECONDITION_FAILED, f"the rescued folder is unusable: {problem}"),
+            False,
         )
     dest = paths.rescued / name
     if os.path.lexists(dest):
         if _tree_digest(dest) == _tree_digest(entry):
-            return dest, None
-        return None, CliError(
-            KIND_CONFLICT,
-            f"'{name}': {home_short(dest)} already holds a different copy, so "
-            f"{home_short(entry)} was left in place",
-            hint="Move the old copy away, then run apply again",
+            return dest, None, False
+        return (
+            None,
+            CliError(
+                KIND_CONFLICT,
+                f"'{name}': {home_short(dest)} already holds a different copy, so "
+                f"{home_short(entry)} was left in place",
+                hint="Move the old copy away, then run apply again",
+            ),
+            False,
         )
     tmp = paths.rescued / f".{name}.skillm-{os.getpid()}"
     try:
@@ -473,10 +479,12 @@ def _rescue_copy(name: str, entry: Path) -> tuple[Path | None, CliError | None]:
         os.rename(tmp, dest)
     except (OSError, shutil.Error) as err:
         _remove_tree(tmp, ignore_errors=True)
-        return None, CliError(
-            KIND_OPERATION_FAILED, f"'{name}': cannot copy {home_short(entry)}: {err}"
+        return (
+            None,
+            CliError(KIND_OPERATION_FAILED, f"'{name}': cannot copy {home_short(entry)}: {err}"),
+            False,
         )
-    return dest, None
+    return dest, None, True
 
 
 def _trash_entry(name: str, entry: Path, *, action: str, notes: list[str]) -> CliError | None:
@@ -497,7 +505,8 @@ def _rescue_and_trash(
 ) -> CliError | None:
     name = item.decision.name
     if item.copy_only:
-        dest, err = _rescue_copy(name, entry)
+        dest, err, copied = _rescue_copy(name, entry)
+        result.mutated |= copied
         if err or dest is None:
             return err
         result.notes.append(f"kept a copy of {home_short(entry)} in {home_short(dest)}")
@@ -591,7 +600,8 @@ def _remove_leftovers(item: ApplyItem, result: SkillResult) -> CliError | None:
     name = item.decision.name
     for left in item.leftovers:
         if not left.is_link and item.copy_only:
-            dest, err = _rescue_copy(name, left.entry)
+            dest, err, copied = _rescue_copy(name, left.entry)
+            result.mutated |= copied
             if err or dest is None:
                 return err
             result.notes.append(f"kept a copy of {home_short(left.entry)} in {home_short(dest)}")
@@ -660,15 +670,38 @@ def _library_scans(items: list[ApplyItem]) -> list[Skill]:
     ]
 
 
-def apply_preview(items: list[ApplyItem], opts: TargetOptions) -> dict[str, object] | CliError:
-    scans = [scan_preview(skill, opts, check=True) for skill in _library_scans(items)]
-    results = [SkillResult(scan.skill, error=scan.error) for scan in scans]
-    if problem := _failure_error("apply", results):
-        return problem
+def apply_preview(
+    items: list[ApplyItem], opts: TargetOptions
+) -> tuple[dict[str, object] | None, CliError | None]:
+    scans = {s.name: scan_preview(s, opts, check=True) for s in _library_scans(items)}
+    results: list[SkillResult] = []
+    ready: list[ApplyItem] = []
+    gate_items: list[str] = []
+    for item in items:
+        name = item.decision.name
+        scan = scans.get(name)
+        error = scan.error if scan else None
+        results.append(SkillResult(name, error=error))
+        if error:
+            item.notes.append(f"--go will refuse this: {error.message}")
+            continue
+        ready.append(item)
+        if scan:
+            gate_items.append(scan.item)
+    failure = _failure_error("apply", results)
+    fields = preview_fields(_apply_targets(ready), gate_items)
+    if failure and not fields["targets"]:
+        return None, failure
+    fields["requires_confirmation"] = bool(scans)
+    fields["failed"] = sum(1 for r in results if r.error)
+    return fields, failure
+
+
+def _apply_targets(items: list[ApplyItem]) -> list[str]:
     targets = [f"{i.decision.name}: {c.text}" for i in items for c in i.changes]
     targets += [path for item in items for path in item.kept_paths]
     targets += [path for item in items for path in _apply_release_targets(item)]
-    return preview_fields(targets, [scan.item for scan in scans])
+    return targets
 
 
 def _apply_release_targets(item: ApplyItem) -> list[str]:

@@ -167,12 +167,12 @@ def _install_one(
         mutated = outcome.changed
         target, notes = outcome.target, list(outcome.notes)
         if outcome.error or target is None:
-            return SkillResult(name, error=outcome.error, notes=notes)
+            return SkillResult(name, error=outcome.error, notes=notes, mutated=mutated)
     if target is None:
         return SkillResult(name, notes=notes)
     off = take_off_shelf(skill.name, target, dry_run) if scope.label == "global" else None
     if isinstance(off, CliError):  # R11d
-        return SkillResult(name, error=off, notes=notes)
+        return SkillResult(name, error=off, notes=notes, mutated=mutated)
     links = install_into_folders(skill.name, target, scope.folders, dry_run=dry_run)
     return SkillResult(
         name,

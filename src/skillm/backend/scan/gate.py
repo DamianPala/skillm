@@ -25,6 +25,7 @@ from skillm.backend.lock import (
     LockFileError,
     ModelScanRecord,
     RuleScanRecord,
+    VettedRecord,
     _now,
     confirm_model_scan,
     load_lock,
@@ -381,6 +382,7 @@ class _ScanGate:
         self.notes: list[str] = []
         self.repo_url = _repo_url(skill)
         self.hashes = SkillHash("", "", "")
+        self.changed = False
 
     def run(self) -> GateOutcome:
         if self.opts.force:
@@ -410,6 +412,7 @@ class _ScanGate:
             if self.repo_url:
                 entry.repo_url = self.repo_url
             change(entry)
+        self.changed = True
 
     def _rule_scan(self) -> CliError | None:
         record = self._stored().rule_scan
@@ -602,16 +605,32 @@ class _ScanGate:
         name = self.skill.name
         with locked_lock() as lock:
             key = check_key_free(lock, self.clone, name)
-            vetted = make_vetted_copy(self.copy, self.clone, name)
             entry = lock.skills.setdefault(key, LockEntry())
+            path = vetted_path(self.clone, name)
+            previous = entry.vetted
+            if self._can_keep_vetted(previous, path):
+                self._note_left_out(sorted({p for p, _ in self.copy.links}))
+                return GateOutcome(target=path, notes=tuple(self.notes))
+            vetted = make_vetted_copy(self.copy, self.clone, name)
             if self.repo_url:
                 entry.repo_url = self.repo_url
             record_vetted(entry, vetted, self.copy.commit, sha)
         problem = _log_change("vetted_publish", name, vetted.path.parent, vetted.path)
-        self.notes += [f"left out of the vetted copy (a link): {p}" for p in vetted.left_out]
+        self._note_left_out(vetted.left_out)
         if problem:
             self.notes.append(problem)
         return GateOutcome(target=vetted.path, notes=tuple(self.notes), changed=True)
+
+    def _can_keep_vetted(self, previous: VettedRecord | None, path: Path) -> bool:
+        return (
+            not self.changed
+            and previous is not None
+            and previous.sha256 == self.copy.tree_hash
+            and check_vetted_copy(path, previous.sha256) == "ok"
+        )
+
+    def _note_left_out(self, paths: list[str]) -> None:
+        self.notes += [f"left out of the vetted copy (a link): {path}" for path in paths]
 
 
 def scan_gate(skill: Skill, opts: TargetOptions, commit: str | None = None) -> GateOutcome:
