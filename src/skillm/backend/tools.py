@@ -4,7 +4,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -127,7 +127,9 @@ def _end_tool(proc: "subprocess.Popen[bytes]", readers: Sequence[_Capture]) -> N
             stream.close()
 
 
-def run_tool(command: Sequence[str], timeout: float, name: str) -> ToolRun:
+def run_tool(
+    command: Sequence[str], timeout: float, name: str, *, env: Mapping[str, str] | None = None
+) -> ToolRun:
     """Run a tool with the caller's environment and no input, reading stdout up to 1
     MiB and stderr up to 256 KiB. A tool that goes past a cap or the time limit is
     killed with its process group and raises ToolRunError; text is decoded leniently,
@@ -138,6 +140,7 @@ def run_tool(command: Sequence[str], timeout: float, name: str) -> ToolRun:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            env=env,
             start_new_session=os.name == "posix",
         )
     except OSError as exc:

@@ -15,7 +15,7 @@ from skillm.backend.library import skills_in_folder
 from skillm.backend.links import SkillResult, TargetOptions, _log_change
 from skillm.backend.lock import LockFileError, VettedRecord, load_lock
 from skillm.backend.paths import get_paths
-from skillm.backend.scan.gate import _stored_need, scan_gate
+from skillm.backend.scan.gate import _stored_need, scan_gate, scan_preview
 from skillm.backend.scan.rule import SkillHashError, skill_hash
 from skillm.backend.snapshot import ScannedCopy, _check_git_metadata, _resolve_commit
 from skillm.backend.tools import find_tool
@@ -86,6 +86,7 @@ class SkillUpdate:
     # scan, and why, from the stored result alone.
     paid: bool = True
     need: str = "needs a paid model scan"
+    compare_problem: CliError | None = None
 
     def as_dict(self) -> dict[str, object]:
         data: dict[str, object] = {
@@ -346,7 +347,9 @@ def _survey_skill(clone: CloneUpdate, name: str, record: VettedRecord) -> SkillU
         changed, files, fingerprint = _compare_vetted(clone.name, skill, record, clone.upstream)
     except (CopyError, SkillHashError, OSError) as exc:
         note = f"cannot compare with the upstream files yet: {scanner_text(str(exc))}"
-        return SkillUpdate(name, SKILL_UNKNOWN, notes=[note])
+        return SkillUpdate(
+            name, SKILL_UNKNOWN, notes=[note], compare_problem=_compare_problem(clone, name, exc)
+        )
     if not changed:
         return SkillUpdate(name, SKILL_UNCHANGED, files)
     paid, need = _upstream_need(clone.name, name, fingerprint)
@@ -393,6 +396,12 @@ def _move_clone(clone: CloneUpdate) -> CliError | None:
     return None
 
 
+def _compare_problem(clone: CloneUpdate, skill: str, error: Exception) -> CliError:
+    return CliError(
+        KIND_OPERATION_FAILED, f"{clone.name}/{skill}: cannot compare: {scanner_text(str(error))}"
+    )
+
+
 def _refresh_skill(clone: CloneUpdate, item: SkillUpdate, opts: TargetOptions) -> None:
     """After the move: compare the vetted copy with the clone's files and, when they
     differ, take the new files through the scan gate; the old copy stays unless the
@@ -409,15 +418,18 @@ def _refresh_skill(clone: CloneUpdate, item: SkillUpdate, opts: TargetOptions) -
         changed, files, _ = _compare_vetted(clone.name, skill, record, None)
     except (CopyError, SkillHashError, LockFileError, OSError, KeyError) as exc:
         item.status = SKILL_FAILED
-        item.error = CliError(
-            KIND_OPERATION_FAILED,
-            f"{clone.name}/{item.skill}: cannot compare: {scanner_text(str(exc))}",
-        )
+        item.error = _compare_problem(clone, item.skill, exc)
         return
     item.files = files
     if not changed:
         item.status = SKILL_UNCHANGED
         return
+    _publish_refresh(clone, item, skill, opts)
+
+
+def _publish_refresh(
+    clone: CloneUpdate, item: SkillUpdate, skill: Skill, opts: TargetOptions
+) -> None:
     outcome = scan_gate(skill, opts)
     item.notes += list(outcome.notes)
     if outcome.error or outcome.target is None:
@@ -455,6 +467,21 @@ def _update_yes(clones: list[CloneUpdate], opts: TargetOptions) -> None:
     require_yes("update", note, items)
 
 
+def _preview_clone(clone: CloneUpdate, opts: TargetOptions) -> None:
+    if clone.to_move():
+        clone.status = CLONE_WOULD_MOVE
+        return
+    for item in clone.skills:
+        if item.status not in (SKILL_CHANGED, SKILL_UNKNOWN):
+            continue
+        if item.compare_problem:
+            item.status, item.error = SKILL_FAILED, item.compare_problem
+            continue
+        skill = _skill_in_clone(clone.path, item.skill)
+        if skill is not None and (problem := scan_preview(skill, opts, check=True).error):
+            item.status, item.error = SKILL_KEPT, problem
+
+
 def update_libraries(
     names: Sequence[str], opts: TargetOptions, *, dry_run: bool
 ) -> list[CloneUpdate]:
@@ -466,10 +493,9 @@ def update_libraries(
         if clone.error is None:
             survey_clone(clone)
     live = [c for c in clones if c.error is None]
-    for clone in live:
-        if dry_run and clone.to_move():
-            clone.status = CLONE_WOULD_MOVE
     if dry_run:
+        for clone in live:
+            _preview_clone(clone, opts)
         return clones
     _update_yes(live, opts)
     for clone in live:

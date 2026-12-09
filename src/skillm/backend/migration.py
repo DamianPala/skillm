@@ -96,7 +96,7 @@ def _unsafe_migration_paths(
     return list(dict.fromkeys(found))
 
 
-def migrate_old_layout() -> int:
+def migrate_old_layout(*, dry_run: bool = False) -> int:
     """Move `~/.agents/_library` and `~/.agents/shelf` into the skillm folder (R48).
 
     Runs before every command that writes. When an old folder and its new place
@@ -131,6 +131,8 @@ def migrate_old_layout() -> int:
         for problem in unsafe:
             log.error(f"Layout migration refused, nothing changed: {problem}.")
         return 1
+    if dry_run:
+        return 0
     if not _rename_old_folders(paths, pending):
         done = [m for m in moves if not _is_present(m[0])]
         return _finish_repoints(done, folders, 1)

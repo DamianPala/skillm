@@ -344,6 +344,27 @@ class TestYesGate:
         assert "no paid scan" in note
         assert len(gate.calls()) == before
 
+    def test_dry_run_can_check_cached_rule_scan_without_uvx(self, home, gate):
+        """R4b, R32e: the hash of the scanned copy decides cache reuse without uvx."""
+        gate.judge("epsilon", verdict="pass")
+        assert install(home, "epsilon").returncode == 0
+        tools = home.scratch / "without-uvx"
+        tools.mkdir()
+        for name in ("git", "skilljudge"):
+            target = shutil.which(name)
+            assert target is not None
+            (tools / name).symlink_to(target)
+        home.env["PATH"] = str(tools)
+        home.env["OPENROUTER_API_KEY"] = "not-a-real-key"
+        before = len(gate.calls())
+        preview = home.run("install", "epsilon", "--dry-run", "--json")
+        assert preview.returncode == 0, preview.stderr
+        (call,) = gate.calls()[before:]
+        assert call["args"][0] == "hash"
+        assert call["key_set"] is False
+        assert Path(call["args"][1]) == vetted_of(home, "epsilon")
+        assert install(home, "epsilon").returncode == 0
+
     def test_scan_gate_itself_refuses_without_yes(self, home, gate):
         skill = skillm.resolve_skill("epsilon", "lib")
         assert isinstance(skill, skillm.Skill)

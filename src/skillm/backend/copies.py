@@ -2,7 +2,8 @@ import hashlib
 import os
 import stat
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 from skillm.backend.fsutil import (
@@ -35,6 +36,10 @@ def hash_folder(folder: Path, require_read_only: bool = False) -> str:
             raise CopyError(f"{folder} is writable")
         records: list[tuple[str, bytes]] = []
         _hash_dir(top, "", records, require_read_only, 0)
+    return _hash_records(records)
+
+
+def _hash_records(records: Sequence[tuple[str, bytes]]) -> str:
     outer = hashlib.sha256()
     for path, payload in sorted(records, key=lambda r: r[0].encode("utf-8", "surrogateescape")):
         raw = path.encode("utf-8", "surrogateescape")
@@ -154,33 +159,92 @@ def _copy_one(snap: _Snapshot, src: str, tree: _DirTree, sub: str, budget: _Budg
 
 
 def _fill_copy(snap: _Snapshot, rel: str, dest: _Dir, copy: ScannedCopy) -> None:
-    _require_real_dir(snap, rel)
-    cut = len(rel) + 1 if rel else 0
-    budget = snap.budget
-    pending: list[str] = []
     tree = _DirTree(dest)
     try:
-        for path in snap.paths_under(rel):
-            sub = path[cut:]
-            _check_relpath(sub)
-            kind = snap.kind_of(path)
-            if kind == "file":
-                _copy_one(snap, path, tree, sub, budget)
-            elif kind == "link":
-                pending.append(path)
-            else:
-                copy.skipped.append(f"{sub}: not a regular file or link, left out")
-        for path in pending:
-            sub = path[cut:]
-            target = snap.resolve_to_file(path)
-            if target is not None:
-                _copy_one(snap, target, tree, sub, budget)
-            else:
-                copy.links.append((sub, snap.readlink(path)))
+        _visit_copy_files(
+            snap,
+            rel,
+            lambda source, name: _copy_one(snap, source, tree, name, snap.budget),
+            copy.links,
+            copy.skipped,
+        )
     finally:
         tree.close()
-    copy.skipped.extend(f"{d[cut:]}: git folder left out" for d in snap.dropped_under(rel))
-    copy.file_count = budget.files
+    copy.file_count = snap.budget.files
+
+
+def _visit_copy_files(
+    snap: _Snapshot,
+    rel: str,
+    visit: Callable[[str, str], None],
+    links: list[tuple[str, str]],
+    skipped: list[str],
+) -> None:
+    _require_real_dir(snap, rel)
+    cut = len(rel) + 1 if rel else 0
+    pending: list[str] = []
+    for path in snap.paths_under(rel):
+        sub = path[cut:]
+        _check_relpath(sub)
+        kind = snap.kind_of(path)
+        if kind == "file":
+            visit(path, sub)
+        elif kind == "link":
+            pending.append(path)
+        else:
+            skipped.append(f"{sub}: not a regular file or link, left out")
+    for path in pending:
+        sub = path[cut:]
+        target = snap.resolve_to_file(path)
+        if target is not None:
+            visit(target, sub)
+        else:
+            links.append((sub, snap.readlink(path)))
+    skipped.extend(f"{d[cut:]}: git folder left out" for d in snap.dropped_under(rel))
+
+
+@contextmanager
+def _skill_snapshot(
+    skill_dir: Path, clone_root: Path | None, commit: str | None
+) -> Iterator[tuple[_Snapshot, str, str | None]]:
+    skill_dir = Path(os.path.abspath(skill_dir))
+    root_dir, rel = _locate_clone(skill_dir, clone_root)
+    _check_component(skill_dir.name, "skill folder name")
+    deadline = _Deadline(GIT_DEADLINE_SECONDS)
+    try:
+        snap, sha = _open_snapshot(root_dir, commit, deadline)
+        try:
+            yield snap, rel, sha
+        finally:
+            snap.close()
+    except (OSError, ValueError) as exc:
+        raise CopyError(f"cannot copy {skill_dir}: {exc}") from exc
+    finally:
+        deadline.cancel()
+
+
+def inspect_scanned_copy(skill_dir: Path) -> tuple[str, str]:
+    """Hash the same sanitized tree a scan would receive, without copying it."""
+    links: list[tuple[str, str]] = []
+    files: list[tuple[str, bytes]] = []
+    directories: set[str] = set()
+    with _skill_snapshot(skill_dir, None, None) as (snap, rel, _):
+
+        def visit(source: str, name: str) -> None:
+            found = snap.entry(source)
+            snap.budget.add_file()
+            snap.budget.reserve(found.size)
+            digest = hashlib.sha256()
+            snap.copy_file(source, snap.budget.bounded(digest.update, found.size))
+            files.append((name, (b"X" if found.executable else b"F") + digest.digest()))
+            parent, _, _ = name.rpartition("/")
+            while parent:
+                directories.add(parent)
+                parent, _, _ = parent.rpartition("/")
+
+        _visit_copy_files(snap, rel, visit, links, [])
+    tree_hash = _hash_records([*files, *((d, b"D" + b"\0" * 32) for d in directories)])
+    return tree_hash, scan_fingerprint(tree_hash, links)
 
 
 def make_scanned_copy(
@@ -201,16 +265,13 @@ def make_scanned_copy(
     removes the copy with `cleanup()`.
     """
     skill_dir = Path(os.path.abspath(skill_dir))
-    root_dir, rel = _locate_clone(skill_dir, clone_root)
-    _check_component(skill_dir.name, "skill folder name")
-    deadline = _Deadline(GIT_DEADLINE_SECONDS)
-    snap: _Snapshot | None = None
     root = Path(tempfile.mkdtemp(prefix="skillm-scan-"))
     copy = ScannedCopy(root / skill_dir.name, root, None)
     try:
-        snap, copy.commit = _open_snapshot(root_dir, commit, deadline)
-        with _Dir.open_root(root) as top, top.make_sub(skill_dir.name) as dest:
-            _fill_copy(snap, rel, dest, copy)
+        with _skill_snapshot(skill_dir, clone_root, commit) as (snap, rel, sha):
+            copy.commit = sha
+            with _Dir.open_root(root) as top, top.make_sub(skill_dir.name) as dest:
+                _fill_copy(snap, rel, dest, copy)
         copy.tree_hash = hash_folder(copy.path)
         copy.fingerprint = scan_fingerprint(copy.tree_hash, copy.links)
         _make_read_only(copy.path)
@@ -220,8 +281,4 @@ def make_scanned_copy(
     except BaseException:
         copy.cleanup()
         raise
-    finally:
-        if snap is not None:
-            snap.close()
-        deadline.cancel()
     return copy

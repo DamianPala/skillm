@@ -75,7 +75,10 @@ class _Budget:
             raise CopyError(f"the skill is larger than {COPY_MAX_BYTES} bytes")
 
     def sink(self, fd: int, reserved: int) -> Callable[[bytes], None]:
-        """Write chunks to `fd`; bytes beyond the `reserved` size are reserved first."""
+        return self.bounded(lambda chunk: _write_all(fd, chunk), reserved)
+
+    def bounded(self, consume: Callable[[bytes], None], reserved: int) -> Callable[[bytes], None]:
+        """Reserve bytes beyond the expected size before handing them to the receiver."""
         written = 0
 
         def write(chunk: bytes) -> None:
@@ -84,7 +87,7 @@ class _Budget:
             if written > reserved:
                 self.reserve(written - reserved)
                 reserved = written
-            _write_all(fd, chunk)
+            consume(chunk)
 
         return write
 

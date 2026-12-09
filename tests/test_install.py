@@ -399,6 +399,20 @@ class TestDryRun:
         assert bare_home.run("install", "alpha").returncode == 0
         assert not old.exists()  # the real run moves it
 
+    def test_dry_run_refuses_a_conflicting_layout_migration(self, bare_home: HomeEnv):
+        """R48, R4b: old and new libraries cannot coexist during an install."""
+        write_skill(bare_home.sources / "alpha", "alpha", "d")
+        old = bare_home.home / ".agents" / "_library"
+        write_skill(old / "old-clone" / "delta", "delta", "old")
+        write_skill(bare_home.library / "new-clone" / "gamma", "gamma", "new")
+        before = sorted(bare_home.home.rglob("*"))
+        result = bare_home.run("install", "alpha")
+        preview = bare_home.run("install", "alpha", "--dry-run")
+        assert result.returncode == preview.returncode == 1
+        assert result.stderr == preview.stderr
+        assert "both exist" in result.stderr
+        assert sorted(bare_home.home.rglob("*")) == before
+
     def test_uninstall_removes_nothing(self, spec_home: HomeEnv):
         spec_home.run("install", "alpha")
         before = len(_log(spec_home))

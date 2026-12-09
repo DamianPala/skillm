@@ -387,7 +387,10 @@ def _prepare_shelve_target(
     notes: list[str] = []
     if skill.source == "library":
         if dry_run:
-            notes.append(scan_preview(skill, opts).dry_run_note())
+            preview = scan_preview(skill, opts, check=True)
+            if preview.error:
+                return preview.error
+            notes.append(preview.dry_run_note())
         else:
             require_library_yes("shelve", [skill], opts)
     if dry_run:

@@ -2,7 +2,13 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TypedDict, Unpack
 
-from skillm.backend.apply import ApplyItem, ApplyOptions, build_apply_plan, run_apply
+from skillm.backend.apply import (
+    ApplyItem,
+    ApplyOptions,
+    apply_scan_problem,
+    build_apply_plan,
+    run_apply,
+)
 from skillm.backend.discovery import classify_source, library_repo_name
 from skillm.backend.doctor import _doctor_text, doctor_document, doctor_items
 from skillm.backend.frontmatter import Skill, safe_folder_name
@@ -344,6 +350,10 @@ def cmd_apply(*, file: str, go: bool, eu: bool, confirm: bool) -> int:
     items = build_apply_plan(Path(file))
     if isinstance(items, CliError):
         return fail(items)
+    if go and run_context().dry_run:
+        problem = apply_scan_problem(items, TargetOptions(eu=eu, confirm=confirm))
+        if problem:
+            return fail(problem)
     go = go and not run_context().dry_run
     data: dict[str, object] = {
         "go": go,

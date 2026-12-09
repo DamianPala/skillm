@@ -111,7 +111,9 @@ def _report(
 
 def _preview_install(skill: Skill, opts: TargetOptions) -> SkillResult:
     """A `--dry-run` of a library skill: what it would cost, no scanner, no write."""
-    preview = scan_preview(skill, opts)
+    preview = scan_preview(skill, opts, check=True)
+    if preview.error:
+        return SkillResult(skill.name, error=preview.error)
     target = vetted_path(preview.clone, skill.name) if preview.clone else None
     return SkillResult(skill.name, target=target, notes=[preview.dry_run_note()])
 
@@ -128,6 +130,8 @@ def _install_one(
     skill = resolved
     if dry_run and skill.source == "library":
         gated = _preview_install(skill, opts)
+        if gated.error:
+            return gated
         target, notes = gated.target, gated.notes
     else:
         outcome = prepare_outcome(skill, opts)

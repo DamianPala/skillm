@@ -8,6 +8,7 @@ OpenRouter or the real trash.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -265,6 +266,52 @@ class TestApplyGo:
 
 
 class TestApplyLibrary:
+    @pytest.mark.parametrize(
+        ("command", "missing", "kind"),
+        [
+            ("install", "git", "operation_failed"),
+            ("install", "skilljudge", "scan_failed"),
+            ("install", "uvx", "scan_failed"),
+            ("install", "lock", "operation_failed"),
+            ("shelve", "lock", "operation_failed"),
+            ("apply", "lock", "operation_failed"),
+            ("confirm", "lock", "operation_failed"),
+            ("update", "git", "operation_failed"),
+        ],
+    )
+    def test_local_precondition_error_matches_preview(self, home, gate, command, missing, kind):
+        """R4b, R10, R10i, R31c, R32: report local failures without running a scan."""
+        path = home.scratch / "limited-bin"
+        path.mkdir()
+        tools = {
+            "git": shutil.which("git"),
+            "uvx": home.bin_dir / "uvx",
+            "skilljudge": home.bin_dir / "skilljudge",
+            "trash-put": home.bin_dir / "trash-put",
+        }
+        for tool, target in tools.items():
+            if tool != missing:
+                assert target is not None
+                (path / tool).symlink_to(target)
+        home.env["PATH"] = str(path)
+        if missing == "lock":
+            (home.skillm_dir / "lock.json").write_text("{")
+        args = {
+            "install": ("install", "epsilon"),
+            "shelve": ("shelve", "epsilon", "--shelf", "web"),
+            "apply": ("apply", decisions(home, {"epsilon": {"decision": IN}}), "--go"),
+            "confirm": ("confirm", "epsilon"),
+            "update": ("update", "lib"),
+        }[command]
+        before = snapshot(home)
+        preview = home.run(*args, "--yes", "--json", "--dry-run")
+        assert gate.calls() == []
+        result = home.run(*args, "--yes", "--json")
+        assert preview.returncode == result.returncode == 1
+        assert error_of(preview) == error_of(result)
+        assert error_of(preview)["kind"] == kind
+        assert snapshot(home) == before
+
     def test_go_without_yes_changes_nothing_and_runs_no_scanner(self, home, gate):
         gate.uvx_passes("delta")
         before = snapshot(home)
@@ -400,16 +447,35 @@ class TestApplyTrash:
         assert not claude(own, "alpha").exists()
 
     def test_no_trash_command_fails_before_any_change(self, own):
+        """R27b, R4b: an apply --go preview checks the real call's trash dependency."""
         apply_args(own, {"alpha": {"decision": IN}}, "--go")
         empty = own.scratch / "empty-bin"
         empty.mkdir()
         own.env["PATH"] = str(empty)
         before = snapshot(own)
-        result = apply_args(own, {"alpha": {"decision": LI}}, "--go")
-        assert result.returncode == 1
-        assert "trash-put" in result.stderr
-        assert snapshot(own) == before
+        decisions = {"alpha": {"decision": LI}}
+        result = apply_args(own, decisions, "--go", "--json")
+        preview = apply_args(own, decisions, "--go", "--dry-run", "--json")
+        assert result.returncode == preview.returncode == 1
+        error = error_of(result)
+        assert error == error_of(preview)
+        assert error["kind"] == "precondition_failed"
+        assert "trash-put" in error["message"]
+        assert result.stdout == preview.stdout == ""
+        assert snapshot(own) == before and own.trash_calls() == []
         assert apply_args(own, {"alpha": {"decision": LI}}).returncode == 0  # a plan
+
+    def test_preview_of_go_refuses_an_unsafe_managed_folder(self, own):
+        """R4b: apply --go checks managed paths in both modes."""
+        (own.library / "linked-clone").symlink_to(own.sources)
+        decisions = {"alpha": {"decision": IN}}
+        before = snapshot(own)
+        result = apply_args(own, decisions, "--go")
+        preview = apply_args(own, decisions, "--go", "--dry-run")
+        assert result.returncode == preview.returncode == 1
+        assert result.stderr == preview.stderr
+        assert "Refusing to write" in result.stderr
+        assert snapshot(own) == before
 
     def test_a_stopped_trash_is_finished_by_a_rerun(self, own):
         real_folder(own, "solo")
@@ -917,6 +983,27 @@ class TestUpdateRules:
         # the fetch only brings objects into the clone's own git folder (R31c)
         assert snapshot(home) == before
         assert (len(gate.scans()), len(gate.rule_scans())) == (scans, rule_scans)
+
+    def test_preview_of_an_unmoved_clone_checks_local_scan_tools(
+        self, home, gate, up, capsys, monkeypatch
+    ):
+        """R31c, R4b: a local failure blocks refreshing a copy when HEAD already matches."""
+        install_delta(home, gate)
+        up.change({"delta/SKILL.md": skill_text("delta")})
+        assert local_fetch(up.lib)[0]
+        _git(up.lib, "reset", "--hard", "@{upstream}")
+        tools = home.scratch / "git-only"
+        tools.mkdir()
+        git = shutil.which("git")
+        assert git is not None
+        (tools / "git").symlink_to(git)
+        monkeypatch.setenv("PATH", str(tools))
+        before = snapshot(home)
+        preview, _, preview_error = run_update(capsys, "lib", "--dry-run")
+        actual, _, actual_error = run_update(capsys, "lib", "--yes")
+        assert preview == actual == 1
+        assert last_stderr_object(preview_error) == last_stderr_object(actual_error)
+        assert snapshot(home) == before
 
     def test_dry_run_needs_no_yes_and_shows_json(self, home, gate, up, capsys):
         install_delta(home, gate)

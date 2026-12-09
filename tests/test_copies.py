@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from seam import skillm
+from skillm.backend.copies import inspect_scanned_copy
 
 NOT_ROOT = pytest.mark.skipif(
     hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores file modes"
@@ -422,6 +423,22 @@ class TestCommitArgument:
 
 @NEEDS_LINKS
 class TestLinksFromGit:
+    def test_read_only_inspection_hashes_the_same_sanitized_tree(self, clone, monkeypatch):
+        """R4b, R10f, R34: no preview file is needed to fingerprint the scan input."""
+        skill = clone / "skills" / "a"
+        (skill / "links").mkdir()
+        (skill / "links" / "inner").symlink_to("../../../shared/lib.txt")
+        (skill / "links" / "outer").symlink_to("/outside")
+        commit_all(clone)
+        with scanned(skill) as copy:
+            expected = copy.tree_hash, copy.fingerprint
+
+        def no_temporary_directory(*args, **kwargs):
+            pytest.fail("inspection tried to materialize the tree")
+
+        monkeypatch.setattr(tempfile, "mkdtemp", no_temporary_directory)
+        assert inspect_scanned_copy(skill) == expected
+
     def test_relative_link_to_a_file_in_the_clone_becomes_a_copy(self, clone):
         skill = clone / "skills" / "a"
         os.symlink("../../shared/lib.txt", skill / "lib.txt")

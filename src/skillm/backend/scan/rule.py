@@ -34,17 +34,23 @@ class SkillHash:
     version: str
 
 
+def _skilljudge_hash_tool() -> str:
+    exe = find_tool("skilljudge")
+    if exe is None:
+        raise SkillHashError("skilljudge is not on PATH (version 0.3.0 or later has `hash`)")
+    return exe
+
+
 def skill_hash(folder: Path, timeout: float = 120.0) -> SkillHash:
-    """Run `skilljudge hash <folder>` from PATH (no model call, no `--source-root`).
+    """Run `skilljudge hash <folder>` from PATH, without credentials or a model call.
 
     Both hashes must be 64 lowercase hex digits and the version a short printable
     string, else the output is refused.
     """
-    exe = find_tool("skilljudge")
-    if exe is None:
-        raise SkillHashError("skilljudge is not on PATH (version 0.3.0 or later has `hash`)")
+    exe = _skilljudge_hash_tool()
+    env = {name: os.environ[name] for name in os.environ if name != "OPENROUTER_API_KEY"}
     try:
-        done = run_tool([exe, "hash", str(folder)], timeout, "skilljudge hash")
+        done = run_tool([exe, "hash", str(folder)], timeout, "skilljudge hash", env=env)
     except ToolRunError as exc:
         raise SkillHashError(f"skilljudge hash failed to run: {exc}") from exc
     if done.returncode == 4:
@@ -192,6 +198,13 @@ def _as_text(value: object) -> str:
 # The two scanners
 
 
+def _rule_scan_tool() -> str:
+    exe = find_tool("uvx")
+    if exe is None:
+        raise ScanToolError("uvx is not on PATH, so the rule-based scanner cannot run (install uv)")
+    return exe
+
+
 def run_rule_scanner(folder: Path) -> tuple[bool, str]:
     """Run the pinned rule-based scanner on a scanned copy (R10): (passed, output).
 
@@ -199,9 +212,7 @@ def run_rule_scanner(folder: Path) -> tuple[bool, str]:
     without its summary is a failed call (nothing stored, R32e); with the summary, the
     exit code is its verdict.
     """
-    exe = find_tool("uvx")
-    if exe is None:
-        raise ScanToolError("uvx is not on PATH, so the rule-based scanner cannot run (install uv)")
+    exe = _rule_scan_tool()
     command = [
         exe,
         "--from",

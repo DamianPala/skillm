@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from skillm.backend.copies import make_scanned_copy
+from skillm.backend.copies import inspect_scanned_copy, make_scanned_copy
 from skillm.backend.discovery import (
     _repo_url,
     find_all_by_name,
@@ -50,6 +50,8 @@ from skillm.backend.scan.rule import (
     SkillHashError,
     _as_text,
     _clip,
+    _rule_scan_tool,
+    _skilljudge_hash_tool,
     remember_scanned_text,
     run_model_scan,
     run_rule_scanner,
@@ -57,7 +59,7 @@ from skillm.backend.scan.rule import (
 )
 from skillm.backend.snapshot import ScannedCopy, scan_forced_incomplete
 from skillm.backend.usage.progress import Progress
-from skillm.backend.vetted import check_key_free, make_vetted_copy
+from skillm.backend.vetted import check_key_free, check_vetted_copy, make_vetted_copy, vetted_path
 from skillm.core.errors import (
     ASK_OWNER_LINE,
     KIND_CONFIRMATION_REQUIRED,
@@ -227,6 +229,7 @@ class ScanPreview:
     source: str
     paid: bool
     detail: str
+    error: CliError | None = None
 
     @property
     def item(self) -> str:
@@ -249,22 +252,54 @@ def _stored_need(record: ModelScanRecord | None, fingerprint: str) -> tuple[bool
     )
 
 
-def scan_preview(skill: Skill, opts: TargetOptions) -> ScanPreview:
+def scan_preview(skill: Skill, opts: TargetOptions, *, check: bool = False) -> ScanPreview:
     """What installing a library skill would cost, from local files only (R46)."""
     clone = library_repo_name(skill) or ""
+    if opts.force and not check:
+        return ScanPreview(skill.name, clone, clone, False, "no scan (--force)")
+    try:
+        return _inspect_preview(skill, clone, opts, check=check)
+    except (ScanToolError, SkillHashError, RecursionError) as exc:
+        error = _scan_failed(skill.name, exc)
+    except (CopyError, LockFileError, OSError, ValueError) as exc:
+        error = _scan_input_error(skill.name, exc)
+    return ScanPreview(
+        skill.name, clone, clone, True, "needs a paid model scan", error if check else None
+    )
+
+
+def _inspect_preview(skill: Skill, clone: str, opts: TargetOptions, *, check: bool) -> ScanPreview:
+    key = lock_key(clone, skill.name)
+    tree_hash, fingerprint = inspect_scanned_copy(skill.path)
+    if check and not opts.force:
+        _skilljudge_hash_tool()
+    entry = load_lock().skills.get(key, LockEntry())
     if opts.force:
         return ScanPreview(skill.name, clone, clone, False, "no scan (--force)")
-    paid, detail, source = True, "needs a paid model scan", clone
-    try:
-        with make_scanned_copy(skill.path) as copy:
-            origin = library_repo_origin(skill)
-            source = f"{clone}, {origin}" if origin else clone
-            entry = load_lock().skills.get(lock_key(clone, skill.name))
-            record = entry.model_scan if entry else None
-            paid, detail = _stored_need(record, copy.fingerprint)
-    except (CopyError, LockFileError, OSError):
-        pass  # the gate names the cause when the owner says yes
+    if check:
+        _check_preview_uvx(entry.rule_scan, vetted_path(clone, skill.name), tree_hash, fingerprint)
+    origin = library_repo_origin(skill)
+    source = f"{clone}, {origin}" if origin else clone
+    paid, detail = _stored_need(entry.model_scan, fingerprint)
     return ScanPreview(skill.name, clone, source, paid, detail)
+
+
+def _check_preview_uvx(
+    record: RuleScanRecord | None, vetted: Path, tree_hash: str, fingerprint: str
+) -> None:
+    try:
+        _rule_scan_tool()
+    except ScanToolError:
+        if record is None or not rule_scan_reusable(
+            record, record.skill_sha256, RULE_SCANNER_VERSION, fingerprint
+        ):
+            raise
+        # A matching, read-only vetted tree gives skilljudge the same input as the
+        # real run. With no such tree the preview cannot check the external hash.
+        if check_vetted_copy(vetted, tree_hash) == "ok" and not rule_scan_reusable(
+            record, skill_hash(vetted).skill_sha256, RULE_SCANNER_VERSION, fingerprint
+        ):
+            raise
 
 
 def require_library_yes(action: str, skills: Sequence[Skill], opts: TargetOptions) -> bool:
@@ -325,6 +360,15 @@ def _scan_failed(skill: str, cause: object) -> CliError:
     )
 
 
+def _scan_input_error(skill: str, cause: object) -> CliError:
+    return CliError(KIND_OPERATION_FAILED, f"'{skill}': {cause}")
+
+
+def _scan_copy(skill: Skill, clone: str, commit: str | None = None) -> ScannedCopy:
+    lock_key(clone, skill.name)
+    return make_scanned_copy(skill.path, commit=commit)
+
+
 class _ScanGate:
     """One library skill through the rule scan, the model scan and the owner's
     confirmation into its vetted copy."""
@@ -353,6 +397,11 @@ class _ScanGate:
         found = load_lock().skills.get(lock_key(self.clone, self.skill.name))
         return found or LockEntry()
 
+    def _rule_reusable(self, record: RuleScanRecord | None) -> bool:
+        return rule_scan_reusable(
+            record, self.hashes.skill_sha256, RULE_SCANNER_VERSION, self.copy.fingerprint
+        )
+
     def _update(self, change: Callable[[LockEntry], None]) -> None:
         """Change this skill's lock entry in one short locked step (never a scan)."""
         with locked_lock() as lock:
@@ -365,7 +414,7 @@ class _ScanGate:
     def _rule_scan(self) -> CliError | None:
         record = self._stored().rule_scan
         sha = self.hashes.skill_sha256
-        if rule_scan_reusable(record, sha, RULE_SCANNER_VERSION, self.copy.fingerprint):
+        if self._rule_reusable(record):
             assert record is not None
             passed, output = record.passed, record.output
             self.notes.append("rule-based scan: stored result reused")
@@ -590,14 +639,13 @@ def scan_gate(skill: Skill, opts: TargetOptions, commit: str | None = None) -> G
             error=CliError(KIND_OPERATION_FAILED, f"'{skill.name}' is not in the library")
         )
     try:
-        lock_key(clone, skill.name)
-        copy = make_scanned_copy(skill.path, commit=commit)
+        copy = _scan_copy(skill, clone, commit)
     except CopyError as exc:
-        return GateOutcome(error=CliError(KIND_OPERATION_FAILED, f"'{skill.name}': {exc}"))
+        return GateOutcome(error=_scan_input_error(skill.name, exc))
     try:
         with copy:
             return _ScanGate(skill, clone, copy, opts).run()
     except (ScanToolError, SkillHashError, RecursionError) as exc:
         return GateOutcome(error=_scan_failed(skill.name, exc))
     except (CopyError, LockFileError, OSError, ValueError) as exc:
-        return GateOutcome(error=CliError(KIND_OPERATION_FAILED, f"'{skill.name}': {exc}"))
+        return GateOutcome(error=_scan_input_error(skill.name, exc))

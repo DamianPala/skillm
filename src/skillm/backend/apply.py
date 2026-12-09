@@ -12,7 +12,7 @@ from skillm.backend.discovery import (
 )
 from skillm.backend.frontmatter import Skill, safe_folder_name
 from skillm.backend.fsutil import _is_git_name, _remove_tree, _same_folder
-from skillm.backend.library import _install_one, _is_inside, keep_own_skill
+from skillm.backend.library import _failure_error, _install_one, _is_inside, keep_own_skill
 from skillm.backend.links import (
     SkillResult,
     TargetOptions,
@@ -30,7 +30,7 @@ from skillm.backend.review import (
     find_leftovers,
     read_untrusted_json,
 )
-from skillm.backend.scan.gate import require_library_yes
+from skillm.backend.scan.gate import require_library_yes, scan_preview
 from skillm.backend.scan.release import release_vetted_copies
 from skillm.backend.shelf_state import _TOPIC_RE, ShelfState, ShelveRequest, load_shelf_state
 from skillm.backend.shelves import (
@@ -652,16 +652,31 @@ def _library_scans(items: list[ApplyItem]) -> list[Skill]:
     ]
 
 
-def run_apply(items: list[ApplyItem], options: ApplyOptions) -> list[SkillResult] | CliError:
-    """Make the planned changes, one decision after another; a decision that fails
-    does not stop the others (R27). Before any change: the trash command (R27b), the
-    managed folders, and the owner's yes for the library skills it scans (R46)."""
+def apply_scan_problem(items: list[ApplyItem], opts: TargetOptions) -> CliError | None:
+    results = [
+        SkillResult(skill.name, error=scan_preview(skill, opts, check=True).error)
+        for skill in _library_scans(items)
+    ]
+    return _failure_error("apply", results)
+
+
+def apply_trash_problem() -> CliError | None:
     if not trash_available():
         return CliError(
             KIND_PRECONDITION_FAILED,
             "apply --go needs the 'trash-put' command, so nothing was changed",
             hint="Install trash-cli: it keeps removed folders restorable",
         )
+    return None
+
+
+def run_apply(items: list[ApplyItem], options: ApplyOptions) -> list[SkillResult] | CliError:
+    """Make the planned changes, one decision after another; a decision that fails
+    does not stop the others (R27). Before any change: the trash command (R27b), the
+    managed folders, and the owner's yes for the library skills it scans (R46)."""
+    problem = apply_trash_problem()
+    if problem:
+        return problem
     problems = managed_folder_problems()
     if problems:
         return CliError(KIND_PRECONDITION_FAILED, f"{problems[0]}; nothing was changed")
