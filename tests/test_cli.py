@@ -1,11 +1,13 @@
 """The CLI through a subprocess, and the fixture's stubs."""
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import ClassVar
 
 import pytest
+import send2trash.plat_other as freedesktop_trash
 
 import seam
 from seam import skillm
@@ -102,6 +104,28 @@ class TestTrash:
         assert trashed is not None
         assert (trashed / "SKILL.md").is_file()
         assert (spec_home.trash_info / f"{trashed.name}.trashinfo").is_file()
+
+    def test_the_guard_stops_a_trash_outside_the_test_root(self, spec_home, monkeypatch):
+        """R27b: a stale cached trash or another filesystem never reaches a real trash."""
+        victim = spec_home.sources / "gamma"
+        real_trash = freedesktop_trash.HOMETRASH_B
+        monkeypatch.setattr(freedesktop_trash, "HOMETRASH_B", b"/nonexistent/.local/share/Trash")
+        with pytest.raises(pytest.fail.Exception, match="the home trash is /nonexistent"):
+            skillm.trash_path(victim)
+        monkeypatch.setattr(freedesktop_trash, "HOMETRASH_B", real_trash)
+        real_lstat = os.lstat
+
+        def other_device(path, *args, **kwargs):
+            st = real_lstat(path, *args, **kwargs)
+            if os.fspath(path) == str(victim):
+                return os.stat_result((*st[:2], st.st_dev + 1, *st[3:]))
+            return st
+
+        monkeypatch.setattr(os, "lstat", other_device)
+        with pytest.raises(pytest.fail.Exception, match="another filesystem"):
+            skillm.trash_path(victim)
+        assert (victim / "SKILL.md").is_file()
+        assert spec_home.trashed_sources() == []
 
 
 class TestRunner:

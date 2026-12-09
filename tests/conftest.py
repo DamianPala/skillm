@@ -24,6 +24,8 @@ from urllib.parse import unquote
 
 import pytest
 import send2trash
+import send2trash.plat_other as freedesktop_trash
+from send2trash.util import preprocess_paths
 
 import seam
 from seam import skillm
@@ -321,13 +323,11 @@ def bare_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> HomeEnv:
     monkeypatch.setenv("USERPROFILE", str(home))
     xdg_data_home = home / ".local" / "share"
     monkeypatch.setenv("XDG_DATA_HOME", str(xdg_data_home))
-    send2trash_globals = send2trash.send2trash.__globals__
-    if "HOMETRASH_B" in send2trash_globals:
-        xdg_data_home_bytes = os.fsencode(xdg_data_home)
-        trash_bytes = os.path.join(xdg_data_home_bytes, b"Trash")
-        monkeypatch.setitem(send2trash_globals, "XDG_DATA_HOME", xdg_data_home_bytes)
-        monkeypatch.setitem(send2trash_globals, "HOMETRASH_B", trash_bytes)
-        monkeypatch.setitem(send2trash_globals, "HOMETRASH", os.fsdecode(trash_bytes))
+    # Send2Trash reads XDG_DATA_HOME once, at import: point its cached trash here too.
+    trash_bytes = os.path.join(os.fsencode(xdg_data_home), b"Trash")
+    monkeypatch.setattr(freedesktop_trash, "XDG_DATA_HOME", os.fsencode(xdg_data_home))
+    monkeypatch.setattr(freedesktop_trash, "HOMETRASH_B", trash_bytes)
+    monkeypatch.setattr(freedesktop_trash, "HOMETRASH", os.fsdecode(trash_bytes))
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
     monkeypatch.setattr(skillm, "_sources_override", None)
@@ -343,8 +343,13 @@ def spec_home(bare_home: HomeEnv) -> HomeEnv:
 
 
 @pytest.fixture(autouse=True)
-def _isolated_home(bare_home: HomeEnv) -> HomeEnv:
+def _isolated_home(bare_home: HomeEnv, tmp_path_factory: pytest.TempPathFactory) -> HomeEnv:
     """Every test runs with the fake home, so none can reach the real one."""
+    root = tmp_path_factory.getbasetemp().resolve()
+    for variable in ("HOME", "XDG_DATA_HOME"):
+        value = os.environ.get(variable)
+        if value is None or not Path(value).resolve().is_relative_to(root):
+            raise AssertionError(f"{variable} is outside the test's temp root {root}: {value}")
     return bare_home
 
 
@@ -355,22 +360,31 @@ def _fresh_run_context() -> Iterator[None]:
     skillm.set_run_context(skillm.RunContext())
 
 
-@pytest.fixture(autouse=True)
-def _home_guard(
-    bare_home: HomeEnv,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path_factory: pytest.TempPathFactory,
-) -> Iterator[None]:
-    """Guard trash routing and in-process path lookups for each test."""
+def trash_route_problem(path: Path, root: Path) -> str | None:
+    """Where a Send2Trash move of `path` would leave `root`, else None. A path on another
+    filesystem than HOME goes to that mount's own `.Trash-<uid>`, so it is refused too."""
+    home = Path(os.path.expanduser("~")).resolve()
+    places = {
+        "the path": Path(os.path.abspath(path)).parent.resolve(),
+        "HOME": home,
+        "the home trash": Path(os.fsdecode(freedesktop_trash.HOMETRASH_B)).resolve(),
+    }
+    for name, place in places.items():
+        if not place.is_relative_to(root):
+            return f"{name} is {place}"
+    if os.path.lexists(path) and os.lstat(path).st_dev != os.stat(home).st_dev:
+        return f"{path} is on another filesystem than HOME, so it would go to its mount's trash"
+    return None
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _home_guard(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Fail any in-process path lookup or trash move outside pytest's temp root: a
+    `monkeypatch.undo()` or a thread that outlives its test would otherwise reach the
+    real home or the real trash. The trash runs Send2Trash's freedesktop code, never GIO."""
     root = tmp_path_factory.getbasetemp().resolve()
-    for variable in ("HOME", "XDG_DATA_HOME"):
-        value = os.environ.get(variable)
-        if value is None or not Path(value).resolve().is_relative_to(root):
-            raise AssertionError(f"{variable} is outside the test's temp root {root}: {value}")
-    trash_home = send2trash.send2trash.__globals__.get("HOMETRASH_B")
-    if trash_home is not None and not Path(os.fsdecode(trash_home)).resolve().is_relative_to(root):
-        raise AssertionError(f"Send2Trash is outside the test's temp root {root}: {trash_home}")
     real = skillm.get_paths
+    real_trash = send2trash.send2trash
 
     def guarded() -> Any:
         home = Path.home().resolve()
@@ -378,8 +392,17 @@ def _home_guard(
             raise AssertionError(f"a test reached a home outside {root}: {home}")
         return real()
 
-    monkeypatch.setattr(skillm, "get_paths", guarded)
+    def guarded_trash(paths: Any) -> None:
+        for path in preprocess_paths(paths):
+            if problem := trash_route_problem(Path(os.fsdecode(path)), root):
+                pytest.fail(f"a test reached a trash outside {root}: {problem}")
+        freedesktop_trash.send2trash(paths)
+
+    skillm.get_paths = guarded
+    send2trash.send2trash = guarded_trash
     yield
+    skillm.get_paths = real
+    send2trash.send2trash = real_trash
 
 
 @pytest.fixture
