@@ -312,7 +312,7 @@ class TestAddUrl:
         content = "---\nname: dl\ndescription: Downloaded\n---\n# x\n"
         self._serve(monkeypatch, content)
         url = "https://example-host.com/skills/dl.md"
-        assert skillm._add_url(url) == 0
+        assert skillm.cmd_add(source=url, force=False) == 0
         folder = bare_home.library / skillm.url_slug(url)
         assert (folder / "dl" / "SKILL.md").read_text() == content
         (skill,) = skillm.scan_all_marked()
@@ -324,15 +324,15 @@ class TestAddUrl:
     ):
         self._serve(monkeypatch, "---\ndescription: No name\n---\n")
         url = "https://example.com/my-cool-skill.md"
-        assert skillm._add_url(url) == 0
+        assert skillm.cmd_add(source=url, force=False) == 0
         assert (bare_home.library / skillm.url_slug(url) / "my-cool-skill").is_dir()
 
     def test_two_urls_of_one_host_do_not_collide(
         self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
     ):
         self._serve(monkeypatch, "---\nname: s\ndescription: d\n---\n")
-        assert skillm._add_url("https://example.com/a.md") == 0
-        assert skillm._add_url("https://example.com/b.md") == 0
+        assert skillm.cmd_add(source="https://example.com/a.md", force=False) == 0
+        assert skillm.cmd_add(source="https://example.com/b.md", force=False) == 0
         assert len(list(bare_home.library.iterdir())) == 2
 
     def test_existing_fails_without_force_and_skips_the_download(
@@ -340,8 +340,8 @@ class TestAddUrl:
     ):
         asked = self._serve(monkeypatch, "---\nname: s\ndescription: d\n---\n")
         url = "https://example.com/a.md"
-        assert skillm._add_url(url) == 0
-        assert skillm._add_url(url) == 1
+        assert skillm.cmd_add(source=url, force=False) == 0
+        assert skillm.cmd_add(source=url, force=False) == 1
         assert len(asked) == 1
 
     def test_force_replaces_through_the_trash(
@@ -349,9 +349,9 @@ class TestAddUrl:
     ):
         url = "https://example.com/a.md"
         self._serve(monkeypatch, "---\nname: s\ndescription: old\n---\n")
-        assert skillm._add_url(url) == 0
+        assert skillm.cmd_add(source=url, force=False) == 0
         self._serve(monkeypatch, "---\nname: s\ndescription: new\n---\n")
-        assert skillm._add_url(url, force=True) == 0
+        assert skillm.cmd_add(source=url, force=True) == 0
         saved = bare_home.library / skillm.url_slug(url) / "s" / "SKILL.md"
         assert "new" in saved.read_text()
         assert "old" in (bare_home.trash / skillm.url_slug(url) / "s" / "SKILL.md").read_text()
@@ -361,7 +361,7 @@ class TestAddUrl:
     ):
         self._serve(monkeypatch, "---\nname: ../../etc/evil\ndescription: x\n---\n")
         url = "https://example.com/evil.md"
-        assert skillm._add_url(url) == 0
+        assert skillm.cmd_add(source=url, force=False) == 0
         assert (bare_home.library / skillm.url_slug(url) / "etc-evil" / "SKILL.md").exists()
         assert not (bare_home.skillm_dir.parent / "etc").exists()
 
@@ -370,16 +370,16 @@ class TestAddUrl:
     ):
         self._serve(monkeypatch, "---\nname: a\x00b\ndescription: x\n---\n")
         url = "https://example.com/plain.md"
-        assert skillm._add_url(url) == 0
+        assert skillm.cmd_add(source=url, force=False) == 0
         assert (bare_home.library / skillm.url_slug(url) / "plain" / "SKILL.md").is_file()
 
     def test_only_http_and_https(self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(skillm, "fetch_url_text", lambda u: pytest.fail("ran"))
-        assert skillm._add_url("file:///etc/passwd.md") == 1
+        assert skillm.cmd_add(source="file:///etc/passwd.md", force=False) == 1
 
     def test_failed_download(self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(skillm, "fetch_url_text", lambda u: (None, "404"))
-        assert skillm._add_url("https://example.com/a.md") == 1
+        assert skillm.cmd_add(source="https://example.com/a.md", force=False) == 1
         assert not bare_home.library.exists()
 
 
@@ -410,14 +410,13 @@ class TestRemove:
         assert (spec_home.library / "lib" / "delta").is_dir()
         assert spec_home.trash_calls() == []
 
-    def test_names_the_skill_in_the_refusal(
-        self, spec_home: HomeEnv, caplog: pytest.LogCaptureFixture
-    ):
+    def test_names_the_skill_in_the_refusal(self, spec_home: HomeEnv):
         vetted = _vetted_copy(spec_home, "lib", "delta")
         _link(spec_home.home / ".agents" / "skills" / "delta", vetted)
-        with caplog.at_level(logging.ERROR):
-            _remove("lib")
-        assert "'delta' is installed" in caplog.text
+        result = spec_home.run("remove", "lib", "--json")
+        assert result.returncode == 1
+        assert "'delta' is installed" in result.stderr
+        assert json.loads(result.stderr)["error"]["context"]["skills_in_use"] == ["delta"]
 
     def test_refuses_for_a_link_to_the_clone_itself(self, spec_home: HomeEnv):
         _link(
@@ -628,10 +627,11 @@ class TestMigration:
         assert skillm.migrate_old_layout() == 1
         assert (bare_home.home / ".agents" / "_library").is_file()
 
-    def test_a_writing_command_runs_it_first(self, bare_home: HomeEnv):
+    def test_a_successful_add_migrates_the_layout(self, bare_home: HomeEnv):
         _old_layout(bare_home)
-        result = bare_home.run("remove", "no-such")
-        assert result.returncode == 1
+        source = write_skill(bare_home.home / "new", "new", "own")
+        result = bare_home.run("add", str(source))
+        assert result.returncode == 0, result.stderr
         assert (bare_home.library / "lib" / "delta" / "SKILL.md").is_file()
         assert "Moved" in result.stderr
 

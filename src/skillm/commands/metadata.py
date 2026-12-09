@@ -4,11 +4,6 @@ from skillm.backend.review import TIER_INSTALLED, TIER_LIBRARY, TIER_SHELVED
 from skillm.core.errors import TEXT_FORMAT_DEFAULTS, CommandMeta, register_command_meta
 
 # --- CLI standard layer: command table ---
-# One register_command_meta call per command. A slice that rewrites a command to
-# the standard replaces its `conforming=False` line here (or registers it in its
-# own section); a command with no entry is listed as non-conforming.
-
-_PROTOTYPE_TEXT = "text output only until its slice rewrites it to the standard"
 _CHANGED = {"type": "boolean"}
 _PREVIEW = {
     "targets": {
@@ -22,19 +17,61 @@ _PREVIEW = {
     },
 }
 
-for _name, _effects in (
-    ("add", "non_idempotent"),
-    ("remove", "non_idempotent"),
-):
-    register_command_meta(
-        _name,
-        CommandMeta(
-            effects=_effects,
-            conforming=False,
-            retained=_PROTOTYPE_TEXT,
-            format_defaults=TEXT_FORMAT_DEFAULTS,
+_ENTRY = {
+    "type": "object",
+    "required": ["name", "path"],
+    "properties": {"name": {"type": "string"}, "path": {"type": "string"}},
+}
+_STRING_LIST = {"type": "array", "items": {"type": "string"}}
+
+register_command_meta(
+    "add",
+    CommandMeta(
+        effects="non_idempotent",
+        output={
+            "type": "object",
+            "required": ["changed", "dry_run", "source", "kind", "entry"],
+            "properties": {
+                **_PREVIEW,
+                "changed": _CHANGED,
+                "dry_run": {"type": "boolean"},
+                "source": {"type": "string"},
+                "kind": {"type": "string", "enum": ["git", "local", "url"]},
+                "entry": _ENTRY,
+                "replaced": _ENTRY,
+                "skills": _STRING_LIST,
+            },
+        },
+        output_description=(
+            "Entry is the local source link or the top-level library folder. Replaced is "
+            "present on replacement. Skills lists names found after execution."
         ),
-    )
+    ),
+)
+
+register_command_meta(
+    "remove",
+    CommandMeta(
+        effects="non_idempotent",
+        output={
+            "type": "object",
+            "required": ["changed", "dry_run", "entry", "trashed", "vetted_copies", "lock_entries"],
+            "properties": {
+                **_PREVIEW,
+                "changed": _CHANGED,
+                "dry_run": {"type": "boolean"},
+                "entry": _ENTRY,
+                "trashed": _STRING_LIST,
+                "vetted_copies": _STRING_LIST,
+                "lock_entries": _STRING_LIST,
+            },
+        },
+        output_description=(
+            "Reports the entry sent to trash, the vetted copy paths removed and the dropped "
+            "lock keys. With --dry-run these fields describe planned changes."
+        ),
+    ),
+)
 
 _LINK_RESULT_SCHEMA: dict[str, object] = {
     "type": "object",

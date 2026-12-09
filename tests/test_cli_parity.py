@@ -63,8 +63,8 @@ COMMANDS = {
         },
     ),
     "unshelve": (("alpha",), True, True, {"skill": "alpha"}),
-    "add": (("owner/repo",), False, True, {"source": "owner/repo", "force": False}),
-    "remove": (("repo",), False, True, {"name": "repo"}),
+    "add": (("owner/repo",), True, True, {"source": "owner/repo", "force": False}),
+    "remove": (("repo",), True, True, {"name": "repo"}),
     "update": ((), True, True, {"repo": None, "force": False, "eu": False}),
     "apply": (
         ("decisions.json",),

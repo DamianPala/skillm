@@ -1,8 +1,7 @@
 {
   "commands": [
     {
-      "conforming": false,
-      "description": "add skill repo or single skill to library. Retained, outside the conformance claim: text output only until its slice rewrites it to the standard",
+      "description": "add skill repo or single skill to library",
       "effects": "non_idempotent",
       "name": "add"
     },
@@ -47,8 +46,7 @@
       "name": "path"
     },
     {
-      "conforming": false,
-      "description": "remove from library. Retained, outside the conformance claim: text output only until its slice rewrites it to the standard",
+      "description": "remove from library",
       "effects": "non_idempotent",
       "name": "remove"
     },

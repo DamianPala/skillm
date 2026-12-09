@@ -8,14 +8,73 @@
     }
   ],
   "confirm": false,
-  "conforming": false,
-  "description": "remove from library. Retained, outside the conformance claim: text output only until its slice rewrites it to the standard",
+  "description": "remove from library",
   "effects": "non_idempotent",
   "flags": [],
-  "format_defaults": {
-    "non_tty": "text",
-    "tty": "text"
-  },
   "interactive": false,
-  "name": "remove"
+  "name": "remove",
+  "output": {
+    "properties": {
+      "changed": {
+        "type": "boolean"
+      },
+      "dry_run": {
+        "type": "boolean"
+      },
+      "entry": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "path"
+        ],
+        "type": "object"
+      },
+      "lock_entries": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "requires_confirmation": {
+        "description": "Present only with --dry-run.",
+        "type": "boolean"
+      },
+      "targets": {
+        "description": "Present only with --dry-run.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "trashed": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "vetted_copies": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "changed",
+      "dry_run",
+      "entry",
+      "trashed",
+      "vetted_copies",
+      "lock_entries"
+    ],
+    "type": "object"
+  },
+  "output_description": "Reports the entry sent to trash, the vetted copy paths removed and the dropped lock keys. With --dry-run these fields describe planned changes."
 }

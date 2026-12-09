@@ -1,5 +1,6 @@
 """F7: single-file downloads over real loopback connections."""
 
+import json
 import logging
 import os
 import socket
@@ -15,6 +16,7 @@ import pytest
 
 from conftest import HomeEnv
 from seam import skillm
+from test_add_remove_output import assert_add_pair, home_bytes
 
 _HOST = "skills.example.com"
 _TLS = Path(__file__).parent / "fixtures" / "tls"
@@ -218,12 +220,42 @@ def test_f7_missing_and_escaped_locations(pinned: None, tls_context: ssl.SSLCont
         )
 
 
-def test_f7_add_url_exits_1_on_redirect_and_saves_nothing(
-    bare_home: HomeEnv, pinned: None, tls_context: ssl.SSLContext, caplog: pytest.LogCaptureFixture
+def test_add_url_on_loopback_r4_f7_r4c_r5a(
+    bare_home: HomeEnv, pinned: None, tls_context: ssl.SSLContext, monkeypatch, capsys
 ) -> None:
-    with _serve(tls_context) as server, caplog.at_level(logging.ERROR):
-        assert skillm._add_url(f"http://{_HOST}:{server.server_port}/redirect.md") == 1
-    assert "169.254.169.254" in caplog.text
+    with _serve(tls_context) as server:
+        url = f"http://{_HOST}:{server.server_port}/ok.md"
+        args = ["add", url, "--json"]
+        before = home_bytes(bare_home)
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                skillm, "check_download_host", lambda *_: pytest.fail("preview resolved host")
+            )
+            assert skillm.main([*args, "--dry-run"]) == 0
+        preview = json.loads(capsys.readouterr().out)
+        assert home_bytes(bare_home) == before
+        assert server.requests == []
+        assert skillm.main(args) == 0
+        actual = json.loads(capsys.readouterr().out)
+        entry = bare_home.library / skillm.url_slug(url)
+        assert_add_pair(preview, actual, url, "url", entry)
+        assert actual["skills"] == ["served"]
+        assert (entry / "served" / "SKILL.md").read_bytes() == _BODY
+        assert len(server.requests) == 1
+
+
+def test_f7_add_url_exits_1_on_redirect_and_saves_nothing(
+    bare_home: HomeEnv,
+    pinned: None,
+    tls_context: ssl.SSLContext,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with _serve(tls_context) as server:
+        assert (
+            skillm.cmd_add(source=f"http://{_HOST}:{server.server_port}/redirect.md", force=False)
+            == 1
+        )
+    assert "169.254.169.254" in capsys.readouterr().err
     assert not bare_home.library.exists()
 
 

@@ -8,10 +8,22 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
-from skillm.backend.discovery import _SCP_LIKE, _in_library, find_all_by_name, find_skill, scan_tree
+from skillm.backend.discovery import (
+    _SCP_LIKE,
+    _in_library,
+    classify_source,
+    find_all_by_name,
+    find_skill,
+    scan_tree,
+)
 from skillm.backend.frontmatter import Skill, parse_frontmatter, safe_folder_name, unquote
 from skillm.backend.fsutil import _check_name, _is_git_name, _resolve_path, _same_folder
-from skillm.backend.git import fetch_git_clone, fetch_url_text, repo_name_from_url
+from skillm.backend.git import (
+    download_url_problem,
+    fetch_git_clone,
+    fetch_url_text,
+    repo_name_from_url,
+)
 from skillm.backend.links import (
     LINK_WOULD_INSTALL,
     LINK_WOULD_REMOVE,
@@ -26,19 +38,21 @@ from skillm.backend.links import (
     install_into_folders,
     uninstall_from_folders,
 )
-from skillm.backend.lock import locked_lock
+from skillm.backend.lock import Lock, locked_lock
 from skillm.backend.paths import get_paths, home_short
 from skillm.backend.scan.gate import prepare_outcome, scan_preview
 from skillm.backend.scan.release import release_vetted_targets
 from skillm.backend.shelf_state import ShelfState, load_shelf_state
 from skillm.backend.shelves import take_off_shelf
-from skillm.backend.trash import require_trash, trash_path
+from skillm.backend.tools import find_tool
+from skillm.backend.trash import trash_available, trash_path
 from skillm.backend.vetted import _open_vetted_root, drop_vetted_copy, vetted_path
 from skillm.core.errors import (
     EXIT_OK,
     KIND_CONFLICT,
     KIND_INVALID_INPUT,
     KIND_OPERATION_FAILED,
+    KIND_PRECONDITION_FAILED,
     CliError,
     run_context,
 )
@@ -228,17 +242,31 @@ def url_slug(url: str) -> str:
     return f"{words or 'skill'}-{hashlib.sha256(key.encode()).hexdigest()[:8]}"
 
 
-def _replace_existing(target: Path, name: str, force: bool, where: str) -> bool:
-    """Handle a name that is already taken: fail without force, else trash it."""
-    if not (target.exists() or _is_link(target)):
-        return True
+def library_trash_problem(action: str) -> CliError | None:
+    if not trash_available():
+        return CliError(
+            KIND_PRECONDITION_FAILED,
+            f"{action}: no 'trash-put' command found, so nothing was changed.",
+            hint="Install trash-cli (it keeps removed folders restorable).",
+        )
+    return None
+
+
+def _replacement_problem(target: Path, force: bool, where: str) -> CliError | None:
     if not force:
-        log.error(f"'{name}' already exists in {where}. Use --force to replace it.")
-        return False
-    if not require_trash("add --force"):
-        return False
-    log.info(f"Moving the existing '{name}' to the trash...")
-    return trash_path(target)
+        return CliError(
+            KIND_CONFLICT,
+            f"'{target.name}' already exists in {where}.",
+            hint="Use --force to replace it.",
+        )
+    return library_trash_problem("add --force")
+
+
+def _trash_replacement(target: Path) -> CliError | None:
+    log.info(f"Moving the existing '{target.name}' to the trash...")
+    if not trash_path(target):
+        return CliError(KIND_OPERATION_FAILED, f"trash-put failed for {home_short(target)}")
+    return None
 
 
 def allowed_git_url(url: str) -> bool:
@@ -254,37 +282,97 @@ def allowed_git_url(url: str) -> bool:
     return bool(_SCP_LIKE.match(url))
 
 
-def _add_git(url: str, force: bool = False) -> int:
-    if not allowed_git_url(url):
-        return fail(
-            CliError(
+@dataclass(frozen=True)
+class AddPlan:
+    kind: str
+    source: str
+    entry: Path
+    replacing: bool
+
+
+def _plan_remote_entry(kind: str, url: str) -> Path:
+    if kind == "git":
+        if not allowed_git_url(url):
+            raise CliError(
                 KIND_INVALID_INPUT,
                 f"git URL not allowed: {url}",
                 hint="Use https://..., ssh://..., git@host:path or owner/repo.",
             )
-        )
-    name = repo_name_from_url(url)
-    if not safe_folder_name(name):
-        log.error(f"Cannot make a library folder name from '{url}'")
-        return 1
-    library = get_paths().library
-    target = library / name
-    if not _replace_existing(target, name, force, "the library"):
-        return 1
+        if "://" in url:
+            try:
+                _ = urlparse(url).port
+            except ValueError as err:
+                raise CliError(KIND_OPERATION_FAILED, f"git clone failed: {err}") from err
+        name = repo_name_from_url(url)
+        if not safe_folder_name(name):
+            raise CliError(
+                KIND_PRECONDITION_FAILED, f"Cannot make a library folder name from '{url}'"
+            )
+    else:
+        if problem := download_url_problem(url):
+            if problem == "only http and https URLs can be downloaded":
+                raise CliError(
+                    KIND_PRECONDITION_FAILED, f"Only http and https URLs can be downloaded: {url}"
+                )
+            raise CliError(KIND_OPERATION_FAILED, f"Download failed: {url} ({problem})")
+        name = url_slug(url)
+    return get_paths().library / name
 
-    library.mkdir(parents=True, exist_ok=True)
-    log.info(f"Cloning {url} -> library/{name}/")
+
+def plan_add(source: str, force: bool) -> AddPlan:
+    kind, value = classify_source(source)
+    if kind == "local":
+        try:
+            expanded = Path(source).expanduser()
+        except RuntimeError as err:
+            raise CliError(KIND_PRECONDITION_FAILED, f"'{source}' is not a directory") from err
+        folder = _resolve_path(expanded)
+        if not source or not folder.is_dir():
+            raise CliError(KIND_PRECONDITION_FAILED, f"'{source}' is not a directory")
+        link = plan_local_link(folder, force)
+        if isinstance(link, CliError):
+            if link.kind == KIND_INVALID_INPUT:
+                raise CliError(KIND_PRECONDITION_FAILED, link.message)
+            raise link
+        return AddPlan(kind, str(folder), link, os.path.lexists(link))
+
+    kind = "url" if kind == "url" else "git"
+    entry = _plan_remote_entry(kind, value)
+    paths = get_paths()
+    replacing = os.path.lexists(entry) or os.path.lexists(paths.old_library / entry.name)
+    if replacing and (problem := _replacement_problem(entry, force, "the library")):
+        raise problem
+    if kind == "git" and not find_tool("git"):
+        raise CliError(KIND_PRECONDITION_FAILED, "git clone failed: git was not found in PATH")
+    return AddPlan(kind, value, entry, replacing)
+
+
+def _add_git(url: str, target: Path) -> list[str]:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    log.info(f"Cloning {url} -> library/{target.name}/")
     ok, error = fetch_git_clone(url, target)
     if not ok:
-        log.error(f"git clone failed: {error}")
-        return 1
-
-    skills = skills_in_folder(target)
+        raise CliError(KIND_OPERATION_FAILED, f"git clone failed: {error}")
+    skills = [s.name for s in skills_in_folder(target)]
     if skills:
-        log.info(f"Found {len(skills)} skill(s): {', '.join(s.name for s in skills)}")
+        log.info(f"Found {len(skills)} skill(s): {', '.join(skills)}")
     else:
-        log.warning(f"No SKILL.md files found in {name}")
-    return 0
+        log.warning(f"No SKILL.md files found in {target.name}")
+    return skills
+
+
+def execute_add(plan: AddPlan) -> list[str]:
+    if plan.replacing and (problem := _trash_replacement(plan.entry)):
+        raise problem
+    if plan.kind == "git":
+        return _add_git(plan.source, plan.entry)
+    if plan.kind == "url":
+        return _add_url(plan.source, plan.entry)
+    folder = Path(plan.source)
+    plan.entry.parent.mkdir(parents=True, exist_ok=True)
+    _create_link(plan.entry, folder)
+    log.info(f"Linked {plan.entry.name} -> {home_short(folder)}")
+    return [skill.name for skill in skills_in_folder(plan.entry)]
 
 
 def plan_local_link(source: Path, force: bool = False) -> CliError | Path:
@@ -295,40 +383,22 @@ def plan_local_link(source: Path, force: bool = False) -> CliError | Path:
         return CliError(KIND_INVALID_INPUT, f"Cannot make a sources folder name from '{source}'")
     sources = get_paths().sources
     link = sources / name
-    if os.path.lexists(link) and not force:
-        return CliError(
-            KIND_CONFLICT,
-            f"'{name}' already exists in {home_short(sources)}.",
-            hint="Use --force to replace it.",  # only `add` has --force
-        )
+    if os.path.lexists(link):
+        return _replacement_problem(link, force, home_short(sources)) or link
     return link
 
 
 def link_local_folder(source: Path, force: bool = False) -> CliError | Path:
-    """What `add <folder>` does (R4): link `source` into the sources folder; the link
-    made, or the error."""
+    """Link an own folder into sources, for R52."""
     link = plan_local_link(source, force)
     if isinstance(link, CliError):
         return link
+    if os.path.lexists(link) and (problem := _trash_replacement(link)):
+        return problem
     sources = get_paths().sources
-    if not _replace_existing(link, source.name, force, home_short(sources)):
-        return CliError(KIND_OPERATION_FAILED, f"'{source.name}' in {home_short(sources)} stays")
     sources.mkdir(parents=True, exist_ok=True)
     _create_link(link, source)
     return link
-
-
-def _add_local(path_str: str, force: bool = False) -> int:
-    source = _resolve_path(Path(path_str).expanduser())
-    if not source.is_dir():
-        log.error(f"'{path_str}' is not a directory")
-        return 1
-    link = link_local_folder(source, force)
-    if isinstance(link, CliError):
-        log.error(f"{link.message} {link.hint or ''}".rstrip())
-        return 1
-    log.info(f"Linked {link.name} -> {home_short(source)}")
-    return 0
 
 
 def _skill_folder_name(url: str, content: str) -> str:
@@ -345,29 +415,22 @@ def _skill_folder_name(url: str, content: str) -> str:
     return stem
 
 
-def _add_url(url: str, force: bool = False) -> int:
+def _add_url(url: str, folder: Path) -> list[str]:
     """Download a single SKILL.md into the library; it counts as third-party (R4)."""
-    if urlparse(url).scheme not in ("http", "https"):
-        log.error(f"Only http and https URLs can be downloaded: {url}")
-        return 1
-    library = get_paths().library
-    folder = library / url_slug(url)
-    if not _replace_existing(folder, folder.name, force, "the library"):
-        return 1
-
+    library = folder.parent
     log.info(f"Downloading {url}")
     content, error = fetch_url_text(url)
     if content is None:
-        log.error(f"Download failed: {url}{f' ({error})' if error else ''}")
-        return 1
+        message = f"Download failed: {url}{f' ({error})' if error else ''}"
+        raise CliError(KIND_OPERATION_FAILED, message)
     name = _skill_folder_name(url, content)
     if not safe_folder_name(name):
-        log.error("Could not determine a valid skill name from URL or frontmatter")
-        return 1
+        raise CliError(
+            KIND_OPERATION_FAILED, "Could not determine a valid skill name from URL or frontmatter"
+        )
     target = folder / name
     if not target.resolve().is_relative_to(library.resolve()):
-        log.error(f"Refusing to write outside the library: {target}")
-        return 1
+        raise CliError(KIND_PRECONDITION_FAILED, f"Refusing to write outside the library: {target}")
 
     target.mkdir(parents=True, exist_ok=True)
     (target / "SKILL.md").write_text(content, encoding="utf-8")
@@ -378,7 +441,7 @@ def _add_url(url: str, force: bool = False) -> int:
         )
     else:
         log.info(f"Saved to {home_short(target)}/SKILL.md")
-    return 0
+    return [skill.name] if skill else []
 
 
 # --- Own skill kept in sources (R52) ---
@@ -543,7 +606,7 @@ def _entry_leads_into(entry: Path, roots: list[Path]) -> bool:
     return os.path.exists(entry) and _is_inside(Path(os.path.realpath(entry)), roots)
 
 
-def _folder_blockers(folder: Path, roots: list[Path], kind: str) -> list[str]:
+def _folder_blockers(folder: Path, roots: list[Path], kind: str, skills: set[str]) -> list[str]:
     """Links in `folder` that lead into `roots`; a folder that cannot be read blocks."""
     try:
         entries = sorted(folder.iterdir())
@@ -559,27 +622,38 @@ def _folder_blockers(folder: Path, roots: list[Path], kind: str) -> list[str]:
             blockers.append(f"  cannot read the link {home_short(entry)}: {err.strerror}")
             continue
         if leads_in:
+            skills.add(entry.name)
             name = escape_controls(entry.name)
             blockers.append(f"  '{name}' is {kind} ({home_short(folder)})")
     return blockers
 
 
-def _remove_blockers(roots: list[Path], shelf_strings: set[str]) -> list[str]:
-    """One line per link, or shelf state entry, that leads into `roots`, and per
-    folder that could not be checked.
-
-    Links are judged by where they lead, never by a skill's frontmatter name (F3):
-    every link directly inside the folders of `_install_folders_to_check`.
-    """
-    shelf_links = get_paths().shelf_links
+def _in_use(name: str, roots: list[Path]) -> CliError | None:
+    """Check link destinations and shelf state, including dangling links (R50, F3)."""
+    shelf_strings = _shelf_state_strings()
+    if shelf_strings is None:
+        return CliError(
+            KIND_PRECONDITION_FAILED, "remove: the shelf state cannot be read; nothing changed"
+        )
+    paths = get_paths()
     folders, blockers = _install_folders_to_check()
-    for folder in folders:
-        kind = "shelved" if folder == shelf_links else "installed"
-        blockers += _folder_blockers(folder, roots, kind)
+    skills: set[str] = set()
+    for folder in (*folders, paths.old_shelf):
+        kind = "shelved" if folder in (paths.shelf_links, paths.old_shelf) else "installed"
+        blockers += _folder_blockers(folder, roots, kind, skills)
     for text in sorted(shelf_strings):
         if os.path.isabs(text) and _is_inside(Path(os.path.normpath(text)), roots):
             blockers.append(f"  {escape_controls(text)} is on a shelf (shelf state)")
-    return blockers
+            skill = find_skill(Path(text))
+            skills.add(skill.name if skill else Path(text).name)
+    if not blockers:
+        return None
+    return CliError(
+        KIND_PRECONDITION_FAILED,
+        f"Refusing to remove '{name}' while its skills are in use:",
+        hint="\n".join(blockers),
+        context={"skills_in_use": sorted(skills), "blockers": blockers},
+    )
 
 
 def skills_in_folder(folder: Path) -> list[Skill]:
@@ -593,26 +667,15 @@ def skills_in_folder(folder: Path) -> list[Skill]:
 def _find_removable(name: str) -> tuple[Path, Path, bool] | None:
     """(entry, root, is_clone) for a name in the sources folder, else the library."""
     paths = get_paths()
-    for root, is_clone in ((paths.sources, False), (paths.library, True)):
+    for root, is_clone in (
+        (paths.sources, False),
+        (paths.library, True),
+        (paths.old_library, True),
+    ):
         entry = root / name
         if entry.exists() or _is_link(entry):
             return entry, root, is_clone
     return None
-
-
-def _in_use(name: str, roots: list[Path]) -> bool | None:
-    """True, after logging why, when a link or shelf entry leads into `roots`; None
-    when the shelf state cannot be read (also logged)."""
-    shelf_strings = _shelf_state_strings()
-    if shelf_strings is None:
-        log.error("remove: the shelf state cannot be read; nothing changed")
-        return None
-    blockers = _remove_blockers(roots, shelf_strings)
-    if blockers:
-        log.error(f"Refusing to remove '{name}' while its skills are in use:")
-        for line in blockers:
-            log.error(line)
-    return bool(blockers)
 
 
 def _vetted_skills_of(clone: str) -> list[str]:
@@ -629,7 +692,12 @@ def _vetted_skills_of(clone: str) -> list[str]:
             return sorted(clone_dir.names())
 
 
-def _drop_clone_extras(clone: str) -> None:
+def _clone_lock_keys(clone: str, lock: Lock) -> list[str]:
+    _check_name(clone, "clone")
+    return sorted(key for key in lock.skills if key.partition("/")[0] == clone)
+
+
+def _drop_clone_extras(clone: str) -> tuple[list[str], list[str]]:
     """Drop the clone's vetted copies, then its lock entries, in one locked step (R50).
 
     The lock file is saved last, so a failure keeps every entry and its scan results;
@@ -637,11 +705,11 @@ def _drop_clone_extras(clone: str) -> None:
     of `remove` drops. Raises CopyError, LockFileError or OSError, leaving the lock file
     as it was.
     """
-    _check_name(clone, "clone")
     with locked_lock() as lock:
-        for skill in _vetted_skills_of(clone):
-            drop_vetted_copy(clone, skill)
-        for key in [k for k in lock.skills if k.partition("/")[0] == clone]:
+        keys = _clone_lock_keys(clone, lock)
+        dropped = [skill for skill in _vetted_skills_of(clone) if drop_vetted_copy(clone, skill)]
+        for key in keys:
             del lock.skills[key]
         with suppress(OSError):
             os.rmdir(get_paths().vetted / clone)
+    return dropped, keys

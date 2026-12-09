@@ -9,14 +9,12 @@ from skillm.backend.apply import (
     build_apply_plan,
     run_apply,
 )
-from skillm.backend.discovery import classify_source, library_repo_name
+from skillm.backend.discovery import library_repo_name
 from skillm.backend.doctor import _doctor_text, doctor_document, doctor_items
 from skillm.backend.frontmatter import Skill, safe_folder_name
 from skillm.backend.fsutil import CopyError, _is_git_name, lock_key
 from skillm.backend.library import (
-    _add_git,
-    _add_local,
-    _add_url,
+    _clone_lock_keys,
     _drop_clone_extras,
     _failure_error,
     _find_removable,
@@ -26,6 +24,10 @@ from skillm.backend.library import (
     _repeat_flags,
     _report,
     _uninstall_one,
+    _vetted_skills_of,
+    execute_add,
+    library_trash_problem,
+    plan_add,
     skills_in_folder,
 )
 from skillm.backend.links import (
@@ -44,7 +46,8 @@ from skillm.backend.links import (
 )
 from skillm.backend.lock import LockFileError, load_lock
 from skillm.backend.lookup import lookup_path
-from skillm.backend.paths import append_action_log, get_paths
+from skillm.backend.migration import migrate_old_layout
+from skillm.backend.paths import append_action_log, get_paths, home_short
 from skillm.backend.reports import (
     _info_text,
     _installed_text,
@@ -64,7 +67,7 @@ from skillm.backend.scan.release import (
 )
 from skillm.backend.shelf_state import ShelveRequest
 from skillm.backend.shelves import shelve_skill, unshelve_skill
-from skillm.backend.trash import require_trash, trash_path
+from skillm.backend.trash import trash_path
 from skillm.backend.update import (
     SKILL_KEPT,
     _clone_lines,
@@ -79,6 +82,7 @@ from skillm.core.errors import (
     EXIT_OK,
     KIND_INVALID_INPUT,
     KIND_ISSUES_FOUND,
+    KIND_NOT_FOUND,
     KIND_OPERATION_FAILED,
     KIND_PRECONDITION_FAILED,
     CliError,
@@ -163,56 +167,101 @@ def cmd_uninstall(*, skills: Sequence[str], project: bool, agent: str | None) ->
 # --- Commands: Library ---
 
 
+def _entry_data(entry: Path) -> dict[str, str]:
+    return {"name": entry.name, "path": str(entry)}
+
+
+def _migrate_library_layout() -> None:
+    if migrate_old_layout(structured=True):
+        raise CliError(KIND_OPERATION_FAILED, "Layout migration failed. See diagnostics above.")
+
+
 def cmd_add(*, source: str, force: bool) -> int:
-    source_type, url = classify_source(source)
-    if source_type == "url":
-        return _add_url(url, force)
-    if source_type in ("git", "github"):
-        return _add_git(url, force)
-    return _add_local(source, force)
+    dry_run = run_context().dry_run
+    try:
+        plan = plan_add(source, force)
+        entry = _entry_data(plan.entry)
+        data: dict[str, object] = {
+            "source": source,
+            "kind": plan.kind,
+            "entry": entry,
+            "changed": not dry_run,
+            "dry_run": dry_run,
+        }
+        if plan.replacing:
+            data["replaced"] = entry
+        if dry_run:
+            data.update(preview_fields([str(plan.entry)]))
+            verb = "replace" if plan.replacing else "create"
+            emit_result(data, f"Would {verb} {home_short(plan.entry)}")
+        else:
+            _migrate_library_layout()
+            data["skills"] = execute_add(plan)
+            emit_result(data)
+    except CliError as err:
+        return fail(err)
+    except (OSError, ValueError) as err:
+        return fail(CliError(KIND_OPERATION_FAILED, f"add: {err}"))
+    return EXIT_OK
 
 
-def _finish_removal(name: str, entry: Path, root: Path, is_clone: bool, names: list[str]) -> int:
+def _finish_removal(entry: Path, is_clone: bool) -> tuple[list[str], list[str]]:
+    names = [skill.name for skill in skills_in_folder(entry)] or [entry.name]
     # Extras first: a failure then leaves the clone in place, so a rerun finds it.
-    if is_clone:
-        try:
-            _drop_clone_extras(name)
-        except (CopyError, LockFileError, OSError) as err:
-            log.error(f"remove: {err}; the clone is kept")
-            return 1
+    dropped, keys = _drop_clone_extras(entry.name) if is_clone else ([], [])
     if not trash_path(entry):
-        return 1
+        raise CliError(KIND_OPERATION_FAILED, f"trash-put failed for {home_short(entry)}")
     for skill_name in names:
-        append_action_log("remove", skill_name, root, entry)
+        append_action_log("remove", skill_name, entry.parent, entry)
     kind = "the library" if is_clone else "the sources folder"
-    log.info(f"Removed '{name}' from {kind}")
-    return 0
+    log.info(f"Removed '{entry.name}' from {kind}")
+    return dropped, keys
+
+
+def _plan_removal(name: str) -> tuple[Path, bool, list[str], list[str]]:
+    found = _find_removable(name) if safe_folder_name(name) and not _is_git_name(name) else None
+    if not found:
+        raise CliError(KIND_NOT_FOUND, f"'{name}' not found in the sources folder or the library")
+    entry, _, is_clone = found
+    if problem := library_trash_problem("remove"):
+        raise problem
+    paths = get_paths()
+    target = paths.library / name if is_clone else entry
+    roots = _removal_roots(entry, paths.vetted / name if is_clone else None)
+    if entry != target:
+        roots.extend(_removal_roots(target, None))
+    keys = _clone_lock_keys(name, load_lock()) if is_clone else []
+    if problem := _in_use(name, roots):
+        raise problem
+    copies = _vetted_skills_of(name) if is_clone else []
+    return target, is_clone, copies, keys
 
 
 def cmd_remove(*, name: str) -> int:
     """Remove a source link or a library clone, refusing while it is in use (R50)."""
-    found = None
-    if safe_folder_name(name) and not _is_git_name(name):
-        found = _find_removable(name)
-    if not found:
-        log.error(f"'{name}' not found in the sources folder or the library")
-        return 1
-    entry, root, is_clone = found
-    if not require_trash("remove"):
-        return 1
-
-    vetted = get_paths().vetted / name if is_clone else None
+    dry_run = run_context().dry_run
     try:
-        if is_clone:
-            load_lock()  # an unreadable lock file stops remove before any change
-    except LockFileError as err:
-        log.error(f"remove: {err}; nothing changed")
-        return 1
-    skills = skills_in_folder(entry)
-    if _in_use(name, _removal_roots(entry, vetted)) is not False:
-        return 1
-    names = [s.name for s in skills] or [name]
-    return _finish_removal(name, entry, root, is_clone, names)
+        entry, is_clone, dropped, keys = _plan_removal(name)
+        if not dry_run:
+            _migrate_library_layout()
+            dropped, keys = _finish_removal(entry, is_clone)
+    except CliError as err:
+        return fail(err)
+    except (CopyError, LockFileError, OSError) as err:
+        return fail(CliError(KIND_OPERATION_FAILED, f"remove: {err}"))
+    vetted = [str(get_paths().vetted / name / skill) for skill in dropped]
+    data: dict[str, object] = {
+        "entry": _entry_data(entry),
+        "changed": not dry_run,
+        "dry_run": dry_run,
+        "trashed": [str(entry)],
+        "vetted_copies": vetted,
+        "lock_entries": keys,
+    }
+    if dry_run:
+        data.update(preview_fields([str(entry), *vetted, *keys]))
+    emit_result(data, f"Would remove '{name}'" if dry_run else "")
+    return EXIT_OK
 
 
 def cmd_confirm(*, skill: str, from_repo: str | None, id: str | None) -> int:

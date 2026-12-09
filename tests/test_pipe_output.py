@@ -10,6 +10,8 @@ from seam import skillm
 from test_cli_standard import last_stderr_object
 
 JSON_COMMANDS = (
+    "add",
+    "remove",
     "install",
     "confirm",
     "uninstall",
@@ -36,9 +38,8 @@ class TestDeclaredDefaults:
     def test_a_json_command_does_not_differ_from_the_tool(self, spec_home, name):
         assert "format_defaults" not in detail(spec_home, name)
 
-    @pytest.mark.parametrize("name", ["path", "add", "remove"])
-    def test_a_text_command_declares_its_difference(self, spec_home, name):
-        assert detail(spec_home, name)["format_defaults"] == {
+    def test_path_declares_its_text_default(self, spec_home):
+        assert detail(spec_home, "path")["format_defaults"] == {
             "tty": "text",
             "non_tty": "text",
         }
@@ -47,7 +48,7 @@ class TestDeclaredDefaults:
         monkeypatch.setattr(skillm.sys.stdout, "isatty", lambda: False, raising=False)
         for name in JSON_COMMANDS:
             assert skillm._json_by_default(name), name
-        for name in ("path", "add", "remove", "no-such-command"):
+        for name in ("path", "no-such-command"):
             assert not skillm._json_by_default(name), name
         monkeypatch.setattr(skillm.sys.stdout, "isatty", lambda: True, raising=False)
         assert not skillm._json_by_default("install")

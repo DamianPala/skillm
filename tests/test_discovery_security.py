@@ -404,7 +404,7 @@ class TestDownloadHost:
         monkeypatch.setattr(
             skillm._DownloadConnection, "connect", lambda self: pytest.fail("connected")
         )
-        assert skillm._add_url("http://evil.example/a.md") == 1
+        assert skillm.cmd_add(source="http://evil.example/a.md", force=False) == 1
         assert not bare_home.library.exists()
 
 
@@ -745,7 +745,7 @@ class TestRound2Migration:
 
 class TestRound2Remove:
     def test_an_unreadable_install_folder_refuses_and_names_it(
-        self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch, caplog
+        self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch, capsys
     ):
         write_skill(bare_home.library / "lib" / "delta", "delta", "d")
         folder = bare_home.home / ".agents" / "skills"
@@ -758,21 +758,19 @@ class TestRound2Remove:
             return real_iterdir(self)
 
         monkeypatch.setattr(Path, "iterdir", denied)
-        with caplog.at_level(logging.ERROR):
-            assert _remove("lib") == 1
-        assert "cannot read ~/.agents/skills" in caplog.text
+        assert _remove("lib") == 1
+        assert "cannot read ~/.agents/skills" in capsys.readouterr().err
         assert (bare_home.library / "lib").is_dir()
 
     def test_a_missing_folder_is_not_an_error(self, bare_home: HomeEnv):
         write_skill(bare_home.library / "lib" / "delta", "delta", "d")
         assert _remove("lib") == 0
 
-    def test_an_unreadable_action_log_refuses(self, bare_home: HomeEnv, caplog):
+    def test_an_unreadable_action_log_refuses(self, bare_home: HomeEnv, capsys):
         write_skill(bare_home.library / "lib" / "delta", "delta", "d")
         (bare_home.skillm_dir / "actions.jsonl").mkdir()  # exists, cannot be read
-        with caplog.at_level(logging.ERROR):
-            assert _remove("lib") == 1
-        assert "cannot read the action log" in caplog.text
+        assert _remove("lib") == 1
+        assert "cannot read the action log" in capsys.readouterr().err
         assert (bare_home.library / "lib").is_dir()
 
     def test_a_junction_counts_as_a_link(self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch):

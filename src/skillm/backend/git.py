@@ -86,6 +86,12 @@ def fetch_git_clone(url: str, target: Path) -> tuple[bool, str]:
     return result.returncode == 0, result.stderr.strip()
 
 
+def _public_download_ip(raw: str) -> bool:
+    ip = ipaddress.ip_address(raw)
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return ip.is_global and not ip.is_multicast
+
+
 def check_download_host(url: str) -> tuple[list[str], str]:
     """Resolve the URL's host; (addresses, "") when all are public, else ([], why).
 
@@ -109,9 +115,7 @@ def check_download_host(url: str) -> tuple[list[str], str]:
     addresses: list[str] = []
     for info in infos:
         raw = str(info[4][0]).split("%")[0]
-        ip = ipaddress.ip_address(raw)
-        ip = getattr(ip, "ipv4_mapped", None) or ip
-        if not ip.is_global or ip.is_multicast:
+        if not _public_download_ip(raw):
             return [], f"{host} resolves to {raw}, which is not a public address"
         if raw not in addresses:
             addresses.append(raw)
@@ -285,12 +289,33 @@ def _download_headers(parsed: SplitResult, authority: str) -> dict[str, str]:
     return headers
 
 
+def download_url_problem(url: str) -> str | None:
+    """Validate locally knowable download refusals without resolving the host."""
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme not in ("http", "https"):
+            return "only http and https URLs can be downloaded"
+        if not (host := parsed.hostname):
+            return "the URL has no host"
+        _ = parsed.port
+        host.encode("idna")
+    except ValueError as err:
+        return scanner_text(str(err))
+    raw = host.split("%", 1)[0]
+    try:
+        public = _public_download_ip(raw)
+    except ValueError:  # a hostname, checked after DNS resolution
+        return None
+    if not public:
+        return f"{host} resolves to {raw}, which is not a public address"
+    return None
+
+
 def _download(url: str, deadline: float) -> tuple[str | None, str]:
+    if problem := download_url_problem(url):
+        return None, problem
     parsed = urlsplit(url)
-    if parsed.scheme not in ("http", "https"):
-        return None, "only http and https URLs can be downloaded"
-    if not parsed.hostname:
-        return None, "the URL has no host"
+    assert parsed.hostname is not None
     addresses, problem = _resolve_before(lambda: check_download_host(url), deadline)
     if problem:
         return None, scanner_text(problem)

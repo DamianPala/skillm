@@ -8,8 +8,7 @@
     }
   ],
   "confirm": false,
-  "conforming": false,
-  "description": "add skill repo or single skill to library. Retained, outside the conformance claim: text output only until its slice rewrites it to the standard",
+  "description": "add skill repo or single skill to library",
   "effects": "non_idempotent",
   "flags": [
     {
@@ -20,10 +19,83 @@
       "type": "boolean"
     }
   ],
-  "format_defaults": {
-    "non_tty": "text",
-    "tty": "text"
-  },
   "interactive": false,
-  "name": "add"
+  "name": "add",
+  "output": {
+    "properties": {
+      "changed": {
+        "type": "boolean"
+      },
+      "dry_run": {
+        "type": "boolean"
+      },
+      "entry": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "path"
+        ],
+        "type": "object"
+      },
+      "kind": {
+        "enum": [
+          "git",
+          "local",
+          "url"
+        ],
+        "type": "string"
+      },
+      "replaced": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "path"
+        ],
+        "type": "object"
+      },
+      "requires_confirmation": {
+        "description": "Present only with --dry-run.",
+        "type": "boolean"
+      },
+      "skills": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "source": {
+        "type": "string"
+      },
+      "targets": {
+        "description": "Present only with --dry-run.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "changed",
+      "dry_run",
+      "source",
+      "kind",
+      "entry"
+    ],
+    "type": "object"
+  },
+  "output_description": "Entry is the local source link or the top-level library folder. Replaced is present on replacement. Skills lists names found after execution."
 }

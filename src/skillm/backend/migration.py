@@ -6,6 +6,7 @@ from skillm.backend.fsutil import _below
 from skillm.backend.paths import Paths, get_paths, home_short
 from skillm.backend.shelves import regenerate_shelves
 from skillm.backend.trash import link_free_problem
+from skillm.core.errors import KIND_PRECONDITION_FAILED, CliError
 from skillm.core.output import log
 
 # --- Migration (R48) ---
@@ -96,7 +97,15 @@ def _unsafe_migration_paths(
     return list(dict.fromkeys(found))
 
 
-def migrate_old_layout(*, dry_run: bool = False) -> int:
+def _migration_refusal(messages: list[str], *, structured: bool) -> int:
+    if structured:
+        raise CliError(KIND_PRECONDITION_FAILED, messages[0], context={"problems": messages})
+    for message in messages:
+        log.error(message)
+    return 1
+
+
+def migrate_old_layout(*, dry_run: bool = False, structured: bool = False) -> int:
     """Move `~/.agents/_library` and `~/.agents/shelf` into the skillm folder (R48).
 
     Runs before every command that writes. When an old folder and its new place
@@ -119,18 +128,23 @@ def migrate_old_layout(*, dry_run: bool = False) -> int:
         for old, new in pending
         if _is_present(new)
     ]
-    for problem in conflicts:
-        log.error(f"Layout migration refused, nothing changed: {problem}. Resolve by hand.")
     if conflicts:
-        return 1
+        return _migration_refusal(
+            [
+                f"Layout migration refused, nothing changed: {p}. Resolve by hand."
+                for p in conflicts
+            ],
+            structured=structured,
+        )
     finished = [m for m in moves if m not in pending]
     folders, link_problems = _split_link_folders(paths)
     plan = _repoint_plan(finished, folders)
     unsafe = _unsafe_migration_paths(paths, pending, link_problems)
     if (pending or plan) and unsafe:
-        for problem in unsafe:
-            log.error(f"Layout migration refused, nothing changed: {problem}.")
-        return 1
+        return _migration_refusal(
+            [f"Layout migration refused, nothing changed: {p}." for p in unsafe],
+            structured=structured,
+        )
     if dry_run:
         return 0
     if not _rename_old_folders(paths, pending):

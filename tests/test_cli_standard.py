@@ -119,28 +119,9 @@ class TestIndex:
         names = {c["name"] for c in schema(spec_home)["commands"]}
         assert not names & {"status", "scan", "ls", "st", "i", "un", "rm"}
 
-    def test_commands_off_the_standard_are_outside_the_claim(self, spec_home):
-        entries = {c["name"]: c for c in schema(spec_home)["commands"]}
-        conforming = (
-            "apply",
-            "path",
-            "list",
-            "info",
-            "doctor",
-            "install",
-            "uninstall",
-            "confirm",
-            "shelve",
-            "unshelve",
-            "update",
-            "dashboard",
-        )
-        for name in entries.keys() - set(conforming):
-            assert entries[name]["conforming"] is False
-            assert "Retained" in entries[name]["description"]
-        for name in conforming:
-            assert "conforming" not in entries[name]
-        for entry in entries.values():
+    def test_all_registered_commands_are_in_the_claim(self, spec_home):
+        for entry in schema(spec_home)["commands"]:
+            assert "conforming" not in entry
             assert entry["effects"] in skillm.EFFECTS
 
     def test_a_command_without_meta_is_listed_as_non_conforming(self, monkeypatch, capsys):
@@ -227,10 +208,7 @@ class TestGlobalFlags:
         result = spec_home.run("--skills-dir", str(other), "--yes", "list")
         assert "solo" in result.stdout
 
-    def test_dry_run_on_a_command_without_preview_changes_nothing(self, spec_home):
-        result = spec_home.run("remove", "lib", "--dry-run")
-        assert result.returncode == 2
-        assert last_stderr_object(result.stderr)["error"]["kind"] == "invalid_input"
+    def test_dry_run_on_a_read_only_command(self, spec_home):
         assert spec_home.run("doctor", "--dry-run").returncode == 0
 
     def test_yes_and_dry_run_reach_the_run_context(self, spec_home):

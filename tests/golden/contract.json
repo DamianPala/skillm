@@ -117,13 +117,12 @@
   },
   "add-dry-run": {
     "json": {
-      "exit": 2,
+      "exit": 1,
       "stderr": {
         "before": [],
         "error": {
-          "hint": "Nothing was changed; this command has no preview yet",
-          "kind": "invalid_input",
-          "message": "skillm add: --dry-run is not supported by this command yet"
+          "kind": "precondition_failed",
+          "message": "'x' is not a directory"
         },
         "form": "object",
         "lines": 1
@@ -131,13 +130,12 @@
       "stdout": ""
     },
     "pipes": {
-      "exit": 2,
+      "exit": 1,
       "stderr": {
         "before": [],
         "error": {
-          "hint": "Nothing was changed; this command has no preview yet",
-          "kind": "invalid_input",
-          "message": "skillm add: --dry-run is not supported by this command yet"
+          "kind": "precondition_failed",
+          "message": "'x' is not a directory"
         },
         "form": "object",
         "lines": 1
@@ -145,15 +143,15 @@
       "stdout": ""
     },
     "pty": {
-      "exit": 2,
+      "exit": 1,
       "stderr": {
         "before": [],
         "error": {
-          "hint": "Nothing was changed; this command has no preview yet",
-          "message": "skillm add: --dry-run is not supported by this command yet"
+          "kind": "precondition_failed",
+          "message": "'x' is not a directory"
         },
-        "form": "human",
-        "lines": 2
+        "form": "object",
+        "lines": 1
       },
       "stdout": ""
     }
@@ -162,33 +160,39 @@
     "json": {
       "exit": 1,
       "stderr": {
-        "form": "text",
-        "lines": 1,
-        "text": [
-          "ERROR: '<home>/nowhere' is not a directory"
-        ]
+        "before": [],
+        "error": {
+          "kind": "precondition_failed",
+          "message": "'<home>/nowhere' is not a directory"
+        },
+        "form": "object",
+        "lines": 1
       },
       "stdout": ""
     },
     "pipes": {
       "exit": 1,
       "stderr": {
-        "form": "text",
-        "lines": 1,
-        "text": [
-          "ERROR: '<home>/nowhere' is not a directory"
-        ]
+        "before": [],
+        "error": {
+          "kind": "precondition_failed",
+          "message": "'<home>/nowhere' is not a directory"
+        },
+        "form": "object",
+        "lines": 1
       },
       "stdout": ""
     },
     "pty": {
       "exit": 1,
       "stderr": {
-        "form": "text",
-        "lines": 1,
-        "text": [
-          "ERROR: '<home>/nowhere' is not a directory"
-        ]
+        "before": [],
+        "error": {
+          "kind": "precondition_failed",
+          "message": "'<home>/nowhere' is not a directory"
+        },
+        "form": "object",
+        "lines": 1
       },
       "stdout": ""
     }
@@ -1459,78 +1463,67 @@
   },
   "remove-dry-run": {
     "json": {
-      "exit": 2,
+      "exit": 0,
       "stderr": {
-        "before": [],
-        "error": {
-          "hint": "Nothing was changed; this command has no preview yet",
-          "kind": "invalid_input",
-          "message": "skillm remove: --dry-run is not supported by this command yet"
-        },
-        "form": "object",
-        "lines": 1
+        "form": "empty",
+        "lines": 0
       },
-      "stdout": ""
+      "stdout": "{\"entry\": {\"name\": \"lib\", \"path\": \"<home>/.agents/_skillm/library/lib\"}, \"changed\": false, \"dry_run\": true, \"trashed\": [\"<home>/.agents/_skillm/library/lib\"], \"vetted_copies\": [], \"lock_entries\": [], \"targets\": [\"<home>/.agents/_skillm/library/lib\"], \"requires_confirmation\": false}\n"
     },
     "pipes": {
-      "exit": 2,
+      "exit": 0,
       "stderr": {
-        "before": [],
-        "error": {
-          "hint": "Nothing was changed; this command has no preview yet",
-          "kind": "invalid_input",
-          "message": "skillm remove: --dry-run is not supported by this command yet"
-        },
-        "form": "object",
-        "lines": 1
+        "form": "empty",
+        "lines": 0
       },
-      "stdout": ""
+      "stdout": "{\"entry\": {\"name\": \"lib\", \"path\": \"<home>/.agents/_skillm/library/lib\"}, \"changed\": false, \"dry_run\": true, \"trashed\": [\"<home>/.agents/_skillm/library/lib\"], \"vetted_copies\": [], \"lock_entries\": [], \"targets\": [\"<home>/.agents/_skillm/library/lib\"], \"requires_confirmation\": false}\n"
     },
     "pty": {
-      "exit": 2,
+      "exit": 0,
       "stderr": {
-        "before": [],
-        "error": {
-          "hint": "Nothing was changed; this command has no preview yet",
-          "message": "skillm remove: --dry-run is not supported by this command yet"
-        },
-        "form": "human",
-        "lines": 2
+        "form": "empty",
+        "lines": 0
       },
-      "stdout": ""
+      "stdout": "{\"entry\": {\"name\": \"lib\", \"path\": \"<home>/.agents/_skillm/library/lib\"}, \"changed\": false, \"dry_run\": true, \"trashed\": [\"<home>/.agents/_skillm/library/lib\"], \"vetted_copies\": [], \"lock_entries\": [], \"targets\": [\"<home>/.agents/_skillm/library/lib\"], \"requires_confirmation\": false}\n"
     }
   },
   "remove-unknown": {
     "json": {
       "exit": 1,
       "stderr": {
-        "form": "text",
-        "lines": 1,
-        "text": [
-          "ERROR: 'nosuch' not found in the sources folder or the library"
-        ]
+        "before": [],
+        "error": {
+          "kind": "not_found",
+          "message": "'nosuch' not found in the sources folder or the library"
+        },
+        "form": "object",
+        "lines": 1
       },
       "stdout": ""
     },
     "pipes": {
       "exit": 1,
       "stderr": {
-        "form": "text",
-        "lines": 1,
-        "text": [
-          "ERROR: 'nosuch' not found in the sources folder or the library"
-        ]
+        "before": [],
+        "error": {
+          "kind": "not_found",
+          "message": "'nosuch' not found in the sources folder or the library"
+        },
+        "form": "object",
+        "lines": 1
       },
       "stdout": ""
     },
     "pty": {
       "exit": 1,
       "stderr": {
-        "form": "text",
-        "lines": 1,
-        "text": [
-          "ERROR: 'nosuch' not found in the sources folder or the library"
-        ]
+        "before": [],
+        "error": {
+          "kind": "not_found",
+          "message": "'nosuch' not found in the sources folder or the library"
+        },
+        "form": "object",
+        "lines": 1
       },
       "stdout": ""
     }
