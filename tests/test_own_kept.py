@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from conftest import HomeEnv, write_skill
-from seam import skillm
+from skillm.backend import library as library_module
 from test_dashboard import Client, running
 
 
@@ -224,5 +224,5 @@ class TestDashboard:
 def test_the_helper_names_only_orphaned_own_folders_r52(spec_home: HomeEnv) -> None:
     folder = elsewhere(spec_home)
     links = link_in(spec_home, folder)
-    assert skillm.own_folders_to_keep("customs", links) == [Path(os.path.realpath(folder))]
-    assert skillm.own_folders_to_keep("customs", links[:1]) == []  # one link stays
+    assert library_module.own_folders_to_keep("customs", links) == [Path(os.path.realpath(folder))]
+    assert library_module.own_folders_to_keep("customs", links[:1]) == []  # one link stays
