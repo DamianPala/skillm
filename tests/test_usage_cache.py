@@ -62,9 +62,7 @@ def add_tricky_lines(home: Path) -> None:
     fx.write_lines(  # the other call kinds, and a user line of the older format
         home / ".codex" / "sessions" / "2026" / "12" / "06" / "rollout-tricky.jsonl",
         [
-            json.dumps(
-                {"payload": {"type": "custom_tool_call", "input": "skillm path eta"}}
-            ),
+            json.dumps({"payload": {"type": "custom_tool_call", "input": "skillm path eta"}}),
             json.dumps({"payload": {"type": "local_shell_call", "action": shell}}),
             json.dumps({"type": "message", "role": "user", "content": "use $iota"}),
         ],
@@ -83,9 +81,7 @@ class TestLineFilter:
         names = {use[0] for use in full[0]}
         assert {"alpha", "beta", "zeta", "eta", "theta", "iota"} <= names
 
-    def test_the_session_id_of_a_late_line_is_still_found_r25(
-        self, usage_home: HomeEnv
-    ) -> None:
+    def test_the_session_id_of_a_late_line_is_still_found_r25(self, usage_home: HomeEnv) -> None:
         add_tricky_lines(usage_home.home)
         data = skillm.usage_collect(use_cache=False)
         assert "late-id" in data.stats.claude_session_ids
@@ -109,9 +105,7 @@ class TestLineFilter:
         skillm.usage_collect(use_cache=False)
         assert 0 < len(parsed) < every_line
 
-    def test_a_truncated_line_is_still_counted_as_malformed_r25b(
-        self, usage_home: HomeEnv
-    ) -> None:
+    def test_a_truncated_line_is_still_counted_as_malformed_r25b(self, usage_home: HomeEnv) -> None:
         before = skillm.usage_collect(use_cache=False).stats.bad_lines
         path = usage_home.home / ".claude" / CC_PROJECTS / "cut.jsonl"
         fx.write_lines(path, [fx.claude_tool_use("2026-12-01T10:00:00Z", "Bash")])
@@ -145,9 +139,7 @@ class TestUsageCache:
         collected(use_cache=True)
         path = usage_home.home / ".claude" / CC_PROJECTS / "session-b.jsonl"
         with open(path, "a", encoding="utf-8") as handle:
-            handle.write(
-                fx.claude_tool_use("2026-12-03T09:00:00Z", "Skill", skill="beta")
-            )
+            handle.write(fx.claude_tool_use("2026-12-03T09:00:00Z", "Skill", skill="beta"))
             handle.write("\n")
         warm = collected(use_cache=True)
         assert warm == collected(use_cache=False)
@@ -193,9 +185,7 @@ class TestUsageCache:
         assert rebuilt["version"] == skillm.USAGE_CACHE_VERSION
         assert len(rebuilt["files"]) == 5
 
-    def test_an_entry_of_another_file_state_is_not_trusted_r45(
-        self, usage_home: HomeEnv
-    ) -> None:
+    def test_an_entry_of_another_file_state_is_not_trusted_r45(self, usage_home: HomeEnv) -> None:
         collected(use_cache=True)
         document = json.loads(cache_file(usage_home).read_text())
         for entry in document["files"].values():
@@ -218,9 +208,7 @@ class TestUsageCache:
         cache_file(usage_home).write_text(json.dumps(document))
         assert collected(use_cache=True) == cold
 
-    def test_no_cache_reads_every_file_and_writes_nothing_r45(
-        self, usage_home: HomeEnv
-    ) -> None:
+    def test_no_cache_reads_every_file_and_writes_nothing_r45(self, usage_home: HomeEnv) -> None:
         collected(use_cache=True)
         document = json.loads(cache_file(usage_home).read_text())
         for entry in document["files"].values():
@@ -232,9 +220,7 @@ class TestUsageCache:
         assert "planted" not in result.stdout
         assert cache_file(usage_home).read_text() == planted  # read nor written
 
-    def test_the_dashboard_command_fills_the_cache_r45(
-        self, usage_home: HomeEnv
-    ) -> None:
+    def test_the_dashboard_command_fills_the_cache_r45(self, usage_home: HomeEnv) -> None:
         assert not cache_file(usage_home).exists()
         first = usage_home.run("dashboard", "--json")
         assert first.returncode == 0, first.stderr
@@ -242,9 +228,7 @@ class TestUsageCache:
         second = usage_home.run("dashboard", "--json")
         assert json.loads(second.stdout)["usage"] == json.loads(first.stdout)["usage"]
 
-    def test_a_skillm_folder_that_is_a_link_gets_no_cache_r45(
-        self, usage_home: HomeEnv
-    ) -> None:
+    def test_a_skillm_folder_that_is_a_link_gets_no_cache_r45(self, usage_home: HomeEnv) -> None:
         elsewhere = usage_home.scratch / "elsewhere"
         elsewhere.mkdir()
         (usage_home.home / ".agents").mkdir(exist_ok=True)
@@ -252,9 +236,7 @@ class TestUsageCache:
         assert collected(use_cache=True) == collected(use_cache=False)
         assert list(elsewhere.iterdir()) == []
 
-    def test_an_unreadable_file_is_skipped_and_not_cached_r25b(
-        self, usage_home: HomeEnv
-    ) -> None:
+    def test_an_unreadable_file_is_skipped_and_not_cached_r25b(self, usage_home: HomeEnv) -> None:
         if os.geteuid() == 0:
             pytest.skip("root reads every file")
         path = usage_home.home / ".claude" / CC_PROJECTS / "session-b.jsonl"
@@ -451,9 +433,7 @@ def run_node(page: str, body: str) -> Any:
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="no node to run it")
 class TestPageProgress:
-    def test_the_page_shows_what_the_server_is_doing_r45(
-        self, usage_home: HomeEnv
-    ) -> None:
+    def test_the_page_shows_what_the_server_is_doing_r45(self, usage_home: HomeEnv) -> None:
         with running() as client:
             page = client.call("GET", "/")[2].decode()
         body = """
@@ -487,9 +467,7 @@ class TestPageProgress:
         assert seen["live"] is False
         assert seen["path"] == "/api/progress?task=skills"
 
-    def test_every_tab_loads_through_the_progress_watch_r45(
-        self, usage_home: HomeEnv
-    ) -> None:
+    def test_every_tab_loads_through_the_progress_watch_r45(self, usage_home: HomeEnv) -> None:
         with running() as client:
             page = client.call("GET", "/")[2].decode()
         for task, loader in (

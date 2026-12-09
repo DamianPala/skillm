@@ -53,9 +53,7 @@ def _inside_managed_copies(real: str) -> bool:
     """True below the library or the vetted folder: a library skill is reached through
     its clone and its vetted copy, never as a skill of an install folder."""
     paths = get_paths()
-    return any(
-        Path(real).is_relative_to(_real(root)) for root in (paths.library, paths.vetted)
-    )
+    return any(Path(real).is_relative_to(_real(root)) for root in (paths.library, paths.vetted))
 
 
 def _scope_folders() -> list[tuple[str, Path]]:
@@ -80,9 +78,7 @@ def _folder_entries(folder: Path) -> list[Path]:
     return [
         e
         for e in entries
-        if not e.name.startswith(".")
-        and e.name not in IGNORED_DIRS
-        and not _is_git_name(e.name)
+        if not e.name.startswith(".") and e.name not in IGNORED_DIRS and not _is_git_name(e.name)
     ]
 
 
@@ -126,9 +122,7 @@ def find_candidates(name: str) -> list[Skill]:
     return _extra_candidates(name, set())
 
 
-def pick_skill(
-    name: str, from_repo: str | None = None
-) -> tuple[Skill, list[Skill]] | CliError:
+def pick_skill(name: str, from_repo: str | None = None) -> tuple[Skill, list[Skill]] | CliError:
     """The skill the shared-name rule (R3) picks for `info` and `path`, and the others
     of that name (none when `--from <top folder>` chose one, R3a)."""
     matches = find_candidates(name)
@@ -185,8 +179,7 @@ def _unrecorded_error(skill: Skill) -> CliError:
         KIND_NOT_INSTALLED,
         f"'{skill.name}' is installed, but its vetted copy has no recorded hash; "
         "run `skillm doctor`",
-        hint="Without a recorded hash the copy cannot be checked, so nothing is "
-        "handed out",
+        hint="Without a recorded hash the copy cannot be checked, so nothing is handed out",
         next_argv=argv,
         context={"skill": skill.name},
     )
@@ -266,9 +259,7 @@ def _repair_command(skill: Skill) -> list[str]:
     shelves = load_shelf_state()
     if clone is not None and isinstance(shelves, ShelfState):
         try:
-            argv = _shelved_fix(
-                clone, skill.name, vetted_path(clone, skill.name), shelves
-            )
+            argv = _shelved_fix(clone, skill.name, vetted_path(clone, skill.name), shelves)
         except CopyError:
             argv = ()
         if argv:
@@ -300,9 +291,7 @@ def _vetted_folder(skill: Skill) -> Path | CliError:
         folder = vetted_path(clone, skill.name)
         entry = load_lock().skills.get(lock_key(clone, skill.name))
     except (CopyError, LockFileError) as exc:
-        return CliError(
-            KIND_OPERATION_FAILED, f"'{skill.name}': {scanner_text(str(exc))}"
-        )
+        return CliError(KIND_OPERATION_FAILED, f"'{skill.name}': {scanner_text(str(exc))}")
     record = entry.vetted if entry else None
     if entry is None or record is None:
         if _linked_folder(folder):
@@ -312,9 +301,7 @@ def _vetted_folder(skill: Skill) -> Path | CliError:
     return folder if state == "ok" else _changed_error(skill, state)
 
 
-def lookup_path(
-    name: str, from_repo: str | None = None
-) -> tuple[Skill, Path] | CliError:
+def lookup_path(name: str, from_repo: str | None = None) -> tuple[Skill, Path] | CliError:
     """What `path` prints (R19): an own skill's folder, a library skill's vetted copy
     that matches its recorded hash, or a real folder of an install folder. It never
     runs a scan."""
@@ -331,9 +318,7 @@ def lookup_path(
 def _plain_name(name: str) -> bool:
     """A name a suggested command can take as it is: `remove` and `uninstall` refuse
     git-like and unsafe names, and a leading `-` would read as an option."""
-    return (
-        safe_folder_name(name) and not _is_git_name(name) and not name.startswith("-")
-    )
+    return safe_folder_name(name) and not _is_git_name(name) and not name.startswith("-")
 
 
 def _clone_link_fix(
@@ -353,9 +338,7 @@ def _clone_link_fix(
     return ("skillm", "install", *flag, *source, name)
 
 
-def _shelved_fix(
-    clone: str, skill: str, folder: Path, state: ShelfState
-) -> tuple[str, ...]:
+def _shelved_fix(clone: str, skill: str, folder: Path, state: ShelfState) -> tuple[str, ...]:
     """The command that shelves a shelved skill's vetted copy again on its topic, or
     () when the skill is not shelved from this copy or a name is not plain."""
     if not (_plain_name(clone) and _plain_name(skill)):

@@ -18,9 +18,7 @@ from seam import skillm
 from conftest import HomeEnv, _git, write_skill
 from test_cli_standard import last_stderr_object
 
-NEEDS_GIT = pytest.mark.skipif(
-    shutil.which("git") is None, reason="git is not installed"
-)
+NEEDS_GIT = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 
 # The keys observed in the clones below, git 2.55.0; the test fails when one is added.
 OBSERVED_KEYS = {
@@ -73,9 +71,7 @@ class TestTheAllowlistIsGrounded:
         url = f"file://{upstream}"
         shallow, full = tmp_path / "shallow", tmp_path / "full"
         # `add` clones with these options (`fetch_git_clone`, the file transport aside)
-        git_clone(
-            "--depth", "1", "--no-local", "--no-recurse-submodules", url, str(shallow)
-        )
+        git_clone("--depth", "1", "--no-local", "--no-recurse-submodules", url, str(shallow))
         git_clone("--no-local", "--no-recurse-submodules", url, str(full))
         _git(shallow, "fetch", "-q", "--depth=1", "--no-tags")  # what `update` runs
         _git(full, "branch", "--set-upstream-to=origin/main")
@@ -85,9 +81,7 @@ class TestTheAllowlistIsGrounded:
             ("--ref-format=reftable", "ref"),
         ):
             repo = tmp_path / name
-            done = subprocess.run(
-                ["git", "init", "-q", option, str(repo)], capture_output=True
-            )
+            done = subprocess.run(["git", "init", "-q", option, str(repo)], capture_output=True)
             if done.returncode == 0:
                 formats[name] = repo
         observed = config_keys(shallow) | config_keys(full)
@@ -155,9 +149,7 @@ class TestTheAllowlistIsGrounded:
 class TestUpdateRefusesEverythingElse:
     @pytest.fixture
     def lib(self, spec_home: HomeEnv, monkeypatch) -> Path:
-        monkeypatch.setattr(
-            skillm, "fetch_git_update", lambda clone: pytest.fail("the fetch ran")
-        )
+        monkeypatch.setattr(skillm, "fetch_git_update", lambda clone: pytest.fail("the fetch ran"))
         return spec_home.library / "lib"
 
     @pytest.mark.parametrize(
@@ -228,9 +220,7 @@ class TestEveryGitCallDisablesFsmonitor:
         assert "core.fsmonitor=false" in pairs
 
 
-def test_the_error_of_a_refused_clone_is_one_json_object(
-    spec_home, monkeypatch, capsys
-):
+def test_the_error_of_a_refused_clone_is_one_json_object(spec_home, monkeypatch, capsys):
     monkeypatch.setattr(skillm, "fetch_git_update", lambda c: pytest.fail("fetched"))
     _git(spec_home.library / "lib", "config", "filter.x.smudge", "cat")
     skillm.main(["update", "lib", "--json"])

@@ -136,12 +136,8 @@ class TestIndex:
         for entry in entries.values():
             assert entry["effects"] in skillm.EFFECTS
 
-    def test_a_command_without_meta_is_listed_as_non_conforming(
-        self, monkeypatch, capsys
-    ):
-        seam.extra_command(
-            monkeypatch, name="novel", help_text="a command nobody described"
-        )
+    def test_a_command_without_meta_is_listed_as_non_conforming(self, monkeypatch, capsys):
+        seam.extra_command(monkeypatch, name="novel", help_text="a command nobody described")
         assert skillm.main(["schema"]) == 0
         index = json.loads(capsys.readouterr().out)
         entry = next(c for c in index["commands"] if c["name"] == "novel")
@@ -162,9 +158,7 @@ class TestIndex:
     def _help_flags(spec_home, name):
         result = spec_home.run(name, "--help")
         assert result.returncode == 0
-        return set(
-            re.findall(r"^ +(?:-\w,? +)?--([\w-]+)(?=[ =,\n])", result.stdout, re.M)
-        )
+        return set(re.findall(r"^ +(?:-\w,? +)?--([\w-]+)(?=[ =,\n])", result.stdout, re.M))
 
     def test_command_detail_matches_the_parser(self, spec_home):
         index = schema(spec_home)
@@ -278,17 +272,13 @@ class TestErrorEnvelope:
         ]
 
     def test_envelope_has_one_top_level_field(self):
-        err = skillm.CliError(
-            "conflict", "m", hint="h", next_argv=["skillm"], context={"a": 1}
-        )
+        err = skillm.CliError("conflict", "m", hint="h", next_argv=["skillm"], context={"a": 1})
         doc = err.document()
         assert list(doc) == ["error"]
         assert set(doc["error"]) == {"kind", "message", "hint", "next", "context"}
 
     def test_control_characters_are_shown_as_text(self):
-        assert (
-            skillm.escape_controls("a\x1b[2Jb\x9bc\nd\te") == "a\\x1b[2Jb\\x9bc\nd\te"
-        )
+        assert skillm.escape_controls("a\x1b[2Jb\x9bc\nd\te") == "a\\x1b[2Jb\\x9bc\nd\te"
 
     def test_interrupt_is_an_interrupted_error(self, monkeypatch, capsys):
         def boom(_root, _ctx):
@@ -346,9 +336,7 @@ class TestRequireYes:
                 print("preview")
             return 0
 
-        seam.extra_command(
-            monkeypatch, name="gated", help_text="a gated demo", handler=_gated
-        )
+        seam.extra_command(monkeypatch, name="gated", help_text="a gated demo", handler=_gated)
         monkeypatch.setitem(
             skillm.COMMAND_META,
             "gated",
@@ -377,9 +365,7 @@ class TestDoctorJson:
         conforms(data, self._schema())
         assert data["problems"] == 0
         # `beta` is in the own repository and in the clone: a note, not a problem.
-        assert [(i["severity"], i["skill"]) for i in data["checks"]] == [
-            ("note", "beta")
-        ]
+        assert [(i["severity"], i["skill"]) for i in data["checks"]] == [("note", "beta")]
 
     def test_problems_exit_1_with_result_and_error(self, spec_home):
         (skillm.get_paths().library / "empty-repo").mkdir(parents=True)
@@ -387,9 +373,7 @@ class TestDoctorJson:
         assert result.returncode == 1
         data = json.loads(result.stdout)
         conforms(data, self._schema())
-        assert [i["code"] for i in data["checks"] if i["severity"] == "problem"] == [
-            "empty_clone"
-        ]
+        assert [i["code"] for i in data["checks"] if i["severity"] == "problem"] == ["empty_clone"]
         error = last_stderr_object(result.stderr)["error"]
         assert error["kind"] == "issues_found"
         assert error["kind"] in skillm.TOOL_KINDS

@@ -68,8 +68,7 @@ def global_options() -> list[GlobalOption]:
         GlobalOption(
             ["--dry-run"],
             is_flag=True,
-            help="Say what the command would do and change nothing; "
-            "read-only commands ignore it",
+            help="Say what the command would do and change nothing; read-only commands ignore it",
         ),
         GlobalOption(
             ["--verbose", "-v"],
@@ -127,9 +126,7 @@ class RegisteredCommand(click.Command):
                 error.ctx = ctx
             raise
 
-    def format_options(
-        self, ctx: click.Context, formatter: click.HelpFormatter
-    ) -> None:
+    def format_options(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
         local_options: list[tuple[str, str]] = []
         global_records: list[tuple[str, str]] = []
         for param in self.get_params(ctx):
@@ -137,9 +134,7 @@ class RegisteredCommand(click.Command):
                 continue
             record = param.get_help_record(ctx)
             if record is not None:
-                records = (
-                    global_records if isinstance(param, GlobalOption) else local_options
-                )
+                records = global_records if isinstance(param, GlobalOption) else local_options
                 records.append(record)
         if local_options:
             with formatter.section("Options"):

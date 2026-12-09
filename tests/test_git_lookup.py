@@ -41,18 +41,12 @@ class TestGitIsFoundInAbsolutePathEntriesOnly:
     def test_the_clone_does_not_run_a_git_from_the_current_directory(
         self, only_relative_path, tmp_path
     ):
-        ok, error = skillm.fetch_git_clone(
-            "https://host.example/o/r.git", tmp_path / "t"
-        )
+        ok, error = skillm.fetch_git_clone("https://host.example/o/r.git", tmp_path / "t")
         assert not ok and "git was not found" in error
         assert not only_relative_path.exists()
 
-    def test_the_remote_url_lookup_does_not_run_it_either(
-        self, only_relative_path, bare_home
-    ):
+    def test_the_remote_url_lookup_does_not_run_it_either(self, only_relative_path, bare_home):
         (bare_home.library / "lib" / ".git").mkdir(parents=True)  # reach the git call
-        skill = skillm.Skill(
-            name="x", path=bare_home.library / "lib" / "x", description="d"
-        )
+        skill = skillm.Skill(name="x", path=bare_home.library / "lib" / "x", description="d")
         assert skillm._repo_url(skill) is None
         assert not only_relative_path.exists()

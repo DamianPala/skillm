@@ -4,36 +4,22 @@ from importlib.resources import files
 
 @lru_cache(maxsize=1)
 def page_css() -> str:
-    return (
-        files("skillm.dashboard")
-        .joinpath("assets/page.css")
-        .read_text(encoding="utf-8")
-    )
+    return files("skillm.dashboard").joinpath("assets/page.css").read_text(encoding="utf-8")
 
 
 @lru_cache(maxsize=1)
 def page_js() -> str:
-    return (
-        files("skillm.dashboard").joinpath("assets/page.js").read_text(encoding="utf-8")
-    )
+    return files("skillm.dashboard").joinpath("assets/page.js").read_text(encoding="utf-8")
 
 
 @lru_cache(maxsize=1)
 def page_html() -> str:
-    return (
-        files("skillm.dashboard")
-        .joinpath("assets/page.html")
-        .read_text(encoding="utf-8")
-    )
+    return files("skillm.dashboard").joinpath("assets/page.html").read_text(encoding="utf-8")
 
 
 @lru_cache(maxsize=1)
 def bounce_html() -> str:
-    return (
-        files("skillm.dashboard")
-        .joinpath("assets/bounce.html")
-        .read_text(encoding="utf-8")
-    )
+    return files("skillm.dashboard").joinpath("assets/bounce.html").read_text(encoding="utf-8")
 
 
 @lru_cache(maxsize=1)

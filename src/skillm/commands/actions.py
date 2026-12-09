@@ -238,9 +238,7 @@ def cmd_confirm(*, skill: str, from_repo: str | None, id: str | None) -> int:
     if record.confirmed_at:
         return _confirm_report(resolved, record, changed=False)
     item = f"{resolved.name} (from {clone}): confirm the stored {record.verdict} result"
-    if not require_yes(
-        "confirm", "no paid scan; it stores the owner's confirmation", [item]
-    ):
+    if not require_yes("confirm", "no paid scan; it stores the owner's confirmation", [item]):
         return _confirm_report(resolved, record, changed=False)
     return _confirm_store(resolved, clone, record)
 
@@ -310,9 +308,7 @@ def cmd_update(*, repo: str | None, force: bool, eu: bool) -> int:
     clones = update_libraries(targets, opts, dry_run=dry_run)
     lines = [line for clone in clones for line in _clone_lines(clone)]
     if any(i.status == SKILL_KEPT for c in clones for i in c.skills):
-        lines.append(
-            "After the owner confirms a flagged result, `skillm update` goes on."
-        )
+        lines.append("After the owner confirms a flagged result, `skillm update` goes on.")
     emit_result(
         {"dry_run": dry_run, "clones": [c.as_dict() for c in clones]},
         "\n".join(lines) or "No git clones in the library",
@@ -335,9 +331,7 @@ def _result_text(results: list[SkillResult]) -> str:
     lines += [f"{r.skill}: {note}" for r in results for note in r.notes]
     for r in results:
         if r.unshelved_from:
-            lines.append(
-                f"{r.skill}: taken off the shelf {SHELF_PREFIX}{r.unshelved_from}"
-            )
+            lines.append(f"{r.skill}: taken off the shelf {SHELF_PREFIX}{r.unshelved_from}")
     return "\n".join(lines)
 
 

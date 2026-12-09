@@ -101,9 +101,7 @@ def _copy_regular(src: _Dir, dst: _Dir, name: str, executable: bool) -> None:
         os.close(src_fd)
 
 
-def _renameat2_exchange(
-    first: _Dir, first_name: str, second: _Dir, second_name: str
-) -> bool:
+def _renameat2_exchange(first: _Dir, first_name: str, second: _Dir, second_name: str) -> bool:
     """Swap two entries in one atomic step (Linux `renameat2` with RENAME_EXCHANGE).
 
     False when this platform or kernel cannot; the caller then uses two renames.
@@ -276,9 +274,7 @@ def make_vetted_copy(
     dest = vetted_path(clone, skill)
     try:
         with _writer_lock():
-            digest, left_out = _build_and_publish(
-                source_path, clone, skill, expected_hash
-            )
+            digest, left_out = _build_and_publish(source_path, clone, skill, expected_hash)
     except OSError as exc:
         raise CopyError(f"cannot make the vetted copy {dest}: {exc}") from exc
     return VettedCopy(dest, digest, sorted({*left_out, *known_links}))
@@ -313,9 +309,7 @@ def check_key_free(lock: "Lock", clone: str, skill: str) -> str:
     key = lock_key(clone, skill)
     for other in lock.skills:
         if other != key and other.casefold() == key.casefold():
-            raise CopyError(
-                f"the key {key!r} collides with {other!r}: same vetted folder"
-            )
+            raise CopyError(f"the key {key!r} collides with {other!r}: same vetted folder")
     return key
 
 
@@ -394,9 +388,7 @@ def drop_vetted_copy(clone: str, skill: str) -> bool:
                 try:
                     _remove_at(clone_dir, skill)
                 except OSError as exc:
-                    raise CopyError(
-                        f"cannot remove the vetted copy of {skill}: {exc}"
-                    ) from exc
+                    raise CopyError(f"cannot remove the vetted copy of {skill}: {exc}") from exc
             return existed
 
 

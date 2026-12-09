@@ -109,16 +109,11 @@ def _skill_filters(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, int
     return {
         "origins": {o: sum(1 for r in rows if r["origin"] == o) for o in SKILL_ORIGINS},
         "tiers": {t: sum(1 for r in rows if r["tier"] == t) for t in TIERS},
-        "scans": {
-            v: sum(1 for r in rows if _scan_result_of(r) == v)
-            for v in SKILL_SCAN_RESULTS
-        },
+        "scans": {v: sum(1 for r in rows if _scan_result_of(r) == v) for v in SKILL_SCAN_RESULTS},
     }
 
 
-def skills_page_data(
-    eu: bool = False, progress: Progress | None = None
-) -> dict[str, object]:
+def skills_page_data(eu: bool = False, progress: Progress | None = None) -> dict[str, object]:
     """What the Skills tab shows, read now (R43, R45): the rows of `list --json`, the
     values the filters offer, and what the tier control needs."""
     document = skills_document(progress=progress)
@@ -145,9 +140,7 @@ def _skill_of_row(req: ChangeRequest) -> Skill | str:
         if s.name == req.name and _same_folder(s.path, req.shown_folder)
     ]
     if not found:
-        return (
-            f"'{req.name}' is no longer found in {home_short(Path(req.shown_folder))}"
-        )
+        return f"'{req.name}' is no longer found in {home_short(Path(req.shown_folder))}"
     if skill_repo_name(found[0]) != req.source:
         return f"'{req.name}' is now in another source than the row shows"
     return found[0]
@@ -163,9 +156,7 @@ def _twin_in_clone(skill: Skill) -> str | None:
     rivals = [
         s
         for s in scan_all_marked()
-        if s.name == skill.name
-        and s.path != skill.path
-        and library_repo_name(s) == clone
+        if s.name == skill.name and s.path != skill.path and library_repo_name(s) == clone
     ]
     if not rivals:
         return None
@@ -213,11 +204,7 @@ def _linked_skills(name: str, places: Sequence[_Place]) -> list[str]:
         if place.kind not in (TIER_INSTALLED, TIER_SHELVED):
             continue
         match = next(
-            (
-                s
-                for s in candidates
-                if _same_folder(_expected_target(s), place.resolved)
-            ),
+            (s for s in candidates if _same_folder(_expected_target(s), place.resolved)),
             None,
         )
         found.append(
@@ -264,9 +251,7 @@ def _replace_question(
     )
 
 
-def _skill_choice(
-    tier: str, shelf: str | None, state: ShelfState, name: str
-) -> dict[str, object]:
+def _skill_choice(tier: str, shelf: str | None, state: ShelfState, name: str) -> dict[str, object]:
     """The tier a Skills row has now, in the form an undo asks for (R24f)."""
     if tier == TIER_SHELVED:
         entry = state.entries.get(name)
@@ -339,14 +324,10 @@ def _vetted_record_of(name: str, clone: str) -> VettedRecord | ChangeResult:
     return record
 
 
-_NOT_THE_SKILL = (
-    "the clone no longer holds this skill at its recorded commit; install it again"
-)
+_NOT_THE_SKILL = "the clone no longer holds this skill at its recorded commit; install it again"
 
 
-def _commit_holds_the_skill(
-    name: str, picked: Skill, record: VettedRecord
-) -> ChangeResult | None:
+def _commit_holds_the_skill(name: str, picked: Skill, record: VettedRecord) -> ChangeResult | None:
     """R44a: the files at the recorded commit, at the skill's folder, must be the
     files the vetted copy was made from (their hash is the recorded one), or a moved
     checkout could put another skill behind the install links. The commit must be a
@@ -445,9 +426,7 @@ def _health_groups(items: Sequence[DoctorItem]) -> list[dict[str, object]]:
             "problems": sum(
                 1 for i in items if i.group == group and i.severity == SEVERITY_PROBLEM
             ),
-            "notes": sum(
-                1 for i in items if i.group == group and i.severity == SEVERITY_NOTE
-            ),
+            "notes": sum(1 for i in items if i.group == group and i.severity == SEVERITY_NOTE),
         }
         for group in order
     ]

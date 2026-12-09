@@ -44,18 +44,12 @@ class TestSpecHomeFixture:
 
 class TestStubs:
     def _run(self, spec_home, *argv):
-        return subprocess.run(
-            list(argv), env=spec_home.env, capture_output=True, text=True
-        )
+        return subprocess.run(list(argv), env=spec_home.env, capture_output=True, text=True)
 
     def test_uvx_refuses_delta_only(self, spec_home):
         lib = spec_home.library / "lib"
-        refused = self._run(
-            spec_home, "uvx", "--from", "x", "y", "scan", str(lib / "delta")
-        )
-        passed = self._run(
-            spec_home, "uvx", "--from", "x", "y", "scan", str(lib / "epsilon")
-        )
+        refused = self._run(spec_home, "uvx", "--from", "x", "y", "scan", str(lib / "delta"))
+        passed = self._run(spec_home, "uvx", "--from", "x", "y", "scan", str(lib / "epsilon"))
         assert refused.returncode == 1
         assert passed.returncode == 0
 
@@ -79,15 +73,11 @@ class TestStubs:
 
     def test_skilljudge_hash_tracks_file_contents(self, spec_home):
         folder = spec_home.library / "lib" / "delta"
-        first = json.loads(
-            self._run(spec_home, "skilljudge", "hash", str(folder)).stdout
-        )
+        first = json.loads(self._run(spec_home, "skilljudge", "hash", str(folder)).stdout)
         assert first["version"] == "0.3.0"
         assert first["prompt_hash"]
         (folder / "extra.txt").write_text("x")
-        second = json.loads(
-            self._run(spec_home, "skilljudge", "hash", str(folder)).stdout
-        )
+        second = json.loads(self._run(spec_home, "skilljudge", "hash", str(folder)).stdout)
         assert second["skill_sha256"] != first["skill_sha256"]
         assert second["prompt_hash"] == first["prompt_hash"]
 
@@ -159,9 +149,9 @@ class TestParserRegistry:
     def test_every_command_is_registered(self, spec_home):
         result = spec_home.run("schema")
         assert result.returncode == 0
-        assert {
-            c["name"] for c in json.loads(result.stdout)["commands"]
-        } == self.EXPECTED - {"schema"}
+        assert {c["name"] for c in json.loads(result.stdout)["commands"]} == self.EXPECTED - {
+            "schema"
+        }
         for name in self.EXPECTED:
             assert spec_home.run(name, "--help").returncode == 0
 

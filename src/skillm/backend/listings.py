@@ -84,17 +84,13 @@ class ListingRead:
     message: str | None = None  # no session yet, no listing found, files skipped
 
 
-def _split_entries(
-    text: str, entry_re: re.Pattern[str]
-) -> tuple[list[ListingEntry], int]:
+def _split_entries(text: str, entry_re: re.Pattern[str]) -> tuple[list[ListingEntry], int]:
     """The entries of `text` and the characters before the first one."""
     starts = list(entry_re.finditer(text))
     if not starts:
         return [], len(text)
     ends = [m.start() for m in starts[1:]] + [len(text)]
-    entries = [
-        ListingEntry(m.group("name"), end - m.start()) for m, end in zip(starts, ends)
-    ]
+    entries = [ListingEntry(m.group("name"), end - m.start()) for m, end in zip(starts, ends)]
     return entries, starts[0].start()
 
 
@@ -115,9 +111,7 @@ def _claude_listing_lines(path: Path) -> tuple[list[str], str, datetime | None]:
             if not isinstance(attachment, dict):
                 continue
             content = attachment.get("content")
-            if attachment.get("type") != CC_LISTING_TYPE or not isinstance(
-                content, str
-            ):
+            if attachment.get("type") != CC_LISTING_TYPE or not isinstance(content, str):
                 continue
             if attachment.get("isInitial") is True or not parts:
                 parts, when = [], _parse_time(obj.get(EVENT_TIME_KEY))
@@ -186,9 +180,7 @@ def read_codex_listing(path: Path) -> LoggedListing | None:
             if catalog is None:
                 continue
             entries, other = _split_entries(catalog, _CC_ENTRY_RE)
-            when = (
-                _parse_time(obj.get(EVENT_TIME_KEY)) if isinstance(obj, dict) else None
-            )
+            when = _parse_time(obj.get(EVENT_TIME_KEY)) if isinstance(obj, dict) else None
             session = path.name.removesuffix(".zst").removesuffix(".jsonl")
             return LoggedListing(entries, other, session, when)
     return None
@@ -235,9 +227,7 @@ def _antigravity_newest_row(path: Path) -> tuple[Any, ...] | None:
         connection = sqlite3.connect(f"file:{quote(str(copy))}?mode=ro", uri=True)
         try:
             try:
-                row = connection.execute(
-                    sql + " ORDER BY rowid DESC LIMIT 1", (marker,)
-                )
+                row = connection.execute(sql + " ORDER BY rowid DESC LIMIT 1", (marker,))
             except sqlite3.OperationalError:
                 row = connection.execute(sql + " LIMIT 1", (marker,))
             return row.fetchone()
@@ -250,9 +240,7 @@ def _antigravity_newest_row(path: Path) -> tuple[Any, ...] | None:
 # or present) stay, so a walk back over files without a listing copies none of them
 # again. Kept in memory for the server's life, never on disk (R24c).
 _AntigravityStamp = tuple[tuple[int, int], tuple[int, int] | None]
-_ANTIGRAVITY_LISTING_CACHE: dict[
-    str, tuple[_AntigravityStamp, LoggedListing | None]
-] = {}
+_ANTIGRAVITY_LISTING_CACHE: dict[str, tuple[_AntigravityStamp, LoggedListing | None]] = {}
 
 
 def _file_stamp(path: Path) -> tuple[int, int] | None:
@@ -349,14 +337,9 @@ def _budget_fraction() -> tuple[float, str | None]:
     value = data.get(LISTING_SETTING) if isinstance(data, dict) else None
     if value is None:
         return LISTING_DEFAULT_FRACTION, None
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not 0 < value <= 1
-    ):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= 1:
         return LISTING_DEFAULT_FRACTION, (
-            f"{LISTING_SETTING} is not a share between 0 and 1; the default budget "
-            "of 1 % is used"
+            f"{LISTING_SETTING} is not a share between 0 and 1; the default budget of 1 % is used"
         )
     return float(value), None
 
@@ -366,9 +349,7 @@ def _managed_names(rows: Sequence[Mapping[str, Any]], harness: str) -> set[str]:
     paths = get_paths()
     folder = str(paths.claude_skills if harness == "claude" else paths.shared_skills)
     return {
-        r["name"]
-        for r in rows
-        if r["tier"] == TIER_INSTALLED and folder in r["install_folders"]
+        r["name"] for r in rows if r["tier"] == TIER_INSTALLED and folder in r["install_folders"]
     }
 
 
@@ -401,10 +382,7 @@ def _listing_line(
         entries=len(found.entries),
         chars=chars,
         tokens=chars // CHARS_PER_TOKEN,
-        **{
-            key: {"entries": n, "tokens": c // CHARS_PER_TOKEN}
-            for key, (n, c) in groups.items()
-        },
+        **{key: {"entries": n, "tokens": c // CHARS_PER_TOKEN} for key, (n, c) in groups.items()},
     )
     return line
 

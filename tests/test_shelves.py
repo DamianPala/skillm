@@ -85,9 +85,7 @@ class TestShelve:
         }
         assert state["topics"]["misc"] == {"lead": "Odds."}
 
-    def test_without_the_claude_folder_only_the_shared_shelf_is_written(
-        self, bare_home: HomeEnv
-    ):
+    def test_without_the_claude_folder_only_the_shared_shelf_is_written(self, bare_home: HomeEnv):
         write_skill(bare_home.sources / "gamma", "gamma", "d")
         assert _shelve(bare_home, "gamma", "misc").returncode == 0
         assert _shared(bare_home, "misc").is_file()
@@ -271,9 +269,7 @@ class TestOneTier:
         assert _state_file(spec_home).read_bytes() == before
         assert not _shared(spec_home, "other").exists()
 
-    def test_shelving_an_installed_skill_uninstalls_it_globally(
-        self, spec_home: HomeEnv
-    ):
+    def test_shelving_an_installed_skill_uninstalls_it_globally(self, spec_home: HomeEnv):
         spec_home.run("install", "alpha")
         assert (spec_home.home / ".agents" / "skills" / "alpha").is_symlink()
         assert _shelve(spec_home, "alpha", "misc").returncode == 0
@@ -289,9 +285,7 @@ class TestOneTier:
         assert _shelve(spec_home, "alpha", "misc").returncode == 0
         assert (project / ".agents" / "skills" / "alpha").is_symlink()
 
-    def test_a_real_folder_in_an_install_folder_blocks_the_shelving(
-        self, spec_home: HomeEnv
-    ):
+    def test_a_real_folder_in_an_install_folder_blocks_the_shelving(self, spec_home: HomeEnv):
         real = spec_home.home / ".agents" / "skills" / "alpha"
         write_skill(real, "alpha", "a real folder")
         result = _shelve(spec_home, "alpha", "misc")
@@ -317,22 +311,16 @@ class TestOneTier:
         assert not (spec_home.skillm_dir / "shelf" / "gamma").exists()
         assert not _shared(spec_home, "misc").exists()  # the empty shelf went
         assert (spec_home.home / ".agents" / "skills" / "gamma").is_symlink()
-        assert ("unshelve", "gamma") in [
-            (r["action"], r["skill"]) for r in _log(spec_home)
-        ]
+        assert ("unshelve", "gamma") in [(r["action"], r["skill"]) for r in _log(spec_home)]
 
     def test_a_project_install_leaves_the_shelf_alone(self, spec_home: HomeEnv):
         project = spec_home.scratch / "proj"
         (project / ".git").mkdir(parents=True)
         _shelve(spec_home, "gamma", "misc")
-        assert (
-            spec_home.run("install", "--project", "gamma", cwd=project).returncode == 0
-        )
+        assert spec_home.run("install", "--project", "gamma", cwd=project).returncode == 0
         assert "gamma" in _state(spec_home)["entries"]
 
-    def test_installing_another_skill_of_a_shelved_name_conflicts(
-        self, spec_home: HomeEnv
-    ):
+    def test_installing_another_skill_of_a_shelved_name_conflicts(self, spec_home: HomeEnv):
         _shelve(spec_home, "beta", "misc", "--from", "own")
         result = spec_home.run("install", "beta", "--from", "lib")
         assert result.returncode == 1
@@ -345,9 +333,7 @@ class TestOneTier:
         assert "gamma" in _state(spec_home)["entries"]
         assert _shared(spec_home, "misc").is_file()
 
-    def test_moving_a_skill_to_another_topic_regenerates_both_shelves(
-        self, spec_home: HomeEnv
-    ):
+    def test_moving_a_skill_to_another_topic_regenerates_both_shelves(self, spec_home: HomeEnv):
         _zeta(spec_home)
         _shelve(spec_home, "gamma", "misc")
         _shelve(spec_home, "zeta", "misc")
@@ -375,9 +361,7 @@ class TestOneTier:
 
 
 class TestTopics:
-    @pytest.mark.parametrize(
-        "topic", ["Web", "a b", "web_x", "-web", "web-", "a--b", "/x"]
-    )
+    @pytest.mark.parametrize("topic", ["Web", "a b", "web_x", "-web", "web-", "a--b", "/x"])
     def test_a_bad_topic_is_a_usage_error(self, spec_home: HomeEnv, topic: str):
         assert _shelve(spec_home, "gamma", topic).returncode == 2
         assert not _state_file(spec_home).exists()
@@ -400,29 +384,18 @@ class TestTopics:
         assert _shelve(spec_home, "gamma", "docs").returncode == 1
         assert not _state_file(spec_home).exists()
 
-    def test_a_folder_already_in_an_install_folder_blocks_a_new_topic(
-        self, spec_home: HomeEnv
-    ):
-        write_skill(
-            spec_home.home / ".claude" / "skills" / "shelf-web", "shelf-web", "x"
-        )
+    def test_a_folder_already_in_an_install_folder_blocks_a_new_topic(self, spec_home: HomeEnv):
+        write_skill(spec_home.home / ".claude" / "skills" / "shelf-web", "shelf-web", "x")
         assert _shelve(spec_home, "gamma", "web").returncode == 1
 
-    def test_an_existing_topic_is_not_a_clash_with_its_own_shelf(
-        self, spec_home: HomeEnv
-    ):
+    def test_an_existing_topic_is_not_a_clash_with_its_own_shelf(self, spec_home: HomeEnv):
         _shelve(spec_home, "gamma", "web")
         assert _shelve(spec_home, "alpha", "web").returncode == 0
 
     def test_the_default_lead(self, spec_home: HomeEnv):
         _shelve(spec_home, "gamma", "misc")
-        assert _description(_shared(spec_home, "misc")).startswith(
-            "misc skills, by name. "
-        )
-        assert (
-            "topics" not in _state(spec_home)
-            or "misc" not in _state(spec_home)["topics"]
-        )
+        assert _description(_shared(spec_home, "misc")).startswith("misc skills, by name. ")
+        assert "topics" not in _state(spec_home) or "misc" not in _state(spec_home)["topics"]
 
     def test_about_sets_the_lead_and_keeps_it(self, spec_home: HomeEnv):
         _shelve(spec_home, "gamma", "misc", "--about", "Odds and ends.")
@@ -430,9 +403,7 @@ class TestTopics:
         _shelve(spec_home, "alpha", "misc")  # no --about: the lead stays
         assert _description(_claude(spec_home, "misc")).startswith("Odds and ends. ")
         _shelve(spec_home, "alpha", "misc", "--about", "")  # empty restores the default
-        assert _description(_claude(spec_home, "misc")).startswith(
-            "misc skills, by name. "
-        )
+        assert _description(_claude(spec_home, "misc")).startswith("misc skills, by name. ")
 
 
 # --- R39, R40, R13, R15: the two forms ---
@@ -478,9 +449,7 @@ class TestForms:
         _zeta(spec_home)
         for name in ("zeta", "gamma", "alpha"):
             _shelve(spec_home, name, "misc")
-        assert _description(_shared(spec_home, "misc")).endswith(
-            "Skills: alpha, gamma, zeta."
-        )
+        assert _description(_shared(spec_home, "misc")).endswith("Skills: alpha, gamma, zeta.")
 
     def test_every_path_is_absolute_and_leads_to_the_skill(self, spec_home: HomeEnv):
         self._two(spec_home)
@@ -491,16 +460,12 @@ class TestForms:
         for name in ("alpha", "zeta"):
             assert (Path(links) / name / "SKILL.md").is_file()
 
-    def test_a_vetted_or_worktree_style_folder_is_reached_by_the_link(
-        self, spec_home: HomeEnv
-    ):
+    def test_a_vetted_or_worktree_style_folder_is_reached_by_the_link(self, spec_home: HomeEnv):
         _shelve(spec_home, "epsilon", "lib", "--yes")
         _shelve(spec_home, "epsilon", "lib", "--yes", "--confirm")
         assert (spec_home.skillm_dir / "shelf" / "epsilon" / "SKILL.md").is_file()
 
-    def test_regenerating_unchanged_entries_gives_the_same_bytes(
-        self, spec_home: HomeEnv
-    ):
+    def test_regenerating_unchanged_entries_gives_the_same_bytes(self, spec_home: HomeEnv):
         self._two(spec_home)
         files = [_shared(spec_home, "misc"), _claude(spec_home, "misc")]
         before = [f.read_bytes() for f in files]
@@ -517,25 +482,18 @@ class TestForms:
 
 
 class TestSizeLimit:
-    def test_a_shelve_over_1024_characters_fails_and_changes_nothing(
-        self, spec_home: HomeEnv
-    ):
+    def test_a_shelve_over_1024_characters_fails_and_changes_nothing(self, spec_home: HomeEnv):
         _shelve(spec_home, "gamma", "misc", "--hint", "x" * 300)
         _shelve(spec_home, "alpha", "misc", "--hint", "y" * 300)
         files = [_shared(spec_home, "misc"), _claude(spec_home, "misc")]
         before = [f.read_bytes() for f in files] + [_state_file(spec_home).read_bytes()]
         link_folder = sorted(p.name for p in (spec_home.skillm_dir / "shelf").iterdir())
-        result = _shelve(
-            spec_home, "beta", "misc", "--from", "own", "--hint", "z" * 500
-        )
+        result = _shelve(spec_home, "beta", "misc", "--from", "own", "--hint", "z" * 500)
         assert result.returncode == 1
         assert "1024" in result.stderr
         after = [f.read_bytes() for f in files] + [_state_file(spec_home).read_bytes()]
         assert after == before
-        assert (
-            sorted(p.name for p in (spec_home.skillm_dir / "shelf").iterdir())
-            == link_folder
-        )
+        assert sorted(p.name for p in (spec_home.skillm_dir / "shelf").iterdir()) == link_folder
 
     def test_the_limit_is_exact(self, spec_home: HomeEnv):
         lead = "L" * 10
@@ -555,10 +513,7 @@ class TestSizeLimit:
             == 0
         )
         assert len(_description(_shared(spec_home, "misc"))) <= 1024
-        assert (
-            _shelve(spec_home, "gamma", "misc", "--hint", "h" * (room + 100)).returncode
-            == 1
-        )
+        assert _shelve(spec_home, "gamma", "misc", "--hint", "h" * (room + 100)).returncode == 1
 
 
 # --- R12: unshelve ---
@@ -576,9 +531,7 @@ class TestUnshelve:
         assert "gamma" not in _description(_shared(spec_home, "misc"))
         assert "gamma" not in _description(_claude(spec_home, "misc"))
 
-    def test_the_last_entry_removes_the_shelf_from_both_folders(
-        self, spec_home: HomeEnv
-    ):
+    def test_the_last_entry_removes_the_shelf_from_both_folders(self, spec_home: HomeEnv):
         _shelve(spec_home, "gamma", "misc", "--about", "Odds.")
         assert spec_home.run("unshelve", "gamma").returncode == 0
         assert not _shared(spec_home, "misc").parent.exists()
@@ -662,9 +615,7 @@ class TestStateFile:
             '{"entries": {}, "topics": {"t": {"lead": ""}}}',
         ],
     )
-    def test_a_corrupt_state_is_refused_and_never_reset(
-        self, spec_home: HomeEnv, content: str
-    ):
+    def test_a_corrupt_state_is_refused_and_never_reset(self, spec_home: HomeEnv, content: str):
         _state_file(spec_home).parent.mkdir(parents=True, exist_ok=True)
         _state_file(spec_home).write_text(content)
         for args in (
@@ -794,9 +745,7 @@ class TestInterrupted:
             else:
                 assert not shelf(spec_home, "misc").parent.exists()
 
-    def test_the_state_replace_is_atomic(
-        self, spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
-    ):
+    def test_the_state_replace_is_atomic(self, spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch):
         _shelve(spec_home, "gamma", "misc")
         before = _state_file(spec_home).read_bytes()
         real = os.replace
@@ -850,9 +799,7 @@ class TestActionLog:
         lines = [r for r in _log(spec_home) if r["skill"] == "gamma"]
         assert [r["action"] for r in lines] == ["shelve", "shelve", "shelve"]
 
-    def test_install_json_names_the_shelf_it_took_the_skill_off(
-        self, spec_home: HomeEnv
-    ):
+    def test_install_json_names_the_shelf_it_took_the_skill_off(self, spec_home: HomeEnv):
         _shelve(spec_home, "gamma", "misc")
         result = spec_home.run("install", "gamma", "alpha", "--json")
         assert result.returncode == 0, result.stderr
@@ -868,9 +815,7 @@ class TestStandard:
     def test_dry_run_changes_nothing(self, spec_home: HomeEnv):
         spec_home.run("install", "gamma")
         before = sorted(str(p) for p in spec_home.home.rglob("*"))
-        result = spec_home.run(
-            "shelve", "gamma", "--shelf", "misc", "--dry-run", "--json"
-        )
+        result = spec_home.run("shelve", "gamma", "--shelf", "misc", "--dry-run", "--json")
         assert result.returncode == 0, result.stderr
         data = json.loads(result.stdout)
         assert data["dry_run"] is True
@@ -887,9 +832,7 @@ class TestStandard:
         assert (spec_home.skillm_dir / "shelf" / "gamma").is_symlink()
 
     @pytest.mark.parametrize("command", ["shelve", "unshelve"])
-    def test_the_command_is_registered_as_conforming(
-        self, spec_home: HomeEnv, command: str
-    ):
+    def test_the_command_is_registered_as_conforming(self, spec_home: HomeEnv, command: str):
         result = spec_home.run("schema", command)
         detail = json.loads(result.stdout)
         assert detail["effects"] == "idempotent"
@@ -903,9 +846,7 @@ class TestStandard:
         conforms(first, meta.output)
         assert first["shelves"][0]["description_length"] > 0
         _zeta(spec_home)
-        conforms(
-            json.loads(_shelve(spec_home, "zeta", "misc", "--json").stdout), meta.output
-        )
+        conforms(json.loads(_shelve(spec_home, "zeta", "misc", "--json").stdout), meta.output)
         conforms(
             json.loads(_shelve(spec_home, "zeta", "other", "--json").stdout),
             meta.output,
@@ -924,9 +865,7 @@ class TestStandard:
 
 
 class TestMigration:
-    def test_a_moved_library_regenerates_the_shelves_with_the_new_paths(
-        self, spec_home: HomeEnv
-    ):
+    def test_a_moved_library_regenerates_the_shelves_with_the_new_paths(self, spec_home: HomeEnv):
         old_lib = spec_home.home / ".agents" / "_library"
         shutil.move(str(spec_home.library), str(old_lib))
         state = {
@@ -947,9 +886,7 @@ class TestMigration:
         assert result.returncode == 0, result.stderr
         assert "Regenerated the shelves" in result.stderr
         entries = _state(spec_home)["entries"]
-        assert entries["epsilon"]["folder"] == str(
-            spec_home.library / "lib" / "epsilon"
-        )
+        assert entries["epsilon"]["folder"] == str(spec_home.library / "lib" / "epsilon")
         assert entries["gamma"]["hint"] == "mine"
         for shelf in (_shared(spec_home, "lib"), _claude(spec_home, "lib")):
             assert "epsilon, gamma (mine)" in _description(shelf)

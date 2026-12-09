@@ -45,33 +45,23 @@ def skill_hash(folder: Path, timeout: float = 120.0) -> SkillHash:
     """
     exe = find_tool("skilljudge")
     if exe is None:
-        raise SkillHashError(
-            "skilljudge is not on PATH (version 0.3.0 or later has `hash`)"
-        )
+        raise SkillHashError("skilljudge is not on PATH (version 0.3.0 or later has `hash`)")
     try:
         done = run_tool([exe, "hash", str(folder)], timeout, "skilljudge hash")
     except ToolRunError as exc:
         raise SkillHashError(f"skilljudge hash failed to run: {exc}") from exc
     if done.returncode == 4:
         detail = scanner_text(done.stderr.strip()[:300])
-        raise SkillHashError(
-            f"skilljudge hash rejected {folder} (exit 4: bad input): {detail}"
-        )
+        raise SkillHashError(f"skilljudge hash rejected {folder} (exit 4: bad input): {detail}")
     if done.returncode != 0:
         raise SkillHashError(f"skilljudge hash exited {done.returncode} for {folder}")
     try:
         data = json.loads(done.stdout, object_pairs_hook=_no_duplicate_keys)
-        sha, prompt, version = (
-            data[k] for k in ("skill_sha256", "prompt_hash", "version")
-        )
+        sha, prompt, version = (data[k] for k in ("skill_sha256", "prompt_hash", "version"))
     except (ValueError, KeyError, TypeError, RecursionError) as exc:
-        raise SkillHashError(
-            f"skilljudge hash printed no usable JSON hash line: {exc}"
-        ) from exc
+        raise SkillHashError(f"skilljudge hash printed no usable JSON hash line: {exc}") from exc
     hashes_ok = all(isinstance(h, str) and _HEX64.fullmatch(h) for h in (sha, prompt))
-    version_ok = (
-        isinstance(version, str) and 0 < len(version) <= 64 and version.isprintable()
-    )
+    version_ok = isinstance(version, str) and 0 < len(version) <= 64 and version.isprintable()
     if not (hashes_ok and version_ok):
         raise SkillHashError(
             "skilljudge hash printed an invalid hash line: skill_sha256 and "
@@ -94,9 +84,7 @@ RULE_SCAN_TIMEOUT = 900.0  # seconds; the first run may fetch the pinned package
 # the start of a line once colour codes are gone. Only these lines count, the last of
 # each: a finding's text that quotes them cannot decide the result.
 RULE_SCAN_TOTAL = re.compile(r"^Total Findings:[ \t]*(\d{1,9})[ \t]*\r?$", re.MULTILINE)
-RULE_SCAN_MAX = re.compile(
-    r"^Max Severity:[ \t]*([A-Za-z]{2,10})[ \t]*\r?$", re.MULTILINE
-)
+RULE_SCAN_MAX = re.compile(r"^Max Severity:[ \t]*([A-Za-z]{2,10})[ \t]*\r?$", re.MULTILINE)
 _ANSI_CODES = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 # Severity levels from the lowest; `--fail-on-severity medium` fails on MEDIUM and up.
 RULE_SCAN_LEVELS = ("NONE", "SAFE", "INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL")
@@ -216,9 +204,7 @@ def run_rule_scanner(folder: Path) -> tuple[bool, str]:
     """
     exe = find_tool("uvx")
     if exe is None:
-        raise ScanToolError(
-            "uvx is not on PATH, so the rule-based scanner cannot run (install uv)"
-        )
+        raise ScanToolError("uvx is not on PATH, so the rule-based scanner cannot run (install uv)")
     command = [
         exe,
         "--from",
@@ -236,15 +222,12 @@ def run_rule_scanner(folder: Path) -> tuple[bool, str]:
     except ToolRunError as exc:
         raise ScanToolError(str(exc)) from exc
     if done.returncode < 0:
-        raise ScanToolError(
-            f"the rule-based scanner was killed (signal {-done.returncode})"
-        )
+        raise ScanToolError(f"the rule-based scanner was killed (signal {-done.returncode})")
     output = (done.stdout + done.stderr).strip()
     problem = rule_report_problem(done.stdout, done.returncode)
     if problem:
         raise ScanToolError(
-            f"the rule-based scanner {problem} "
-            f"({scanner_text(_clip(output, 300)) or 'no output'})"
+            f"the rule-based scanner {problem} ({scanner_text(_clip(output, 300)) or 'no output'})"
         )
     return done.returncode == 0, cap_scan_output(output)
 
@@ -285,11 +268,7 @@ def _deeper_than(value: Any, limit: int) -> bool:
         if depth > limit:
             return True
         children = (
-            item.values()
-            if isinstance(item, dict)
-            else item
-            if isinstance(item, list)
-            else ()
+            item.values() if isinstance(item, dict) else item if isinstance(item, list) else ()
         )
         stack.extend((child, depth + 1) for child in children)
     return False
@@ -368,18 +347,14 @@ def parse_model_output(
     verdict = data.get("verdict")
     if verdict != MODEL_EXIT_VERDICTS[code]:
         shown = scanner_text(_clip(str(verdict), 40))
-        raise ScanToolError(
-            f"the verdict {shown!r} disagrees with skilljudge's exit code {code}"
-        )
+        raise ScanToolError(f"the verdict {shown!r} disagrees with skilljudge's exit code {code}")
     if data.get("skill_sha256") != expected.skill_sha256:
         raise ScanToolError("skilljudge scanned other files than the copy skillm made")
     if data.get("prompt_hash") != expected.prompt_hash:
         raise ScanToolError("skilljudge changed its prompt between hash and scan")
     arms, worst_arm = _checked_arms(data.get("arms"))
     if verdict != worst_arm:
-        raise ScanToolError(
-            f"the verdict {verdict!r} is not the worst arm verdict ({worst_arm!r})"
-        )
+        raise ScanToolError(f"the verdict {verdict!r} is not the worst arm verdict ({worst_arm!r})")
     return str(verdict), arms
 
 

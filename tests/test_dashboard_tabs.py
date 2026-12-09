@@ -95,15 +95,11 @@ def yes_to_replace(served: Client, name: str, tier: str, source: str, **x: Any):
     asked = click(served, name, tier, source, **x)
     assert asked["status"] == "confirm_replace", asked
     assert asked["replaces"]
-    return click(
-        served, name, tier, source, replace_ok=True, replaces=asked["replaces"], **x
-    )
+    return click(served, name, tier, source, replace_ok=True, replaces=asked["replaces"], **x)
 
 
 def reinstall(served: Client, name: str, clone: str = "lib", **extra: Any) -> Any:
-    status, result = served.post(
-        "/api/reinstall", {"name": name, "source": clone, **extra}
-    )
+    status, result = served.post("/api/reinstall", {"name": name, "source": clone, **extra})
     assert status in (200, 409), result
     return result
 
@@ -327,9 +323,7 @@ class TestSkillsTierControl:
         again = click(served, "gamma", "shelved", topic="writing")
         assert again["status"] == "unchanged"
 
-    def test_the_request_fields_of_a_skills_click_are_checked(
-        self, served: Client
-    ) -> None:
+    def test_the_request_fields_of_a_skills_click_are_checked(self, served: Client) -> None:
         row = row_of(served, "alpha")
         for bad in ("", 7, ["own"], "x" * 5000):
             body = skill_body(row, "installed", source=bad)
@@ -383,15 +377,11 @@ class TestShadowedAsksFirst:
         self, served: Client, spec_home: HomeEnv, gate: Gate
     ) -> None:
         gate.judge("beta", verdict="pass")
-        cli(
-            spec_home, "install", "beta", "--from", "own"
-        )  # the own one: it wins the name (R3)
+        cli(spec_home, "install", "beta", "--from", "own")  # the own one: it wins the name (R3)
         own = self.link_target(spec_home, "beta")
         asked = click(served, "beta", "installed", source="lib")
         assert asked["status"] == "confirm_replace", asked
-        assert (
-            "'beta' from lib" in asked["message"] and "is shadowed" in asked["message"]
-        )
+        assert "'beta' from lib" in asked["message"] and "is shadowed" in asked["message"]
         assert "replaces the link to 'beta' from own" in asked["message"]
         assert str(own).replace(str(spec_home.home), "~") in asked["message"]
         assert self.link_target(spec_home, "beta") == own  # nothing changed
@@ -446,14 +436,8 @@ class TestShadowedAsksFirst:
             replace_ok=True,
             replaces=asked["replaces"],
         )
-        assert (
-            stale["status"] == "confirm_replace"
-            and stale["replaces"] != asked["replaces"]
-        )
-        assert (
-            "links changed" in stale["message"]
-            and "'beta' from own" in stale["message"]
-        )
+        assert stale["status"] == "confirm_replace" and stale["replaces"] != asked["replaces"]
+        assert "links changed" in stale["message"] and "'beta' from own" in stale["message"]
         assert self.link_target(spec_home, "beta") == own and not gate.scans("beta")
         no_state = click(served, "beta", "installed", source="lib", replace_ok=True)
         assert no_state["status"] == "confirm_replace"  # a yes names what it is for
@@ -468,9 +452,7 @@ class TestShadowedAsksFirst:
         assert flagged["status"] == "flagged", flagged
         cli(spec_home, "install", "beta", "--from", "own")  # the links change now
         row = row_of(served, "beta", "lib")
-        body = skill_body(
-            row, "installed", result_id=flagged["scan"]["result_id"], **yes
-        )
+        body = skill_body(row, "installed", result_id=flagged["scan"]["result_id"], **yes)
         _, again = served.post("/api/confirm", body)
         assert again["status"] == "confirm_replace", again
         assert record_of("beta").confirmed_at is None
@@ -508,9 +490,7 @@ class TestShadowedAsksFirst:
             assert result["message"] == "two folders in lib declare zeta; rename one"
         assert not gate.scans("zeta")
 
-    def test_a_skill_the_rule_picks_never_asks(
-        self, served: Client, spec_home: HomeEnv
-    ) -> None:
+    def test_a_skill_the_rule_picks_never_asks(self, served: Client, spec_home: HomeEnv) -> None:
         done = click(served, "beta", "installed", source="own")
         assert done["status"] == "done", done
         assert is_installed(spec_home, "beta")
@@ -559,9 +539,7 @@ class TestReinstall:
         lines = log_of(spec_home, "zeta", "reinstall")
         assert len(lines) == 1
         assert lines[0]["target"] == str(vetted_of(spec_home, "zeta"))
-        assert (
-            len(log_of(spec_home, "zeta", "vetted_publish")) == 2
-        )  # install, reinstall
+        assert len(log_of(spec_home, "zeta", "vetted_publish")) == 2  # install, reinstall
         assert result["undo"] is None and "not undone" in result["no_undo"]
 
     def test_the_lock_files_commit_decides_not_the_clones_checkout(
@@ -629,10 +607,7 @@ class TestReinstall:
         assert vetted_state(spec_home, "zeta") == "changed"  # nothing was published
         assert record_of("zeta").confirmed_at is None
         wrong = reinstall(served, "zeta", result_id="0" * 12)
-        assert (
-            wrong["status"] == "flagged"
-            and vetted_state(spec_home, "zeta") == "changed"
-        )
+        assert wrong["status"] == "flagged" and vetted_state(spec_home, "zeta") == "changed"
         assert record_of("zeta").confirmed_at is None
         shown = served.get(f"/api/skill-text?result={waits['scan']['text_id']}")
         assert "Library skill zeta" in shown["text"]
@@ -674,9 +649,7 @@ class TestReinstall:
     ) -> None:
         vetted_row(spec_home, "zeta")
         ok = reinstall(served, "zeta")
-        assert (
-            ok["status"] == "refused" and "matches its recorded hash" in ok["message"]
-        )
+        assert ok["status"] == "refused" and "matches its recorded hash" in ok["message"]
         add_lib_skill(spec_home, "eta")
         none = reinstall(served, "eta")
         assert none["status"] == "refused" and "no vetted copy" in none["message"]
@@ -697,9 +670,7 @@ class TestReinstall:
         ):
             assert served.post("/api/reinstall", body)[0] == 400, body
 
-    def test_reinstall_vetted_copy_requires_click_yes(
-        self, spec_home: HomeEnv, gate: Gate
-    ) -> None:
+    def test_reinstall_vetted_copy_requires_click_yes(self, spec_home: HomeEnv, gate: Gate) -> None:
         vetted_row(spec_home, "zeta")
         tamper(spec_home, "zeta")
         request = skillm.ReinstallRequest("zeta", "lib")
@@ -849,9 +820,7 @@ class TestHealthTab:
         shelf_links = [c for c in checks(doc, "broken_link") if "shelf" in c["message"]]
         assert len(shelf_links) == 1
         index = doc["checks"].index(shelf_links[0])
-        status, result = served.post(
-            "/api/uninstall", control_body(doc["controls"][index])
-        )
+        status, result = served.post("/api/uninstall", control_body(doc["controls"][index]))
         assert status == 200 and result["status"] == "done", result
         assert "zeta" not in skillm.load_shelf_state().entries  # type: ignore[union-attr]
         assert not [c for c in checks(health(served), "broken_link")]
@@ -874,17 +843,11 @@ class TestHealthTab:
         ):
             _, result = served.post("/api/uninstall", {"name": name, "folder": folder})
             assert result["status"] == "refused", (name, result)
-        assert (
-            os.path.lexists(good)
-            and os.path.lexists(outside)
-            and os.path.lexists(broken)
-        )
+        assert os.path.lexists(good) and os.path.lexists(outside) and os.path.lexists(broken)
         assert served.post("/api/uninstall", {"name": "ghost"})[0] == 400
         assert not action_log(spec_home) or not log_of(spec_home, "ghost", "uninstall")
 
-    def test_the_tab_reads_the_disk_on_every_load(
-        self, served: Client, spec_home: HomeEnv
-    ) -> None:
+    def test_the_tab_reads_the_disk_on_every_load(self, served: Client, spec_home: HomeEnv) -> None:
         assert not checks(health(served), "broken_link")
         break_link(spec_home)
         assert len(checks(health(served), "broken_link")) == 1
@@ -940,9 +903,7 @@ class TestNewRoutes:
         self, served: Client, spec_home: HomeEnv
     ) -> None:
         for path in NEW_GETS:
-            status, _, _ = served.call(
-                "GET", f"{path}?token={served.token}", token=None
-            )
+            status, _, _ = served.call("GET", f"{path}?token={served.token}", token=None)
             assert status == 200, path
         link = break_link(spec_home)
         for path in NEW_POSTS:
@@ -955,9 +916,7 @@ class TestNewRoutes:
             assert status == 403, path
         assert os.path.lexists(link)
 
-    def test_methods_and_bodies_follow_the_rules_of_the_other_routes(
-        self, served: Client
-    ) -> None:
+    def test_methods_and_bodies_follow_the_rules_of_the_other_routes(self, served: Client) -> None:
         post = served.call
         assert post("POST", "/api/skills", {})[0] == 405
         assert post("GET", "/api/reinstall")[0] == 405
@@ -981,23 +940,17 @@ class TestNewRoutes:
             body = {"name": "ghost", "folder": str(link)}
             status, result = served.post("/api/uninstall", body)
             assert status == 409 and result["status"] == "busy"
-            status, result = served.post(
-                "/api/reinstall", {"name": "zeta", "source": "lib"}
-            )
+            status, result = served.post("/api/reinstall", {"name": "zeta", "source": "lib"})
             assert status == 409 and result["status"] == "busy"
             assert served.get("/api/health")["problems"] >= 1  # reads are not blocked
         finally:
             app.change_lock.release()
         assert os.path.lexists(link)
 
-    def test_after_done_a_new_change_is_refused(
-        self, served: Client, spec_home: HomeEnv
-    ) -> None:
+    def test_after_done_a_new_change_is_refused(self, served: Client, spec_home: HomeEnv) -> None:
         link = break_link(spec_home)
         served.server.app.begin_stop()
-        status, result = served.post(
-            "/api/uninstall", {"name": "ghost", "folder": str(link)}
-        )
+        status, result = served.post("/api/uninstall", {"name": "ghost", "folder": str(link)})
         assert status == 409 and result["status"] == "busy"
         assert os.path.lexists(link)
 
@@ -1006,9 +959,7 @@ class TestPage:
     def page(self, served: Client) -> str:
         return served.call("GET", "/")[2].decode()
 
-    def test_the_page_has_three_tabs_and_every_new_control(
-        self, served: Client
-    ) -> None:
+    def test_the_page_has_three_tabs_and_every_new_control(self, served: Client) -> None:
         page = self.page(served)
         for needle in (
             'data-tab="review"',
@@ -1049,9 +1000,7 @@ class TestPage:
         monkeypatch.setattr(skillm, "scan_gate", slow)
         with running() as page:
             out: list[Any] = []
-            runner = threading.Thread(
-                target=lambda: out.append(reinstall(page, "zeta"))
-            )
+            runner = threading.Thread(target=lambda: out.append(reinstall(page, "zeta")))
             runner.start()
             assert started.wait(30)
             assert page.get("/api/skills")["skills"]  # reads are not blocked
@@ -1082,9 +1031,7 @@ class TestHealthFixCommands:
         assert text != " ".join(item["fix"]) and "'ze;ta$(id)'" in text
         assert text == skillm.render_command(item["fix"])
 
-    def test_the_cli_doctor_prints_the_same_line(
-        self, spec_home: HomeEnv, gate: Gate
-    ) -> None:
+    def test_the_cli_doctor_prints_the_same_line(self, spec_home: HomeEnv, gate: Gate) -> None:
         vetted_row(spec_home, self.HOSTILE)
         tamper(spec_home, self.HOSTILE)
         out = skillm._doctor_text(skillm.doctor_document(skillm.doctor_items()))
@@ -1120,8 +1067,7 @@ class TestReinstallIdentity:
         result = reinstall(served, "zeta")
         assert result["status"] == "refused", result
         assert result["message"] == (
-            "'zeta': the clone no longer holds this skill at its recorded commit; "
-            "install it again"
+            "'zeta': the clone no longer holds this skill at its recorded commit; install it again"
         )
         assert vetted_state(spec_home, "zeta") == "changed"  # nothing was changed
         assert len(gate.scans()) == scans and not gate.rule_scans()[1:]
@@ -1213,10 +1159,7 @@ class TestBigSkillMd:
         real = Path.read_text
 
         def read_text(self: Path, *a: Any, **k: Any) -> str:
-            if (
-                self.name == "SKILL.md"
-                and self.stat().st_size > skillm.ESTIMATE_READ_MAX
-            ):
+            if self.name == "SKILL.md" and self.stat().st_size > skillm.ESTIMATE_READ_MAX:
                 pytest.fail("read the whole big SKILL.md")
             return real(self, *a, **k)
 
@@ -1249,9 +1192,7 @@ class TestDoctorTextLimits:
         page = health(served)
         assert page["checks"] == doctor["checks"]
         note = next(
-            c
-            for c in page["checks"]
-            if c["code"] == "shared_name" and "dup" in c["message"]
+            c for c in page["checks"] if c["code"] == "shared_name" and "dup" in c["message"]
         )
         assert len(note["message"]) <= skillm.DOCTOR_MESSAGE_MAX + len(" [cut]")
         assert note["message"].endswith("[cut]")
@@ -1283,13 +1224,9 @@ class TestBrokenLinkRemovalIsChecked:
         monkeypatch.chdir(link.parent)
         looked: list[str] = []
         real = skillm._is_broken_link
-        monkeypatch.setattr(
-            skillm, "_is_broken_link", lambda e: looked.append(str(e)) or real(e)
-        )
+        monkeypatch.setattr(skillm, "_is_broken_link", lambda e: looked.append(str(e)) or real(e))
         for folder in ("ghost", "./ghost", f"{link}\x00", "\x00"):
-            _, result = served.post(
-                "/api/uninstall", {"name": "ghost", "folder": folder}
-            )
+            _, result = served.post("/api/uninstall", {"name": "ghost", "folder": folder})
             assert result["status"] == "refused", (folder, result)
             assert "absolute path" in result["message"]
         assert not looked and os.path.lexists(link)
@@ -1300,23 +1237,15 @@ class TestBrokenLinkRemovalIsChecked:
         link = break_link(spec_home)
         answers = iter([True, False])  # broken when looked up, fine one look later
         monkeypatch.setattr(skillm, "_is_broken_link", lambda e: next(answers))
-        _, result = served.post(
-            "/api/uninstall", {"name": "ghost", "folder": str(link)}
-        )
-        assert (
-            result["status"] == "refused" and "not a broken link" in result["message"]
-        )
+        _, result = served.post("/api/uninstall", {"name": "ghost", "folder": str(link)})
+        assert result["status"] == "refused" and "not a broken link" in result["message"]
         assert os.path.lexists(link) and not log_of(spec_home, "ghost", "uninstall")
 
-    def test_a_target_that_appears_keeps_the_link(
-        self, served: Client, spec_home: HomeEnv
-    ) -> None:
+    def test_a_target_that_appears_keeps_the_link(self, served: Client, spec_home: HomeEnv) -> None:
         link = break_link(spec_home)
         (spec_home.home / "nowhere").mkdir()
         (spec_home.home / "nowhere" / "ghost").mkdir()
-        _, result = served.post(
-            "/api/uninstall", {"name": "ghost", "folder": str(link)}
-        )
+        _, result = served.post("/api/uninstall", {"name": "ghost", "folder": str(link)})
         assert result["status"] == "refused" and os.path.lexists(link)
 
 
@@ -1330,9 +1259,7 @@ class TestShelfLinkRemovalReleasesTheCopy:
         before = health(served)
         assert checks(before, "vetted_missing")
         link = next(c for c in checks(before, "broken_link") if "shelf" in c["message"])
-        _, result = served.post(
-            "/api/uninstall", {"name": "zeta", "folder": link["folder"]}
-        )
+        _, result = served.post("/api/uninstall", {"name": "zeta", "folder": link["folder"]})
         assert result["status"] == "done", result
         entry = lock_entry("zeta")
         assert entry is not None and entry.vetted is None  # R9a
@@ -1350,12 +1277,8 @@ class TestShelfLinkRemovalReleasesTheCopy:
         assert isinstance(state, skillm.ShelfState)
         state.entries.clear()
         skillm.save_shelf_state(state)
-        link = next(
-            c for c in checks(health(served), "broken_link") if "shelf" in c["message"]
-        )
-        _, result = served.post(
-            "/api/uninstall", {"name": "zeta", "folder": link["folder"]}
-        )
+        link = next(c for c in checks(health(served), "broken_link") if "shelf" in c["message"])
+        _, result = served.post("/api/uninstall", {"name": "zeta", "folder": link["folder"]})
         assert result["status"] == "done", result
         entry = lock_entry("zeta")
         assert entry is not None and entry.vetted is None
@@ -1380,9 +1303,7 @@ class TestPathNamesTheShelvingCommand:
         ]
         assert "skillm shelve zeta --shelf web --from=lib" in error.message
 
-    def test_an_installed_one_still_gets_install(
-        self, spec_home: HomeEnv, gate: Gate
-    ) -> None:
+    def test_an_installed_one_still_gets_install(self, spec_home: HomeEnv, gate: Gate) -> None:
         vetted_row(spec_home, "zeta")
         tamper(spec_home, "zeta")
         error = skillm.lookup_path("zeta")
@@ -1397,9 +1318,7 @@ class TestInvisibleCharactersShowAsCodePoints:
         start = page.index("const INVISIBLE")
         return page[start : page.index("function el(tag, cls, text)")]
 
-    def test_the_page_escapes_every_format_character_it_shows(
-        self, served: Client
-    ) -> None:
+    def test_the_page_escapes_every_format_character_it_shows(self, served: Client) -> None:
         code = self.served_function(served)
         assert "textContent = showable(String(text))" not in code
         page = served.call("GET", "/")[2].decode()
@@ -1407,13 +1326,10 @@ class TestInvisibleCharactersShowAsCodePoints:
         assert "status.textContent = showable(" in page
 
     @pytest.mark.skipif(shutil.which("node") is None, reason="no node to run it")
-    def test_the_served_function_marks_bidi_and_joiner_characters(
-        self, served: Client
-    ) -> None:
+    def test_the_served_function_marks_bidi_and_joiner_characters(self, served: Client) -> None:
         code = self.served_function(served)
         script = (
-            code
-            + "process.stdout.write(JSON.stringify([showable('a\\u202eb\\u200dc'), "
+            code + "process.stdout.write(JSON.stringify([showable('a\\u202eb\\u200dc'), "
             "showable('plain text'), showable('\\u00e9\\u0627')]));"
         )
         out = subprocess.run(

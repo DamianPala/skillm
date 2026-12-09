@@ -199,9 +199,7 @@ class TestHomeShort:
 
 class TestEstimateTokens:
     def test_basic(self, tmp_path, skills_env):
-        skill_dir = make_skill(
-            tmp_path / "t", name="test-skill", description="A short description"
-        )
+        skill_dir = make_skill(tmp_path / "t", name="test-skill", description="A short description")
         s = skillm.find_skill(skill_dir)
         assert s is not None
         idle, active = skillm.estimate_tokens(s)
@@ -251,9 +249,7 @@ class TestFindSkill:
     def test_name_falls_back_to_dirname(self, tmp_path, skills_env):
         skill_dir = tmp_path / "dirname-skill"
         skill_dir.mkdir()
-        (skill_dir / "SKILL.md").write_text(
-            '---\ndescription: "test"\n---\n', encoding="utf-8"
-        )
+        (skill_dir / "SKILL.md").write_text('---\ndescription: "test"\n---\n', encoding="utf-8")
         s = skillm.find_skill(skill_dir)
         assert s is not None
         assert s.name == "dirname-skill"
@@ -366,9 +362,7 @@ class TestScanAll:
         # pack2 has a longer SKILL.md so it wins
         p2 = sd / "pack2" / "dupe"
         p2.mkdir(parents=True)
-        (p2 / "SKILL.md").write_text(
-            '---\nname: dupe\ndescription: "longer"\n---\n' + "A" * 500
-        )
+        (p2 / "SKILL.md").write_text('---\nname: dupe\ndescription: "longer"\n---\n' + "A" * 500)
 
         result = skillm.scan_all()
         dupes = [s for s in result if s.name == "dupe"]
@@ -778,9 +772,7 @@ class TestCmdDoctor:
         sd = skills_env["skills_dir"]
         s = sd / "no-name"
         s.mkdir()
-        (s / "SKILL.md").write_text(
-            '---\ndescription: "has desc"\n---\n', encoding="utf-8"
-        )
+        (s / "SKILL.md").write_text('---\ndescription: "has desc"\n---\n', encoding="utf-8")
 
         ret = self._run_doctor(skills_env)
         assert ret == 1

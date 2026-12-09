@@ -131,9 +131,7 @@ class _Seam:
     def __setattr__(self, name: str, value: Any) -> None:
         holders = [m for m in modules() if name in vars(m)]
         if not holders:
-            raise AttributeError(
-                f"no loaded skillm module binds {name!r}; nothing to patch"
-            )
+            raise AttributeError(f"no loaded skillm module binds {name!r}; nothing to patch")
         for module in holders:
             setattr(module, name, value)
         _census(name, len(holders))

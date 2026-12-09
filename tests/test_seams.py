@@ -28,13 +28,9 @@ def _imports(path: Path) -> list[tuple[int, str]]:
             module = ".".join(base_parts)
             imports.append((node.lineno, module))
             if not node.module:
-                imports.extend(
-                    (node.lineno, f"{module}.{alias.name}") for alias in node.names
-                )
+                imports.extend((node.lineno, f"{module}.{alias.name}") for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module == "skillm":
-            imports.extend(
-                (node.lineno, f"skillm.{alias.name}") for alias in node.names
-            )
+            imports.extend((node.lineno, f"skillm.{alias.name}") for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             imports.append((node.lineno, node.module))
     return imports
@@ -88,8 +84,7 @@ def _record_from_import(
                 module_aliases[alias.asname or alias.name] = "importlib.metadata"
     elif node.module == "importlib.metadata":
         function_aliases.update(
-            (alias.asname or alias.name, f"importlib.metadata.{alias.name}")
-            for alias in node.names
+            (alias.asname or alias.name, f"importlib.metadata.{alias.name}") for alias in node.names
         )
 
 
@@ -157,13 +152,9 @@ def test_package_modules_and_functions_stay_within_size_limits() -> None:
         tree = ast.parse(source)
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                start = min(
-                    (item.lineno for item in node.decorator_list), default=node.lineno
-                )
+                start = min((item.lineno for item in node.decorator_list), default=node.lineno)
                 size = (node.end_lineno or start) - start + 1
-                assert size <= 100, (
-                    f"{path.relative_to(PACKAGE)}:{node.name} has {size} lines"
-                )
+                assert size <= 100, f"{path.relative_to(PACKAGE)}:{node.name} has {size} lines"
 
 
 def test_no_module_level_importlib_metadata_call() -> None:

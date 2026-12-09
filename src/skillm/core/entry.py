@@ -61,16 +61,12 @@ class Root(click.Group):
 
     def run(self, argv: Sequence[str]) -> int:
         before_separator = argv[: argv.index("--")] if "--" in argv else argv
-        set_run_context(
-            RunContext(json_output="--json" in before_separator, argv=tuple(argv))
-        )
+        set_run_context(RunContext(json_output="--json" in before_separator, argv=tuple(argv)))
         try:
             if instruction := os.environ.get("_SKILLM_COMPLETE"):
                 from click.shell_completion import shell_complete
 
-                return shell_complete(
-                    self, {}, "skillm", "_SKILLM_COMPLETE", instruction
-                )
+                return shell_complete(self, {}, "skillm", "_SKILLM_COMPLETE", instruction)
             with self.make_context("skillm", rewrite_confirm_ids(argv)) as ctx:
                 code = self.invoke(ctx)
             sys.stdout.flush()

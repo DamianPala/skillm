@@ -305,9 +305,7 @@ class UsageCache:
     def save(self) -> None:
         """Write the cache when it changed, owner-only and atomically; a skillm
         folder that is a link, or a write that fails, leaves the cache unwritten."""
-        if self.path is None or not (
-            self._stored or self._kept.keys() != self._old.keys()
-        ):
+        if self.path is None or not (self._stored or self._kept.keys() != self._old.keys()):
             return
         document = {"version": USAGE_CACHE_VERSION, "files": self._kept}
         try:
@@ -444,9 +442,7 @@ def _claude_wanted(raw: str) -> bool:
     a Skill tool call, a path ending in SKILL.md, or, in a user line, a command."""
     if '"Skill"' in raw or "SKILL.md" in raw:
         return True
-    return '"user"' in raw and (
-        "command-name" in raw or bool(CC_PLAIN_COMMAND_LINE_RE.search(raw))
-    )
+    return '"user"' in raw and ("command-name" in raw or bool(CC_PLAIN_COMMAND_LINE_RE.search(raw)))
 
 
 def _read_claude_transcript(path: Path, modified: datetime) -> _FileRead | None:
@@ -562,9 +558,7 @@ def _codex_user_texts(payload: dict) -> list[str]:
         elif isinstance(content, list):
             texts += [b.get(CX_TEXT_KEY) for b in content if isinstance(b, dict)]
     return [
-        t
-        for t in texts
-        if isinstance(t, str) and not t.lstrip().startswith(CX_INJECTED_PREFIXES)
+        t for t in texts if isinstance(t, str) and not t.lstrip().startswith(CX_INJECTED_PREFIXES)
     ]
 
 
@@ -696,15 +690,10 @@ def usage_counts(
     return result
 
 
-def usage_state(
-    last_used: datetime | None, installed_at: datetime | None, now: datetime
-) -> str:
+def usage_state(last_used: datetime | None, installed_at: datetime | None, now: datetime) -> str:
     """The R24 state: new, active, dormant or unused (D17, D69)."""
     day = 86400
-    if (
-        installed_at
-        and (_aware(now) - _aware(installed_at)).total_seconds() < NEW_DAYS * day
-    ):
+    if installed_at and (_aware(now) - _aware(installed_at)).total_seconds() < NEW_DAYS * day:
         return "new"
     if last_used is None:
         return "unused"

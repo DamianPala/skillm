@@ -37,9 +37,7 @@ class TestClaudeTranscripts:
         names = {u.skill for u in data.uses if u.harness == "claude"}
         assert names == {"alpha", "beta", "gamma", "delta", "epsilon"}
 
-    def test_a_shelf_call_counts_the_argument_not_the_shelf(
-        self, usage_home: HomeEnv
-    ) -> None:
+    def test_a_shelf_call_counts_the_argument_not_the_shelf(self, usage_home: HomeEnv) -> None:
         data = skillm.usage_collect()
         assert not [u for u in data.uses if u.skill.startswith("shelf-")]
 
@@ -54,9 +52,7 @@ class TestClaudeTranscripts:
         assert data.stats.bad_lines == 3
         assert data.stats.skipped == 0
 
-    def test_unreadable_transcript_is_skipped_and_counted(
-        self, usage_home: HomeEnv
-    ) -> None:
+    def test_unreadable_transcript_is_skipped_and_counted(self, usage_home: HomeEnv) -> None:
         if os.geteuid() == 0:
             pytest.skip("root reads everything")
         path = usage_home.home / ".claude" / "projects" / "proj" / "session-b.jsonl"
@@ -69,17 +65,13 @@ class TestClaudeTranscripts:
         assert data.stats.claude_read == 1
         assert counts["alpha"].claude == 1
 
-    def test_subagent_transcripts_fold_into_the_parent_session(
-        self, bare_home: HomeEnv
-    ) -> None:
+    def test_subagent_transcripts_fold_into_the_parent_session(self, bare_home: HomeEnv) -> None:
         proj = bare_home.home / ".claude" / "projects" / "p"
         call = {
             "type": "assistant",
             "sessionId": "sid-1",
             "message": {
-                "content": [
-                    {"type": "tool_use", "name": "Skill", "input": {"skill": "alpha"}}
-                ]
+                "content": [{"type": "tool_use", "name": "Skill", "input": {"skill": "alpha"}}]
             },
         }
         sub = dict(call, isSidechain=True)
@@ -90,9 +82,7 @@ class TestClaudeTranscripts:
         assert data.stats.claude_read == 3
         assert counts["alpha"].claude == 1
 
-    def test_line_without_timestamp_takes_the_file_mtime(
-        self, bare_home: HomeEnv
-    ) -> None:
+    def test_line_without_timestamp_takes_the_file_mtime(self, bare_home: HomeEnv) -> None:
         path = usage_fixtures.write_lines(
             bare_home.home / ".claude" / "projects" / "p" / "s.jsonl",
             [
@@ -102,9 +92,7 @@ class TestClaudeTranscripts:
         )
         os.utime(path, (1_700_000_000, 1_700_000_000))
         _, counts = _count(bare_home, ["alpha"])
-        assert counts["alpha"].last_used == datetime.fromtimestamp(
-            1_700_000_000, tz=UTC
-        )
+        assert counts["alpha"].last_used == datetime.fromtimestamp(1_700_000_000, tz=UTC)
 
 
 class TestCodexSessions:
@@ -114,9 +102,7 @@ class TestCodexSessions:
         assert counts["beta"].codex == 1  # $beta in a user message, twice, once
         assert counts["delta"].codex == 0  # only in the injected instructions
 
-    def test_catalog_sweep_counts_no_read_but_keeps_a_mention(
-        self, usage_home: HomeEnv
-    ) -> None:
+    def test_catalog_sweep_counts_no_read_but_keeps_a_mention(self, usage_home: HomeEnv) -> None:
         data, counts = _count(usage_home, NAMES + ["skill-03"])
         assert counts["skill-03"].uses == 0
         assert counts["epsilon"].codex == 1  # the owner's own $epsilon
@@ -198,9 +184,7 @@ class TestCodexSessions:
 
 
 class TestSpecHome:
-    def test_one_use_in_each_harness_and_one_compressed_session(
-        self, spec_home: HomeEnv
-    ) -> None:
+    def test_one_use_in_each_harness_and_one_compressed_session(self, spec_home: HomeEnv) -> None:
         data, counts = _count(spec_home, ["alpha", "beta"])
         assert (counts["alpha"].claude, counts["alpha"].codex) == (1, 1)
         assert counts["beta"].uses == 0
@@ -226,9 +210,7 @@ class TestStreaming:
 
 class TestCounts:
     def _use(self, skill: str, session: str, day: int, harness: str = "claude"):
-        return skillm.SkillUse(
-            skill, harness, session, datetime(2026, 12, day, tzinfo=UTC)
-        )
+        return skillm.SkillUse(skill, harness, session, datetime(2026, 12, day, tzinfo=UTC))
 
     def test_aliases_and_one_count_per_session(self) -> None:
         uses = [
@@ -251,11 +233,7 @@ class TestState:
 
     def state(self, used_days: float | None, installed_days: float | None) -> str:
         last = None if used_days is None else self.NOW - timedelta(days=used_days)
-        inst = (
-            None
-            if installed_days is None
-            else self.NOW - timedelta(days=installed_days)
-        )
+        inst = None if installed_days is None else self.NOW - timedelta(days=installed_days)
         return skillm.usage_state(last, inst, self.NOW)
 
     def test_new_wins_under_seven_days(self) -> None:

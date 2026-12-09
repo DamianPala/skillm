@@ -172,9 +172,7 @@ class TestIdempotence:
         assert calls and calls[0][1] == "alpha" and calls[0][0] != "alpha"
 
     def test_a_real_folder_is_left_alone_with_a_warning(self, spec_home: HomeEnv):
-        real = write_skill(
-            spec_home.home / ".agents" / "skills" / "alpha", "alpha", "x"
-        )
+        real = write_skill(spec_home.home / ".agents" / "skills" / "alpha", "alpha", "x")
         result = spec_home.run("install", "alpha")
         assert result.returncode == 0, result.stderr
         assert not real.is_symlink()
@@ -273,13 +271,10 @@ class TestSeveralNames:
         error = last_stderr_object(result.stderr)["error"]
         assert error["kind"] == "not_found"
         assert (
-            error["message"]
-            == "'no-such-skill-xyz' not found. Run 'skillm list' to see available."
+            error["message"] == "'no-such-skill-xyz' not found. Run 'skillm list' to see available."
         )
 
-    def test_one_failure_fails_the_call_the_others_are_installed(
-        self, spec_home: HomeEnv
-    ):
+    def test_one_failure_fails_the_call_the_others_are_installed(self, spec_home: HomeEnv):
         result = spec_home.run("install", "gamma", "no-such-skill-xyz", "alpha")
         assert result.returncode == 1
         assert (spec_home.home / ".agents" / "skills" / "gamma").is_symlink()
@@ -304,9 +299,7 @@ class TestSeveralNames:
 
 
 class TestSharedNames:
-    def test_a_shared_name_is_skipped_and_the_candidates_listed(
-        self, spec_home: HomeEnv
-    ):
+    def test_a_shared_name_is_skipped_and_the_candidates_listed(self, spec_home: HomeEnv):
         result = spec_home.run("install", "beta")
         assert result.returncode == 1
         error = last_stderr_object(result.stderr)["error"]
@@ -356,9 +349,7 @@ class TestOutput:
             assert "conforming" not in entries[name]
             assert entries[name]["effects"] == "idempotent"
 
-    def test_a_failed_call_prints_the_error_as_the_last_stderr_line(
-        self, spec_home: HomeEnv
-    ):
+    def test_a_failed_call_prints_the_error_as_the_last_stderr_line(self, spec_home: HomeEnv):
         result = spec_home.run("install", "nope")
         assert result.returncode == 1
         assert "error" in last_stderr_object(result.stderr)
@@ -468,9 +459,7 @@ class TestActionLog:
 
 
 class TestRemoveSeesProjectInstalls:
-    def test_install_in_project_a_remove_from_project_b_is_refused(
-        self, spec_home: HomeEnv
-    ):
+    def test_install_in_project_a_remove_from_project_b_is_refused(self, spec_home: HomeEnv):
         project_a = _project(spec_home, "proj-a")
         project_b = _project(spec_home, "proj-b")
         installed = spec_home.run("install", "--project", "alpha", cwd=project_a)
@@ -510,23 +499,19 @@ class TestSeam:
         monkeypatch.setattr(skillm, "scan_gate", gate)
         skill = skillm.resolve_skill("delta", None)
         assert not isinstance(skill, skillm.CliError)
-        assert skillm.prepare_target(skill, skillm.TargetOptions(force=True)) == Path(
-            "/replaced"
-        )
+        assert skillm.prepare_target(skill, skillm.TargetOptions(force=True)) == Path("/replaced")
         assert seen == [("delta", True)]
 
-    def test_install_into_folders_links_directly(
-        self, spec_home: HomeEnv, tmp_path: Path
-    ):
+    def test_install_into_folders_links_directly(self, spec_home: HomeEnv, tmp_path: Path):
         folders = [tmp_path / "a", tmp_path / "b"]
         results = skillm.install_into_folders("alpha", _alpha(spec_home), folders)
         assert [r.status for r in results] == [skillm.LINK_INSTALLED] * 2
         again = skillm.install_into_folders("alpha", _alpha(spec_home), folders)
         assert [r.status for r in again] == [skillm.LINK_ALREADY] * 2
         assert (
-            skillm.install_into_folders(
-                "alpha", _alpha(spec_home), [tmp_path / "c"], dry_run=True
-            )[0].status
+            skillm.install_into_folders("alpha", _alpha(spec_home), [tmp_path / "c"], dry_run=True)[
+                0
+            ].status
             == skillm.LINK_WOULD_INSTALL
         )
         assert not (tmp_path / "c").exists()
@@ -559,9 +544,7 @@ class TestUninstall:
         assert not (spec_home.home / ".agents" / "skills" / "gamma").exists()
 
     def test_a_real_folder_is_warned_about_and_kept(self, spec_home: HomeEnv):
-        real = write_skill(
-            spec_home.home / ".agents" / "skills" / "alpha", "alpha", "x"
-        )
+        real = write_skill(spec_home.home / ".agents" / "skills" / "alpha", "alpha", "x")
         result = spec_home.run("uninstall", "alpha")
         assert result.returncode == 0
         assert real.is_dir() and not real.is_symlink()
@@ -601,9 +584,7 @@ class TestUninstall:
         spec_home.run("install", "alpha")
         result = spec_home.run("uninstall", "--project", "alpha")
         assert result.returncode == 1
-        assert last_stderr_object(result.stderr)["error"]["kind"] == (
-            "precondition_failed"
-        )
+        assert last_stderr_object(result.stderr)["error"]["kind"] == ("precondition_failed")
         assert (spec_home.home / ".agents" / "skills" / "alpha").is_symlink()
 
     def test_agent_removes_the_link_made_with_agent(self, spec_home: HomeEnv):
@@ -617,9 +598,7 @@ class TestUninstall:
         assert not os.path.lexists(cursor)
 
     @pytest.mark.parametrize("agent", ["codex", "claude-code"])
-    def test_uninstall_agent_takes_the_install_choices(
-        self, spec_home: HomeEnv, agent: str
-    ):
+    def test_uninstall_agent_takes_the_install_choices(self, spec_home: HomeEnv, agent: str):
         assert spec_home.run("uninstall", "--agent", agent, "alpha").returncode == 2
 
     def test_the_codex_folder_is_not_touched(self, spec_home: HomeEnv):
@@ -635,7 +614,5 @@ class TestUninstall:
         assert result.returncode == 2
         assert (spec_home.home / ".agents" / "skills" / "alpha").is_symlink()
 
-    def test_the_global_scope_has_install_folders_even_when_empty(
-        self, bare_home: HomeEnv
-    ):
+    def test_the_global_scope_has_install_folders_even_when_empty(self, bare_home: HomeEnv):
         assert bare_home.run("uninstall", "alpha").returncode == 0

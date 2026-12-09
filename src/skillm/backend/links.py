@@ -130,9 +130,7 @@ def _shared_name_error(name: str, matches: list[Skill]) -> CliError:
             f"--from {skill_repo_name(s)}  ({s.origin}, ~{active} active "
             f"tokens, {home_short(s.path)})"
         )
-        candidates.append(
-            {"from": skill_repo_name(s), "origin": s.origin, "path": str(s.path)}
-        )
+        candidates.append({"from": skill_repo_name(s), "origin": s.origin, "path": str(s.path)})
     return CliError(
         KIND_CONFLICT,
         f"'{name}' is shared by {len(matches)} skills, skipped. "
@@ -147,9 +145,7 @@ class TargetOptions:
     """What `prepare_target` and the scan gate need from the command line."""
 
     force: bool = False  # skip both scans (R10, R10b)
-    confirm: bool = (
-        False  # --confirm[=ID]: confirm a stored flagged result this run reuses
-    )
+    confirm: bool = False  # --confirm[=ID]: confirm a stored flagged result this run reuses
     confirm_id: str | None = None  # --confirm=ID: only the stored result with this id
     eu: bool = False  # --eu: the model scan goes to OpenRouter's EU endpoint (R10e)
     command: str = "install"  # the command a printed `--confirm --yes` repeats
@@ -309,9 +305,7 @@ class SkillResult:
         return data
 
 
-def _log_change(
-    action: str, skill: str, folder: Path, target: Path | str
-) -> str | None:
+def _log_change(action: str, skill: str, folder: Path, target: Path | str) -> str | None:
     """Append the R26a line; the problem text when it cannot be written."""
     try:
         append_action_log(action, skill, os.path.abspath(folder), target)
@@ -374,9 +368,7 @@ def _link_one(
         return LinkResult(folder, link, LINK_FAILED, problem)
     if not _is_link(link):
         return LinkResult(folder, link, LINK_COPIED, was)
-    return LinkResult(
-        folder, link, LINK_INSTALLED if old is None else LINK_REPLACED, was
-    )
+    return LinkResult(folder, link, LINK_INSTALLED if old is None else LINK_REPLACED, was)
 
 
 def install_into_folders(
@@ -407,9 +399,7 @@ def _link_text(link: Path) -> str:
         return str(link)
 
 
-def _unlink_one(
-    name: str, folder: Path, dry_run: bool, action: str = "uninstall"
-) -> LinkResult:
+def _unlink_one(name: str, folder: Path, dry_run: bool, action: str = "uninstall") -> LinkResult:
     link = folder / name
     if not os.path.lexists(link):
         return LinkResult(folder, link, LINK_ABSENT)
@@ -483,9 +473,7 @@ def _logged_install_folders() -> tuple[list[Path], list[str]]:
         records = read_action_log()
     except OSError as err:
         log_file = get_paths().action_log
-        return [], [
-            f"  cannot read the action log {home_short(log_file)}: {err.strerror}"
-        ]
+        return [], [f"  cannot read the action log {home_short(log_file)}: {err.strerror}"]
     folders: list[Path] = []
     for record in records:
         folder = record.get("folder")

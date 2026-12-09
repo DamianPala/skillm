@@ -221,7 +221,5 @@ def release_vetted_copies(name: str) -> list[str]:
             if entry.vetted is not None and key.partition("/")[2] == name
         ]
     except LockFileError as exc:
-        return [
-            f"warning: no vetted copy was dropped, the lock file is unusable: {exc}"
-        ]
+        return [f"warning: no vetted copy was dropped, the lock file is unusable: {exc}"]
     return [line for key in keys for line in _release_one(key)]

@@ -134,9 +134,7 @@ def _skill_priority(skill: Skill) -> tuple[int, int]:
 def _scan_all_raw() -> list[Skill]:
     """Scan the three roots of spec R1, no dedup: sources, rescued, library."""
     paths = get_paths()
-    return (
-        scan_tree(paths.sources) + scan_tree(paths.rescued) + scan_tree(paths.library)
-    )
+    return scan_tree(paths.sources) + scan_tree(paths.rescued) + scan_tree(paths.library)
 
 
 def _group_by_name(raw: list[Skill]) -> dict[str, list[Skill]]:
@@ -159,9 +157,7 @@ def mark_shadowed(raw: list[Skill]) -> list[Skill]:
         copies[0].shadowed = False
         for dup in copies[1:]:
             dup.shadowed = True
-            log.debug(
-                f"Duplicate '{dup.name}' at {dup.path}, shadowed by {copies[0].path}"
-            )
+            log.debug(f"Duplicate '{dup.name}' at {dup.path}, shadowed by {copies[0].path}")
     return raw
 
 
@@ -218,9 +214,7 @@ def library_repo_origin(skill: Skill) -> str | None:
 
 
 # `git@host:owner/repo.git`, the scp-like form of an ssh git URL.
-_SCP_LIKE = re.compile(
-    r"^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.-]*:[^\s-][^\s]*$"
-)
+_SCP_LIKE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.-]*:[^\s-][^\s]*$")
 
 
 def classify_source(source: str) -> tuple[str, str]:

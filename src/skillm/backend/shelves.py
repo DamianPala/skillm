@@ -151,9 +151,7 @@ def check_topic_name(topic: str, state: ShelfState) -> CliError | None:
         clash = "a skill has that name"
     elif shelf in _codex_system_skill_names():
         clash = "a Codex system skill has that name"
-    elif any(
-        os.path.lexists(f / shelf) for f in (paths.claude_skills, paths.shared_skills)
-    ):
+    elif any(os.path.lexists(f / shelf) for f in (paths.claude_skills, paths.shared_skills)):
         clash = "an install folder already holds something of that name"
     if clash is None:
         return None
@@ -185,9 +183,7 @@ def _check_request(req: ShelveRequest) -> CliError | None:
     return None
 
 
-def _with_entry(
-    state: ShelfState, name: str, folder: str, req: ShelveRequest
-) -> ShelfState:
+def _with_entry(state: ShelfState, name: str, folder: str, req: ShelveRequest) -> ShelfState:
     """The state after the request; an empty `--hint` or `--about` clears the value,
     none keeps the old one."""
     new = state.copy()
@@ -208,17 +204,13 @@ def _with_entry(
     return new
 
 
-def _folder_clash(
-    existing: ShelfEntry | None, name: str, target: Path
-) -> CliError | None:
+def _folder_clash(existing: ShelfEntry | None, name: str, target: Path) -> CliError | None:
     """R11b: one name never has two folders; an entry in a library clone and the
     vetted copy of the same skill from that clone count as one."""
     if existing is None or _same_folder(existing.folder, target):
         return None
     clone = _clone_of(_real(existing.folder))
-    if clone is not None and _same_folder(
-        str(get_paths().vetted / clone / name), target
-    ):
+    if clone is not None and _same_folder(str(get_paths().vetted / clone / name), target):
         return None
     return CliError(
         KIND_CONFLICT,
@@ -349,9 +341,7 @@ def _checked_request(req: ShelveRequest) -> tuple[ShelfState, Skill] | CliError:
     # The size depends on the names and hints, not on the folder; a vetted copy does
     # not exist before its scan, so the entry is counted from the folder it comes from.
     preview = _with_entry(state, skill.name, str(skill.path.resolve()), req)
-    problem = check_topic_name(req.topic, state) or check_shelf_sizes(
-        preview, [req.topic]
-    )
+    problem = check_topic_name(req.topic, state) or check_shelf_sizes(preview, [req.topic])
     return problem or (state, skill)
 
 
@@ -394,9 +384,7 @@ def _plan_shelve(
     )
 
 
-def shelve_skill(
-    req: ShelveRequest, *, dry_run: bool = False
-) -> ShelfChange | CliError:
+def shelve_skill(req: ShelveRequest, *, dry_run: bool = False) -> ShelfChange | CliError:
     """Put one skill on a topic shelf (R11, R11a to R11e, R14, R37, R38)."""
     checked = _checked_request(req)
     if isinstance(checked, CliError):
@@ -455,9 +443,7 @@ def unshelve_skill(
         )
     new_state = state.copy()
     del new_state.entries[name]
-    new_state.leads = {
-        t: v for t, v in new_state.leads.items() if t in new_state.topics()
-    }
+    new_state.leads = {t: v for t, v in new_state.leads.items() if t in new_state.topics()}
     change = ShelfChange(name, entry.topic, entry.folder, "unshelved")
     paths = get_paths()
     if dry_run:
@@ -468,9 +454,7 @@ def unshelve_skill(
     # The state goes last, so a run that stopped before it is repeated whole.
     try:
         change.shelves = write_shelves(new_state, {entry.topic})
-        change.uninstalled = uninstall_from_folders(
-            name, [paths.shelf_links], action="unshelve"
-        )
+        change.uninstalled = uninstall_from_folders(name, [paths.shelf_links], action="unshelve")
         problem = _shelve_failure(change)
         if problem:
             return problem
@@ -482,9 +466,7 @@ def unshelve_skill(
     return change
 
 
-def take_off_shelf(
-    name: str, target: Path, dry_run: bool
-) -> ShelfChange | CliError | None:
+def take_off_shelf(name: str, target: Path, dry_run: bool) -> ShelfChange | CliError | None:
     """R11d: a global install of a shelved skill first takes it off its shelf, so a
     skill has one tier; the unshelve made, None when it was on no shelf. A shelf
     entry from another folder is a conflict."""
@@ -555,14 +537,10 @@ def regenerate_shelves(moves: list[tuple[Path, Path]], *, moved_now: bool) -> bo
     state = load_shelf_state()
     if isinstance(state, CliError):
         if moved_now:
-            log.error(
-                f"Layout migration could not regenerate the shelves: {state.message}"
-            )
+            log.error(f"Layout migration could not regenerate the shelves: {state.message}")
         return not moved_now
     moved = _moved_entries(state, moves)
-    if not state.entries or (
-        not moved_now and moved == state and not shelves_out_of_date(state)
-    ):
+    if not state.entries or (not moved_now and moved == state and not shelves_out_of_date(state)):
         return True
     try:
         if moved != state:

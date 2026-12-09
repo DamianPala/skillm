@@ -16,9 +16,7 @@ import pytest
 from conftest import HomeEnv, write_skill
 from test_dashboard import Client, cli, running
 
-needs_node = pytest.mark.skipif(
-    shutil.which("node") is None, reason="no node to run it"
-)
+needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="no node to run it")
 
 FAKE_DOM = r"""
 class Text { constructor(t) { this.isText = true; this.text = String(t); } }
@@ -173,9 +171,7 @@ class TestDescriptionCutAndExpand:
         )
         description = LONG
         before, after, closed = seen["before"], seen["after"], seen["closed"]
-        assert (
-            before["tag"] == "BUTTON" and before["type"] == "button"
-        )  # keyboard reachable
+        assert before["tag"] == "BUTTON" and before["type"] == "button"  # keyboard reachable
         assert before["expanded"] == "false"
         assert before["line"].endswith("\u2026") and "wordy" not in before["line"]
         assert description not in before["text"] and str(folder) not in before["text"]
@@ -185,9 +181,7 @@ class TestDescriptionCutAndExpand:
         assert closed["expanded"] == "false" and str(folder) not in closed["text"]
 
     @needs_node
-    def test_the_cut_keeps_short_text_and_folds_line_breaks(
-        self, served: Client
-    ) -> None:
+    def test_the_cut_keeps_short_text_and_folds_line_breaks(self, served: Client) -> None:
         seen = run_page(
             served,
             fixture_of(served),
@@ -219,10 +213,7 @@ class TestShelvesTable:
         self.shelved(spec_home)
         fixture = fixture_of(served)
         topics = fixture["/api/data"]["topics"]
-        assert (
-            topics[0]["names"] == sorted(topics[0]["names"])
-            and len(topics[0]["names"]) == 7
-        )
+        assert topics[0]["names"] == sorted(topics[0]["names"]) and len(topics[0]["names"]) == 7
         dense = {
             "topic": "dense",
             "skills": 9,
@@ -262,9 +253,7 @@ class TestShelvesTable:
             by_name = {r[0]: r for r in rows[1:]}
             assert by_name["shelf-dense"][2:] == ["100 of 1024", "990 of 1024"]
             assert by_name["shelf-web"][1].startswith("tiny, umber")
-            assert tab_seen["warn"] == [
-                "990 of 1024"
-            ]  # over 90 % of the limit (Codex form)
+            assert tab_seen["warn"] == ["990 of 1024"]  # over 90 % of the limit (Codex form)
             assert tab_seen["before"] is True and tab_seen["header"] == 0
 
     @needs_node
@@ -413,9 +402,7 @@ class TestListingLines:
     ]
 
     @needs_node
-    def test_three_lines_with_bar_split_budget_and_a_missing_log_r24c(
-        self, served: Client
-    ) -> None:
+    def test_three_lines_with_bar_split_budget_and_a_missing_log_r24c(self, served: Client) -> None:
         fixture = fixture_of(served)
         fixture["/api/data"]["listing"] = {"lines": self.LINES, "note": None}
         seen = run_page(
@@ -433,9 +420,7 @@ class TestListingLines:
             """,
         )
         claude, codex, agy = seen
-        assert (
-            claude["name"] == "Claude Code" and claude["bar"] == 4
-        )  # three parts + marker
+        assert claude["name"] == "Claude Code" and claude["bar"] == 4  # three parts + marker
         assert claude["fig"] == "~7\u00a0000 / ~7\u00a0500 \u00b7 93 %"
         assert "warnings" in claude["figClass"]
         assert "installed 2 skills ~300" in claude["det"]
@@ -443,9 +428,7 @@ class TestListingLines:
         assert "not managed by skillm 7 skills ~600" in claude["det"]
         assert "entries past it get cut" in claude["sub"]
         assert "Refresh" in claude["sub"] and "10 entries" in claude["sub"]
-        assert (
-            codex["fig"] == "~1\u00a0000" and codex["bar"] == 3
-        )  # same parts, no marker
+        assert codex["fig"] == "~1\u00a0000" and codex["bar"] == 3  # same parts, no marker
         assert "installed 2 skills ~300" in codex["det"]
         assert "shelves 1 skill ~100" in codex["det"]
         assert "yours" not in codex["det"]
@@ -548,14 +531,10 @@ class TestHealthGroups:
             """,
         )
         links, vetted = seen["first"]
-        assert (
-            links["head"].startswith("problemLinks") and "7 problems" in links["head"]
-        )
+        assert links["head"].startswith("problemLinks") and "7 problems" in links["head"]
         assert links["items"] == 5 and links["more"] == ["show all 7"]
         assert vetted["items"] == 3 and vetted["more"] == []
-        assert seen["open"][0]["items"] == 7 and seen["open"][0]["more"] == [
-            "show fewer"
-        ]
+        assert seen["open"][0]["items"] == 7 and seen["open"][0]["more"] == ["show fewer"]
         assert seen["again"][0]["items"] == 5
         assert seen["pass"] == {"open": False, "summary": "Passing checks (6)"}
         assert seen["count"] == "10 problems"
@@ -594,9 +573,7 @@ class TestSkillsTab:
         order = [t for t in first["tiers"] if t != "blocked"]
         assert order == sorted(order, key=["installed", "shelved", "library"].index)
         assert first["tiers"][0] == "installed" and "shelved" in first["tiers"]
-        installed = [
-            n for n, t in zip(first["names"], first["tiers"]) if t == "installed"
-        ]
+        installed = [n for n, t in zip(first["names"], first["tiers"]) if t == "installed"]
         assert installed == sorted(installed)
         assert first["counter"] == f"{len(first['names'])} of {len(first['names'])}"
         assert first["count"] == str(len(first["names"]))
@@ -607,9 +584,7 @@ class TestSkillsTab:
             key=lambda r: (-r["active_tokens"], r["name"].lower()),
         )
         assert seen["byTokens"] == [r["name"] for r in by_active]
-        assert (
-            len({r["active_tokens"] for r in by_active}) > 1
-        )  # the order is not a tie
+        assert len({r["active_tokens"] for r in by_active}) > 1  # the order is not a tie
 
 
 class TestTabCounts:
@@ -688,9 +663,7 @@ class TestHeaderAfterAChangeElsewhere:
     ) -> None:
         before, after = self.snapshots(served, spec_home)
         before["/api/health"] = health_fixture(links=1, vetted=0)
-        before["/api/health"]["controls"] = [
-            {"kind": "uninstall", "name": "s0", "folder": "/h/0"}
-        ]
+        before["/api/health"]["controls"] = [{"kind": "uninstall", "name": "s0", "folder": "/h/0"}]
         seen = run_page(
             served,
             before,

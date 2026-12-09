@@ -177,9 +177,7 @@ def _update_config_allowed(key: str) -> bool:
 def _check_update_config(clone: Path, deadline: _Deadline) -> None:
     """Refuse a clone whose own git config holds a key a plain clone does not have, so
     nothing `fetch` or `reset --hard` would act on can come from it (R31)."""
-    listing = _git_out(
-        clone, ("config", "--local", "--list", "-z", "--no-includes"), deadline
-    )
+    listing = _git_out(clone, ("config", "--local", "--list", "-z", "--no-includes"), deadline)
     for record in listing.split(b"\0"):
         key = record.split(b"\n", 1)[0].decode("utf-8", "replace")
         if key and not _update_config_allowed(key):
@@ -360,9 +358,7 @@ def _survey_skill(clone: CloneUpdate, name: str, record: VettedRecord) -> SkillU
     if skill is None:
         return SkillUpdate(name, SKILL_GONE, notes=["not in the clone's files"])
     try:
-        changed, files, fingerprint = _compare_vetted(
-            clone.name, skill, record, clone.upstream
-        )
+        changed, files, fingerprint = _compare_vetted(clone.name, skill, record, clone.upstream)
     except (CopyError, SkillHashError, OSError) as exc:
         note = f"cannot compare with the upstream files yet: {scanner_text(str(exc))}"
         return SkillUpdate(name, SKILL_UNKNOWN, notes=[note])
@@ -456,10 +452,7 @@ def _update_yes(clones: list[CloneUpdate], opts: TargetOptions) -> None:
     those without a reusable stored result cost a paid call; without `--yes` nothing
     moves (raises `confirmation_required`)."""
     changed = [
-        (c, s)
-        for c in clones
-        for s in c.skills
-        if s.status in (SKILL_CHANGED, SKILL_UNKNOWN)
+        (c, s) for c in clones for s in c.skills if s.status in (SKILL_CHANGED, SKILL_UNKNOWN)
     ]
     if not changed:
         return
@@ -470,8 +463,7 @@ def _update_yes(clones: list[CloneUpdate], opts: TargetOptions) -> None:
     ]
     paid = sum(1 for _, s in changed if s.paid)
     note = (
-        f"{paid} of {len(changed)} skill(s) need a paid model scan "
-        "(OpenRouter, the owner's key)"
+        f"{paid} of {len(changed)} skill(s) need a paid model scan (OpenRouter, the owner's key)"
         if not opts.force
         else "--force: no scan, the new files are taken as they are"
     )

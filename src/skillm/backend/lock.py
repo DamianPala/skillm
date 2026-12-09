@@ -308,9 +308,7 @@ def _read_lock_bytes(path: Path) -> bytes | None:
     except FileNotFoundError:
         return None
     except OSError as exc:
-        raise LockFileError(
-            f"cannot open the lock file {path} (a link is refused): {exc}"
-        ) from exc
+        raise LockFileError(f"cannot open the lock file {path} (a link is refused): {exc}") from exc
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -519,10 +517,7 @@ def model_scan_reusable(
         return False
     if record.verdict == "pass":
         return True
-    return (
-        record.prompt_hash == prompt_hash
-        and record.skilljudge_version == skilljudge_version
-    )
+    return record.prompt_hash == prompt_hash and record.skilljudge_version == skilljudge_version
 
 
 def model_scan_cleared(record: ModelScanRecord | None) -> bool:

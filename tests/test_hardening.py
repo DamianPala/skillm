@@ -28,9 +28,7 @@ class TestToolsByAbsolutePath:
     def test_a_missing_curl_is_an_error_not_a_crash(
         self, no_tools: HomeEnv, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(
-            skillm, "check_download_host", lambda url: (["93.1.2.3"], "")
-        )
+        monkeypatch.setattr(skillm, "check_download_host", lambda url: (["93.1.2.3"], ""))
         text, error = skillm.fetch_url_text("https://example.com/a.md")
         assert text is None and error == "curl was not found in PATH"
         assert skillm._add_url("https://example.com/a.md") == 1
@@ -41,14 +39,10 @@ class TestToolsByAbsolutePath:
         stub = bare_home.bin_dir / "curl"
         stub.write_text("#!/bin/sh\nexit 0\n")
         stub.chmod(0o755)
-        monkeypatch.setattr(
-            skillm, "check_download_host", lambda url: (["93.1.2.3"], "")
-        )
+        monkeypatch.setattr(skillm, "check_download_host", lambda url: (["93.1.2.3"], ""))
         seen: list[list[str]] = []
 
-        def fake_run(
-            cmd: list[str], **kw: object
-        ) -> subprocess.CompletedProcess[bytes]:
+        def fake_run(cmd: list[str], **kw: object) -> subprocess.CompletedProcess[bytes]:
             seen.append(cmd)
             return subprocess.CompletedProcess(
                 cmd, 0, b"---\nname: s\n---\n", b"\nSKILLM-STATUS 200 \n"
@@ -58,9 +52,7 @@ class TestToolsByAbsolutePath:
         assert skillm.fetch_url_text("https://example.com/a.md")[1] == ""
         assert seen[0][0] == str(stub) and os.path.isabs(seen[0][0])
 
-    def test_a_missing_git_is_an_error_not_a_crash(
-        self, no_tools: HomeEnv, tmp_path: Path
-    ) -> None:
+    def test_a_missing_git_is_an_error_not_a_crash(self, no_tools: HomeEnv, tmp_path: Path) -> None:
         ok, error = skillm.fetch_git_clone("https://example.com/r.git", tmp_path / "t")
         assert not ok and error == "git was not found in PATH"
         ok, error = skillm.fetch_git_update(tmp_path)

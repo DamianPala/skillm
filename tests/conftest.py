@@ -207,12 +207,8 @@ def _zstd_compress(data: bytes) -> bytes:
     except ImportError:
         exe = shutil.which("zstd")
         if exe is None:
-            pytest.skip(
-                "no zstd support (Python 3.14 or the zstd tool) for the Codex session"
-            )
-        return subprocess.run(
-            [exe, "-q", "-c"], input=data, check=True, capture_output=True
-        ).stdout
+            pytest.skip("no zstd support (Python 3.14 or the zstd tool) for the Codex session")
+        return subprocess.run([exe, "-q", "-c"], input=data, check=True, capture_output=True).stdout
     return zstd.compress(data)
 
 
@@ -245,16 +241,12 @@ def build_spec_home(home: Path) -> None:
     call = {
         "type": "assistant",
         "message": {
-            "content": [
-                {"type": "tool_use", "name": "Skill", "input": {"skill": "alpha"}}
-            ]
+            "content": [{"type": "tool_use", "name": "Skill", "input": {"skill": "alpha"}}]
         },
     }
     transcript.write_text(json.dumps(call) + "\n", encoding="utf-8")
 
-    session = (
-        home / ".codex" / "sessions" / "2026" / "12" / "05" / "rollout-1.jsonl.zst"
-    )
+    session = home / ".codex" / "sessions" / "2026" / "12" / "05" / "rollout-1.jsonl.zst"
     session.parent.mkdir(parents=True, exist_ok=True)
     read = {
         "type": "response_item",

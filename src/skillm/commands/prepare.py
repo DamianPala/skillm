@@ -23,9 +23,7 @@ def prepare_command(
     )
 
     # `apply` without --go only prints its plan (R27), so it writes nothing.
-    writes = writes and not (
-        command == "apply" and not (go and not run_context().dry_run)
-    )
+    writes = writes and not (command == "apply" and not (go and not run_context().dry_run))
     if writes and _refuse_unsafe_managed_folders():
         return 1
     if command == "remove" and not require_trash("remove"):

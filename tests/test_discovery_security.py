@@ -144,9 +144,7 @@ class TestMigrationPartial:
 
 
 class TestRemoveLinks:
-    def test_a_renamed_frontmatter_does_not_hide_an_installed_link(
-        self, bare_home: HomeEnv
-    ):
+    def test_a_renamed_frontmatter_does_not_hide_an_installed_link(self, bare_home: HomeEnv):
         clone = bare_home.library / "evil"
         write_skill(clone / "hello", "hello", "d")
         _link(bare_home.home / ".agents" / "skills" / "hello", clone / "hello")
@@ -215,9 +213,7 @@ class TestRemoveProjects:
         _link(folder / "delta", env.library / "lib" / "delta")
         return folder
 
-    def test_a_project_folder_from_the_action_log_blocks(
-        self, bare_home: HomeEnv, tmp_path: Path
-    ):
+    def test_a_project_folder_from_the_action_log_blocks(self, bare_home: HomeEnv, tmp_path: Path):
         write_skill(bare_home.library / "lib" / "delta", "delta", "d")
         folder = self._project_link(bare_home, tmp_path)
         skillm.append_action_log("install", "delta", folder, bare_home.library)
@@ -231,9 +227,7 @@ class TestRemoveProjects:
         self._project_link(bare_home, tmp_path)
         assert _remove("lib") == 0
 
-    def test_a_missing_logged_folder_is_skipped(
-        self, bare_home: HomeEnv, tmp_path: Path
-    ):
+    def test_a_missing_logged_folder_is_skipped(self, bare_home: HomeEnv, tmp_path: Path):
         write_skill(bare_home.library / "lib" / "delta", "delta", "d")
         skillm.append_action_log("install", "delta", tmp_path / "gone" / "skills", "x")
         (bare_home.skillm_dir / "actions.jsonl").open("a").write("not json\n")
@@ -264,9 +258,7 @@ class TestRemoveLock:
         clone = bare_home.library / "lib"
         write_skill(clone / "skills", "skills", "named like the lock member")
         write_skill(clone / "beta", "beta", "d")
-        self._write(
-            bare_home, ["lib/skills", "lib/beta", "lib2/beta", "libb/skills", "beta/x"]
-        )
+        self._write(bare_home, ["lib/skills", "lib/beta", "lib2/beta", "libb/skills", "beta/x"])
         assert _remove("lib") == 0
         left = json.loads(self._lock(bare_home).read_text())
         assert sorted(left["skills"]) == ["beta/x", "lib2/beta", "libb/skills"]
@@ -386,9 +378,7 @@ def http_server():
 
 def _resolving_to(monkeypatch: pytest.MonkeyPatch, *addresses: str) -> None:
     def fake(host: str, port: int, **kw: object) -> list[tuple]:
-        return [
-            (socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, port)) for a in addresses
-        ]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, port)) for a in addresses]
 
     monkeypatch.setattr(socket, "getaddrinfo", fake)
 
@@ -399,17 +389,13 @@ class TestDownloadHost:
         ["127.0.0.1", "10.1.2.3", "192.168.0.9", "169.254.169.254", "0.0.0.0"]
         + ["100.64.0.1", "224.0.0.1", "::1", "fe80::1", "fd00::1", "::ffff:127.0.0.1"],
     )
-    def test_non_public_addresses_are_refused(
-        self, monkeypatch: pytest.MonkeyPatch, address: str
-    ):
+    def test_non_public_addresses_are_refused(self, monkeypatch: pytest.MonkeyPatch, address: str):
         _resolving_to(monkeypatch, address)
         addresses, problem = skillm.check_download_host("https://example.com/a.md")
         assert addresses == []
         assert "not a public address" in problem
 
-    def test_one_private_result_among_public_ones_refuses(
-        self, monkeypatch: pytest.MonkeyPatch
-    ):
+    def test_one_private_result_among_public_ones_refuses(self, monkeypatch: pytest.MonkeyPatch):
         _resolving_to(monkeypatch, "93.184.216.34", "10.0.0.1")
         assert skillm.check_download_host("https://example.com/a.md")[0] == []
 
@@ -425,9 +411,7 @@ class TestDownloadHost:
             raise socket.gaierror("no such host")
 
         monkeypatch.setattr(socket, "getaddrinfo", boom)
-        assert (
-            "cannot resolve" in skillm.check_download_host("http://x.invalid/a.md")[1]
-        )
+        assert "cannot resolve" in skillm.check_download_host("http://x.invalid/a.md")[1]
 
     def test_add_url_refuses_a_loopback_host_before_curl(
         self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
@@ -518,9 +502,7 @@ class TestGitUrls:
     def test_refused(self, url: str):
         assert not skillm.allowed_git_url(url)
 
-    @pytest.mark.parametrize(
-        "url", ["file:///home/u/repo", "http://host.example/r.git"]
-    )
+    @pytest.mark.parametrize("url", ["file:///home/u/repo", "http://host.example/r.git"])
     def test_add_refuses_with_a_usage_exit_and_runs_nothing(
         self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch, url: str
     ):
@@ -578,9 +560,7 @@ class TestGitUrls:
         assert env["GIT_TERMINAL_PROMPT"] == "0"
 
     @pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
-    def test_the_real_clone_cannot_use_the_file_transport(
-        self, bare_home: HomeEnv, tmp_path: Path
-    ):
+    def test_the_real_clone_cannot_use_the_file_transport(self, bare_home: HomeEnv, tmp_path: Path):
         repo = tmp_path / "origin"
         write_skill(repo / "one", "one", "d")
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
@@ -608,9 +588,7 @@ class TestNames:
         + ['name: "a\\u001b[2J"', "name: |\n  hello/../../.ssh/authorized_keys"]
         + ["name: " + "x" * 300],
     )
-    def test_an_unsafe_name_falls_back_to_the_folder_name(
-        self, tmp_path: Path, header: str
-    ):
+    def test_an_unsafe_name_falls_back_to_the_folder_name(self, tmp_path: Path, header: str):
         skill = self._skill(tmp_path, header)
         assert skill.name == "folder-name" or skill.name_rejected
         assert skill.name_rejected
@@ -684,9 +662,7 @@ class TestParsingLimits:
     def test_a_non_utf8_skill_md_is_read_with_replacement(self, tmp_path: Path):
         folder = tmp_path / "bin"
         folder.mkdir()
-        (folder / "SKILL.md").write_bytes(
-            b"---\nname: bin\ndescription: caf\xe9\n---\n"
-        )
+        (folder / "SKILL.md").write_bytes(b"---\nname: bin\ndescription: caf\xe9\n---\n")
         skill = skillm.find_skill(folder)
         assert skill is not None
         assert skill.description == "caf�"
@@ -712,9 +688,7 @@ class TestParsingLimits:
 
 class TestLibraryLinks:
     def _outside(self, env: HomeEnv) -> Path:
-        return write_skill(
-            env.home / "elsewhere" / "evil", "evil", "not in the library"
-        )
+        return write_skill(env.home / "elsewhere" / "evil", "evil", "not in the library")
 
     def test_a_folder_link_in_a_clone_is_not_a_skill(self, bare_home: HomeEnv):
         outside = self._outside(bare_home)
@@ -731,9 +705,7 @@ class TestLibraryLinks:
         )
         assert skillm.scan_all_marked() == []
 
-    def test_a_linked_clone_in_the_library_is_not_a_skill_source(
-        self, bare_home: HomeEnv
-    ):
+    def test_a_linked_clone_in_the_library_is_not_a_skill_source(self, bare_home: HomeEnv):
         self._outside(bare_home)
         bare_home.library.mkdir(parents=True)
         (bare_home.library / "lib").symlink_to(bare_home.home / "elsewhere")
@@ -748,9 +720,7 @@ class TestLibraryLinks:
         (folder / "SKILL.md").symlink_to(secret)
         assert skillm.find_skill(folder) is None
 
-    def test_a_source_link_into_a_clone_still_counts_as_library(
-        self, bare_home: HomeEnv
-    ):
+    def test_a_source_link_into_a_clone_still_counts_as_library(self, bare_home: HomeEnv):
         write_skill(bare_home.library / "lib" / "d", "d", "x")
         _link(bare_home.sources / "viasrc", bare_home.library / "lib")
         skill = skillm.find_skill(bare_home.sources / "viasrc" / "d")
@@ -802,9 +772,7 @@ class TestRound2Migration:
         real = bare_home.scratch / "real-config"
         (real / "cfg" / "skills").mkdir(parents=True)
         (bare_home.scratch / "alias").symlink_to(real)
-        monkeypatch.setenv(
-            "CLAUDE_CONFIG_DIR", str(bare_home.scratch / "alias" / "cfg")
-        )
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(bare_home.scratch / "alias" / "cfg"))
         _old_library(bare_home)
         with caplog.at_level(logging.ERROR):
             assert skillm.migrate_old_layout() == 1
@@ -819,9 +787,7 @@ class TestRound2Migration:
         _old_library(bare_home)
         assert skillm.migrate_old_layout() == 0
 
-    def test_a_stale_link_is_not_rewritten_to_a_missing_target(
-        self, bare_home: HomeEnv
-    ):
+    def test_a_stale_link_is_not_rewritten_to_a_missing_target(self, bare_home: HomeEnv):
         link = bare_home.home / ".agents" / "skills" / "ghost"
         text = bare_home.home / ".agents" / "_library" / "lib" / "ghost"
         _link(link, text)
@@ -861,9 +827,7 @@ class TestRound2Remove:
         assert "cannot read the action log" in caplog.text
         assert (bare_home.library / "lib").is_dir()
 
-    def test_a_junction_counts_as_a_link(
-        self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
-    ):
+    def test_a_junction_counts_as_a_link(self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch):
         write_skill(bare_home.library / "lib" / "delta", "delta", "d")
         junction = bare_home.home / ".agents" / "skills" / "delta"
         junction.mkdir(parents=True)
@@ -884,9 +848,7 @@ class TestRound2Remove:
         assert skillm._is_link_entry(junction)
         assert _remove("lib") == 1
 
-    def test_a_link_through_an_alias_is_found_by_its_real_path(
-        self, bare_home: HomeEnv
-    ):
+    def test_a_link_through_an_alias_is_found_by_its_real_path(self, bare_home: HomeEnv):
         write_skill(bare_home.library / "lib" / "delta", "delta", "d")
         _link(bare_home.home / "alias", bare_home.library / "lib")
         _link(
@@ -927,9 +889,7 @@ class TestRound2Download:
         skillm.fetch_url_text("https://example.com/a.md")
         return seen[0]
 
-    def test_curl_ignores_its_config_file_and_globbing(
-        self, monkeypatch: pytest.MonkeyPatch
-    ):
+    def test_curl_ignores_its_config_file_and_globbing(self, monkeypatch: pytest.MonkeyPatch):
         cmd = self._run_capture(monkeypatch)
         assert os.path.isabs(cmd[0]) and os.path.basename(cmd[0]) == "curl"
         assert cmd[1] == "-q"
@@ -939,9 +899,7 @@ class TestRound2Download:
         self, monkeypatch: pytest.MonkeyPatch, caplog
     ):
         # Assembled from parts so no credential-shaped URL sits in the file.
-        monkeypatch.setenv(
-            "HTTPS_PROXY", "http://user:" + "secret" + "@proxy.invalid:3128"
-        )
+        monkeypatch.setenv("HTTPS_PROXY", "http://user:" + "secret" + "@proxy.invalid:3128")
         with caplog.at_level(logging.DEBUG):
             self._run_capture(monkeypatch)
         assert "https_proxy" in caplog.text
@@ -978,8 +936,7 @@ class TestRound2Git:
         assert not [
             k
             for k in env
-            if k.startswith("GIT_CONFIG_")
-            and k not in ("GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL")
+            if k.startswith("GIT_CONFIG_") and k not in ("GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL")
         ]
         for setting in (
             "protocol.allow=never",
@@ -992,15 +949,12 @@ class TestRound2Git:
 class TestRound2Names:
     @pytest.mark.parametrize(
         "bad",
-        ["D:notes", "a:b", "con", "NUL", "com1.txt", "LPT9", "name.", "name "]
-        + ["Aux.md", "prn"],
+        ["D:notes", "a:b", "con", "NUL", "com1.txt", "LPT9", "name.", "name "] + ["Aux.md", "prn"],
     )
     def test_windows_unsafe_names_are_rejected(self, bad: str):
         assert not skillm.safe_folder_name(bad)
 
-    @pytest.mark.parametrize(
-        "good", ["console", "com10", "nullable", "my.skill", "a b"]
-    )
+    @pytest.mark.parametrize("good", ["console", "com10", "nullable", "my.skill", "a b"])
     def test_similar_safe_names_pass(self, good: str):
         assert skillm.safe_folder_name(good)
 
@@ -1010,9 +964,7 @@ class TestRound2Names:
         (folder / "SKILL.md").write_text("---\ndescription: d\n---\n")
         assert skillm.find_skill(folder) is None
 
-    def test_an_unsafe_declared_name_with_an_unsafe_folder_is_no_skill(
-        self, tmp_path: Path
-    ):
+    def test_an_unsafe_declared_name_with_an_unsafe_folder_is_no_skill(self, tmp_path: Path):
         folder = tmp_path / "bad:folder"
         folder.mkdir()
         (folder / "SKILL.md").write_text("---\nname: D:notes\n---\n")
@@ -1066,9 +1018,7 @@ class TestRound2ManagedFolders:
         assert skillm.scan_all_marked() == []
 
     @pytest.mark.parametrize("command", [["remove", "x"], ["add", "o/r"]])
-    def test_writing_commands_refuse_a_linked_library(
-        self, bare_home: HomeEnv, command: list[str]
-    ):
+    def test_writing_commands_refuse_a_linked_library(self, bare_home: HomeEnv, command: list[str]):
         store = self._linked_library(bare_home)
         result = bare_home.run(*command)
         assert result.returncode == 1
@@ -1098,9 +1048,7 @@ class TestRound2ManagedFolders:
 
 
 class TestRound2MakeWritable:
-    def test_it_works_without_fwalk(
-        self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
-    ):
+    def test_it_works_without_fwalk(self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch):
         outside = bare_home.home / "outside.txt"
         outside.write_text("x")
         outside.chmod(0o444)

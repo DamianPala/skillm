@@ -152,9 +152,7 @@ def _install_one(
             return SkillResult(name, error=outcome.error, notes=notes)
     if target is None:
         return SkillResult(name, notes=notes)
-    off = (
-        take_off_shelf(skill.name, target, dry_run) if scope.label == "global" else None
-    )
+    off = take_off_shelf(skill.name, target, dry_run) if scope.label == "global" else None
     if isinstance(off, CliError):  # R11d
         return SkillResult(name, error=off, notes=notes)
     links = install_into_folders(skill.name, target, scope.folders, dry_run=dry_run)
@@ -185,9 +183,7 @@ def _uninstall_one(name: str, scope: InstallScope, dry_run: bool) -> SkillResult
     kept = keep_own_skill(name, [f / name for f in scope.folders], dry_run)
     if isinstance(kept, CliError):
         return SkillResult(name, error=kept)
-    result = SkillResult(
-        name, links=uninstall_from_folders(name, scope.folders, dry_run=dry_run)
-    )
+    result = SkillResult(name, links=uninstall_from_folders(name, scope.folders, dry_run=dry_run))
     result.kept_links = [str(k.link) for k in kept]
     result.notes += [k.text(dry_run) for k in kept]
     return result
@@ -203,9 +199,7 @@ def url_slug(url: str) -> str:
     URLs that spell alike after the cleanup (`/a/b.md`, `/a-b.md`) apart.
     """
     parsed = urlparse(url)
-    text = re.sub(
-        r"\.md$", "", f"{parsed.hostname or ''}{parsed.path}", flags=re.IGNORECASE
-    )
+    text = re.sub(r"\.md$", "", f"{parsed.hostname or ''}{parsed.path}", flags=re.IGNORECASE)
     words = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:60].strip("-")
     key = f"{parsed.scheme}://{parsed.netloc}{parsed.path}?{parsed.query}"
     return f"{words or 'skill'}-{hashlib.sha256(key.encode()).hexdigest()[:8]}"
@@ -275,9 +269,7 @@ def plan_local_link(source: Path, force: bool = False) -> CliError | Path:
     or why it cannot. Changes nothing, so R52 can ask before it uninstalls."""
     name = source.name
     if not safe_folder_name(name):
-        return CliError(
-            KIND_INVALID_INPUT, f"Cannot make a sources folder name from '{source}'"
-        )
+        return CliError(KIND_INVALID_INPUT, f"Cannot make a sources folder name from '{source}'")
     sources = get_paths().sources
     link = sources / name
     if os.path.lexists(link) and not force:
@@ -297,9 +289,7 @@ def link_local_folder(source: Path, force: bool = False) -> CliError | Path:
         return link
     sources = get_paths().sources
     if not _replace_existing(link, source.name, force, home_short(sources)):
-        return CliError(
-            KIND_OPERATION_FAILED, f"'{source.name}' in {home_short(sources)} stays"
-        )
+        return CliError(KIND_OPERATION_FAILED, f"'{source.name}' in {home_short(sources)} stays")
     sources.mkdir(parents=True, exist_ok=True)
     _create_link(link, source)
     return link
@@ -361,8 +351,7 @@ def _add_url(url: str, force: bool = False) -> int:
     skill = find_skill(target)
     if skill:
         log.info(
-            f"Added third-party skill '{skill.name}': "
-            f"{skill.description or '(no description)'}"
+            f"Added third-party skill '{skill.name}': {skill.description or '(no description)'}"
         )
     else:
         log.info(f"Saved to {home_short(target)}/SKILL.md")
@@ -386,8 +375,7 @@ class KeptLink:
     def text(self, dry_run: bool = False) -> str:
         verb = "would link" if dry_run else "linked"
         return (
-            f"{verb} {home_short(self.link)} to {home_short(self.folder)} so skillm "
-            "keeps the skill"
+            f"{verb} {home_short(self.link)} to {home_short(self.folder)} so skillm keeps the skill"
         )
 
 
@@ -435,9 +423,7 @@ def own_folders_to_keep(name: str, removing: Sequence[Path]) -> list[Path]:
         return []
     known = {os.path.realpath(s.path) for s in find_all_by_name(name)}
     gone = {os.path.abspath(p) for p in removing}
-    return [
-        f for f in folders if str(f) not in known and not _still_linked(name, f, gone)
-    ]
+    return [f for f in folders if str(f) not in known and not _still_linked(name, f, gone)]
 
 
 def keep_own_skill(
@@ -548,9 +534,7 @@ def _folder_blockers(folder: Path, roots: list[Path], kind: str) -> list[str]:
         try:
             leads_in = _is_link_entry(entry) and _entry_leads_into(entry, roots)
         except OSError as err:
-            blockers.append(
-                f"  cannot read the link {home_short(entry)}: {err.strerror}"
-            )
+            blockers.append(f"  cannot read the link {home_short(entry)}: {err.strerror}")
             continue
         if leads_in:
             name = escape_controls(entry.name)

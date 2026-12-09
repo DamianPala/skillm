@@ -259,9 +259,7 @@ def check_shelf_sizes(state: ShelfState, topics: Iterable[str]) -> CliError | No
     for topic in sorted(set(topics)):
         live = live_entries(state, topic)
         for form in (SHELF_FORM_SHARED, SHELF_FORM_CLAUDE):
-            length = (
-                len(shelf_description(form, state.lead(topic), live)) if live else 0
-            )
+            length = len(shelf_description(form, state.lead(topic), live)) if live else 0
             if length > SHELF_DESCRIPTION_LIMIT:
                 return CliError(
                     KIND_PRECONDITION_FAILED,
@@ -325,9 +323,7 @@ def write_shelves(state: ShelfState, retired: Iterable[str] = ()) -> list[ShelfF
             description, text = render_shelf(form, topic, state.lead(topic), live)
             target = folder / f"{SHELF_PREFIX}{topic}"
             _write_shelf_skill(target, text)
-            done.append(
-                ShelfFile(topic, form, target / "SKILL.md", len(description), "written")
-            )
+            done.append(ShelfFile(topic, form, target / "SKILL.md", len(description), "written"))
             written.add(topic)
     paths = get_paths()
     for topic in sorted((set(retired) | set(state.topics())) - written):

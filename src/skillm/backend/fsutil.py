@@ -92,9 +92,7 @@ def _portable_problem(part: str) -> str | None:
     """Why `part` is not one portable path component, or None when it is."""
     if part in ("", ".", ".."):
         return "empty or a dot name"
-    if any(c in part for c in "/\\:") or any(
-        ord(c) < 32 or ord(c) == 127 for c in part
-    ):
+    if any(c in part for c in "/\\:") or any(ord(c) < 32 or ord(c) == 127 for c in part):
         return "holds a separator, a colon, NUL or a control character"
     if part[-1] in ". ":
         return "ends with a dot or a space"
@@ -114,9 +112,7 @@ def _check_name(value: str, what: str) -> str:
     """A clone or skill name: one portable component, no leading dot, not `.git`."""
     _check_component(value, f"{what} name")
     if value[0] == "." or _is_git_name(value):
-        raise CopyError(
-            f"refusing the {what} name {value!r}: it starts with a dot or names git"
-        )
+        raise CopyError(f"refusing the {what} name {value!r}: it starts with a dot or names git")
     return value
 
 
@@ -257,9 +253,7 @@ class _Dir:
     def chmod_file(self, name: str, mode: int) -> None:
         fd = self.open_read(name)
         try:
-            os.fchmod(fd, mode) if hasattr(os, "fchmod") else os.chmod(
-                self.path / name, mode
-            )
+            os.fchmod(fd, mode) if hasattr(os, "fchmod") else os.chmod(self.path / name, mode)
         finally:
             os.close(fd)
 

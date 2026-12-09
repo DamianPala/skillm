@@ -221,9 +221,7 @@ def _click_is_yes() -> Iterator[None]:
     """The owner's click is the `--yes` the gate asks for (R46, D58): the context says
     so for the length of one change, then goes back."""
     before = run_context()
-    set_run_context(
-        RunContext(json_output=before.json_output, yes=True, argv=before.argv)
-    )
+    set_run_context(RunContext(json_output=before.json_output, yes=True, argv=before.argv))
     try:
         yield
     finally:
@@ -360,9 +358,7 @@ def _trash_gate(req: ChangeRequest, real: Sequence[_Place]) -> ChangeResult | No
     found = find_all_by_name(req.name)
     if found:
         where = home_short(min(found, key=_skill_priority).path)
-        return _refused(
-            f"'{req.name}' also resolves to {where}, not to the real folder"
-        )
+        return _refused(f"'{req.name}' also resolves to {where}, not to the real folder")
     skill = find_skill(real[0].resolved)
     if skill is None or skill.name != req.name:
         return _refused(
@@ -370,14 +366,10 @@ def _trash_gate(req: ChangeRequest, real: Sequence[_Place]) -> ChangeResult | No
             f"'{skill.name if skill else '?'}', not '{req.name}': move it by hand"
         )
     if not trash_available():
-        return _refused(
-            "no 'trash-put' command found, so nothing was changed (install trash-cli)"
-        )
+        return _refused("no 'trash-put' command found, so nothing was changed (install trash-cli)")
     dest = get_paths().rescued / req.name
     if os.path.lexists(dest) and _tree_digest(dest) != _tree_digest(real[0].resolved):
-        return _refused(
-            f"{home_short(dest)} already holds a different copy; nothing was changed"
-        )
+        return _refused(f"{home_short(dest)} already holds a different copy; nothing was changed")
     if not req.trash_ok:
         folders = ", ".join(home_short(p.entry) for p in real)
         return ChangeResult(
@@ -433,16 +425,13 @@ def _leave_places(
         notes.append(f"taken off the shelf '{change.topic}'")
         shelved = [p for p in places if p.kind == TIER_SHELVED]
         notes += [
-            scanner_text(f"removed the shelf entry for {home_short(p.resolved)}")
-            for p in shelved
+            scanner_text(f"removed the shelf entry for {home_short(p.resolved)}") for p in shelved
         ]
     failed = _unlink_places(req.name, links) if links else None
     if failed:
         return failed
     notes += [
-        scanner_text(
-            f"removed the link {home_short(p.entry)} to {home_short(p.resolved)}"
-        )
+        scanner_text(f"removed the link {home_short(p.entry)} to {home_short(p.resolved)}")
         for p in links
     ]
     if not real:
@@ -517,11 +506,7 @@ def _to_installed(
     if done.error:
         return _error_result(done.error, picked)
     failure = done.failure or next(
-        (
-            CliError(KIND_CONFLICT, x.message)
-            for x in done.links
-            if x.status == LINK_NOT_A_LINK
-        ),
+        (CliError(KIND_CONFLICT, x.message) for x in done.links if x.status == LINK_NOT_A_LINK),
         None,
     )
     if failure:
@@ -589,9 +574,7 @@ def save_note(name: str, text: str) -> ChangeResult:
     document = {"version": NOTES_VERSION, "notes": dict(sorted(notes.items()))}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write(
-            path, json.dumps(document, indent=2, ensure_ascii=False) + "\n", 0o600
-        )
+        _atomic_write(path, json.dumps(document, indent=2, ensure_ascii=False) + "\n", 0o600)
     except OSError as err:
         return ChangeResult(ST_FAILED, f"the note was not saved: {err.strerror or err}")
     return ChangeResult(ST_DONE, "note saved" if stripped else "note removed")
@@ -627,14 +610,10 @@ def skill_text(name: str, folder: str) -> tuple[str | None, str]:
     name leads to now, never an arbitrary path, read by walking down from the root
     without following a link (slice 5's folder descriptors). A vetted copy that does
     not exist (a blocked or flagged skill is not vetted) shows the clone's file."""
-    allowed: dict[str, str | None] = {
-        os.path.realpath(p.resolved): None for p in _places_for(name)
-    }
+    allowed: dict[str, str | None] = {os.path.realpath(p.resolved): None for p in _places_for(name)}
     for found in find_all_by_name(name):
         allowed[os.path.realpath(found.path)] = None
-        allowed[os.path.realpath(_expected_target(found))] = os.path.realpath(
-            found.path
-        )
+        allowed[os.path.realpath(_expected_target(found))] = os.path.realpath(found.path)
     real = os.path.realpath(folder)
     if real not in allowed:
         return None, "that folder is not one of the skill's folders"
@@ -654,9 +633,7 @@ def remove_leftover(name: str, folder: str) -> ChangeResult:
             continue
         target = _link_text(left.entry) if left.is_link else str(left.resolved)
         if not trash_path(left.entry):
-            return ChangeResult(
-                ST_FAILED, f"{home_short(left.entry)} could not go to the trash"
-            )
+            return ChangeResult(ST_FAILED, f"{home_short(left.entry)} could not go to the trash")
         problem = _log_change(ACT_LEFTOVER, name, left.folder, target)
         result = ChangeResult(
             ST_DONE,

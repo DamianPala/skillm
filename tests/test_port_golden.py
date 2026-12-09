@@ -76,9 +76,7 @@ ALL_COMMANDS = (
 )
 SCHEMA_COMMANDS = tuple(name for name in ALL_COMMANDS if name != "schema")
 
-ISO_TIME = re.compile(
-    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{2}:\d{2}|Z)?"
-)
+ISO_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{2}:\d{2}|Z)?")
 GIT_ID = re.compile(r"\b[0-9a-f]{40}\b")
 
 
@@ -162,9 +160,7 @@ def cli_env(env: HomeEnv) -> dict[str, str]:
     return child
 
 
-def run_cli(
-    env: HomeEnv, args: list[str], *, stderr_tty: bool = False
-) -> tuple[int, bytes, str]:
+def run_cli(env: HomeEnv, args: list[str], *, stderr_tty: bool = False) -> tuple[int, bytes, str]:
     """(exit code, stdout bytes, stderr text) of one call; stdout is always a pipe."""
     if not stderr_tty:
         done = subprocess.run(
@@ -249,9 +245,7 @@ def stderr_shape(text: str) -> tuple[dict[str, Any], str | None]:
         error = dict(last["error"])
     else:
         starts = [i for i, line in enumerate(lines) if line.startswith("Error: ")]
-        if starts and all(
-            not line.startswith("Error: ") for line in lines[starts[-1] + 1 :]
-        ):
+        if starts and all(not line.startswith("Error: ") for line in lines[starts[-1] + 1 :]):
             shape.update(form="human", before=lines[: starts[-1]])
             error = _human_error(lines[starts[-1] :])
         else:
@@ -324,9 +318,7 @@ CASES = (
     Case("remove-dry-run", ("remove", "lib", "--dry-run")),
     Case("doctor-clean", ("doctor",)),
     Case("doctor-problem", ("doctor",), prep=_broken_link),
-    Case(
-        "skills-dir-missing-folder", ("--skills-dir", "{home}/nowhere", "path", "alpha")
-    ),
+    Case("skills-dir-missing-folder", ("--skills-dir", "{home}/nowhere", "path", "alpha")),
     Case("verbose-list", ("-v", "list", "alpha")),
     Case("yes-on-a-read-only-command", ("--yes", "info", "alpha")),
     Case("bare", (), help_key="root"),
@@ -338,9 +330,7 @@ CASES = (
 _RESULTS: dict[str, tuple[dict[str, Any], dict[str, str]]] = {}
 
 
-def _run_setup(
-    env: HomeEnv, case: Case, setup: str
-) -> tuple[dict[str, Any], str | None]:
+def _run_setup(env: HomeEnv, case: Case, setup: str) -> tuple[dict[str, Any], str | None]:
     args = [a.replace("{home}", str(env.home)) for a in case.args]
     if setup == "json":
         args = ["--json", *args]
@@ -407,11 +397,7 @@ def test_a_usage_error_is_exit_2_with_hint_and_next_in_every_setup(
         assert error["hint"] == "Run `skillm install --help` for the accepted form"
         assert error["next"] == ["skillm", "install", "--help"]
     assert result["pty"]["stderr"]["form"] == "human"
-    assert (
-        result["pipes"]["stderr"]["form"]
-        == result["json"]["stderr"]["form"]
-        == "object"
-    )
+    assert result["pipes"]["stderr"]["form"] == result["json"]["stderr"]["form"] == "object"
     assert result["pipes"]["stderr"]["lines"] == 1
 
 
@@ -455,9 +441,7 @@ def test_path_prints_the_folder_and_a_newline_and_nothing_else(
 ) -> None:
     """R20, R19: a pipe and a pty both get `<path>\\n`, byte for byte."""
     repo, folder_name = PATH_FOLDERS[key]
-    folder = write_skill(
-        spec_home.sources / repo / folder_name, f"p-{key}", "path case"
-    )
+    folder = write_skill(spec_home.sources / repo / folder_name, f"p-{key}", "path case")
     if key == "long":
         assert len(str(folder)) > 300
     expected = f"{folder}\n"
@@ -536,9 +520,7 @@ def _serve_dashboard(env: HomeEnv) -> tuple[subprocess.Popen[str], int, str]:
         line = proc.stdout.readline()
     finally:
         watchdog.cancel()
-    match = re.match(
-        r"skillm dashboard: http://127\.0\.0\.1:(\d+)/\?token=(\S+)$", line
-    )
+    match = re.match(r"skillm dashboard: http://127\.0\.0\.1:(\d+)/\?token=(\S+)$", line)
     assert match, line
     return proc, int(match.group(1)), match.group(2)
 

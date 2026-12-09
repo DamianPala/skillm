@@ -78,9 +78,7 @@ class TestSelfLoopingLink:
         names = [r["name"] for r in json.loads(done.stdout)["rows"]]
         assert "alpha" in names and not [n for n in names if n.startswith("spin")]
 
-    def test_the_server_rows_skip_it_too(
-        self, served: Client, spec_home: HomeEnv
-    ) -> None:
+    def test_the_server_rows_skip_it_too(self, served: Client, spec_home: HomeEnv) -> None:
         cli(spec_home, "install", "alpha")
         loop_link(spec_home.home / ".claude" / "skills", "spin")
         assert "alpha" in served.rows() and "spin" not in served.rows()

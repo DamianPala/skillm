@@ -293,8 +293,7 @@ class TestYesGate:
         error = error_of(result)
         assert error["kind"] == "confirmation_required"
         assert (
-            "ask the owner in this conversation before re-running with `--yes`"
-            in (error["hint"])
+            "ask the owner in this conversation before re-running with `--yes`" in (error["hint"])
         )
         assert "next" not in error  # a refusal never hands over the consent
 
@@ -315,9 +314,7 @@ class TestYesGate:
         assert nothing_installed(home, "alpha")
         assert gate.calls() == []
 
-    def test_a_stored_flag_is_listed_as_paid_unless_skilljudge_is_unchanged(
-        self, home, gate
-    ):
+    def test_a_stored_flag_is_listed_as_paid_unless_skilljudge_is_unchanged(self, home, gate):
         # a stored non-pass is listed as paid unless skilljudge is unchanged
         assert install(home, "epsilon").returncode == 1
         again = home.run("install", "epsilon")
@@ -465,9 +462,7 @@ class TestRuleScan:
         assert lock_entry("epsilon") is None
         assert gate.scans() == []
 
-    def test_a_run_that_ends_before_the_summary_is_a_retry_and_stores_nothing(
-        self, home, gate
-    ):
+    def test_a_run_that_ends_before_the_summary_is_a_retry_and_stores_nothing(self, home, gate):
         gate.set(uvx_broken=True)
         result = install(home, "delta", "--from", "lib")
         assert result.returncode == 1
@@ -479,17 +474,13 @@ class TestRuleScan:
         entry = lock_entry("delta")
         assert entry is None or entry.rule_scan is None
         gate.set(uvx_broken=False)  # the retry runs the scanner again and stores it
-        assert (
-            error_of(install(home, "delta", "--from", "lib"))["kind"] == "scan_blocked"
-        )
+        assert error_of(install(home, "delta", "--from", "lib"))["kind"] == "scan_blocked"
         assert len(gate.rule_scans()) == 2
         assert lock_entry("delta").rule_scan.passed is False  # type: ignore[union-attr]
 
     def test_a_scanner_that_is_killed_is_a_failed_call(self, tmp_path):
         stub = tmp_path / "uvx"
-        stub.write_text(
-            PYTHON_LINE + "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n"
-        )
+        stub.write_text(PYTHON_LINE + "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n")
         stub.chmod(0o755)
         old = os.environ["PATH"]
         os.environ["PATH"] = f"{tmp_path}{os.pathsep}{old}"
@@ -524,9 +515,7 @@ class TestModelScan:
 
     def test_the_global_endpoint_is_the_default_and_eu_is_on_request(self, home, gate):
         gate.uvx_passes("delta")
-        gate.judge(
-            "delta", verdict="warn"
-        )  # a stored warn is rescanned on a new prompt
+        gate.judge("delta", verdict="warn")  # a stored warn is rescanned on a new prompt
         install(home, "delta", "--from", "lib")
         assert "--base-url" not in gate.scans()[0]["args"]
         gate.set(prompt_hash="b" * 64)
@@ -562,18 +551,14 @@ class TestModelScan:
 
 
 class TestVerdicts:
-    def test_a_pass_installs_a_link_to_the_vetted_copy_and_shows_notes(
-        self, home, gate
-    ):
+    def test_a_pass_installs_a_link_to_the_vetted_copy_and_shows_notes(self, home, gate):
         gate.judge("epsilon", verdict="pass", notes=["reads only its own files"])
         result = install(home, "epsilon")
         assert result.returncode == 0, result.stderr
         assert "reads only its own files" in result.stdout
         for link in install_links(home, "epsilon"):
             assert link.is_symlink()
-            assert os.path.realpath(link) == os.path.realpath(
-                vetted_of(home, "epsilon")
-            )
+            assert os.path.realpath(link) == os.path.realpath(vetted_of(home, "epsilon"))
 
     def test_a_block_is_skipped_with_its_findings_and_stored(self, home, gate):
         result = install(home, "beta", "--from", "lib")
@@ -587,9 +572,7 @@ class TestVerdicts:
         assert entry.model_scan.verdict == "block"
         assert entry.vetted is None and not vetted_of(home, "beta").exists()
 
-    def test_a_warn_waits_for_the_owner_and_shows_findings_and_the_command(
-        self, home, gate
-    ):
+    def test_a_warn_waits_for_the_owner_and_shows_findings_and_the_command(self, home, gate):
         gate.judge("epsilon", verdict="warn", findings=["curl | sh in setup.md"])
         result = install(home, "epsilon")
         assert result.returncode == 1
@@ -628,9 +611,7 @@ class TestVerdicts:
     def test_the_command_repeats_the_scope_and_the_endpoint(self, home, gate):
         project = home.scratch / "proj"
         (project / ".git").mkdir(parents=True)
-        result = home.run(
-            "install", "epsilon", "--project", "--eu", "--yes", cwd=project
-        )
+        result = home.run("install", "epsilon", "--project", "--eu", "--yes", cwd=project)
         hint = error_of(result)["hint"]
         assert "skillm install --project --eu --confirm=" in hint
 
@@ -668,10 +649,7 @@ class TestConfirmFlag:
         assert is_installed(home, "epsilon")
         assert len(gate.scans()) == 1
         assert record_of("epsilon").confirmed_at  # type: ignore[union-attr]
-        assert any(
-            e["action"] == "confirm" and e["skill"] == "epsilon"
-            for e in action_log(home)
-        )
+        assert any(e["action"] == "confirm" and e["skill"] == "epsilon" for e in action_log(home))
 
     def test_it_never_confirms_a_fresh_result(self, home, gate):
         first = install(home, "epsilon", "--confirm")
@@ -816,9 +794,7 @@ class TestFailedCalls:
         assert nothing_installed(home, "epsilon")
         assert not (home.skillm_dir / "lock.json").exists()
 
-    def test_a_failed_model_call_after_a_stored_result_keeps_the_old_result(
-        self, home, gate
-    ):
+    def test_a_failed_model_call_after_a_stored_result_keeps_the_old_result(self, home, gate):
         gate.judge("epsilon", verdict="warn")
         install(home, "epsilon")
         gate.set(prompt_hash="d" * 64)  # forces a rescan
@@ -854,9 +830,7 @@ class TestParseModelOutput:
             arms = {"x": self._arm(verdict)}
             if verdict == "incomplete":
                 arms["x"]["incomplete_reason"] = "refusal"
-            got = skillm.parse_model_output(
-                self._ok(verdict, arms=arms), code, self.EXPECTED
-            )
+            got = skillm.parse_model_output(self._ok(verdict, arms=arms), code, self.EXPECTED)
             assert got[0] == verdict
 
     @pytest.mark.parametrize("code", [4, 5, 127, -9])
@@ -867,16 +841,12 @@ class TestParseModelOutput:
     def test_the_arms_are_reduced_to_the_three_fields(self):
         arms = {"x": self._arm(findings=["f"], extra=1)}
         _, kept = skillm.parse_model_output(self._ok(arms=arms), 0, self.EXPECTED)
-        assert kept == {
-            "x": {"findings": ["f"], "notes": [], "incomplete_reason": None}
-        }
+        assert kept == {"x": {"findings": ["f"], "notes": [], "incomplete_reason": None}}
 
     def test_a_refusal_and_a_gap_are_storable_incompletes(self):
         for reason in ("refusal", "oversize", "unreadable", "missing_skill_md"):
             arms = {"x": self._arm("incomplete", incomplete_reason=reason)}
-            skillm.parse_model_output(
-                self._ok("incomplete", arms=arms), 3, self.EXPECTED
-            )
+            skillm.parse_model_output(self._ok("incomplete", arms=arms), 3, self.EXPECTED)
 
 
 # --- R10f: links in the scanned copy ---
@@ -891,9 +861,7 @@ def add_linked_skill(env: HomeEnv, name: str = "eta") -> Path:
 
 class TestLinkRule:
     @pytest.mark.parametrize("verdict", ["pass", "warn"])
-    def test_a_link_forces_incomplete_whatever_the_judge_says(
-        self, home, gate, verdict
-    ):
+    def test_a_link_forces_incomplete_whatever_the_judge_says(self, home, gate, verdict):
         add_linked_skill(home)
         gate.uvx_passes("eta")
         gate.judge("eta", verdict=verdict)
@@ -1043,9 +1011,7 @@ class TestVettedCopy:
         again = home.run("install", "epsilon", "--yes", "--json")
         assert again.returncode == 0
         statuses = [
-            link["status"]
-            for s in json.loads(again.stdout)["skills"]
-            for link in s["links"]
+            link["status"] for s in json.loads(again.stdout)["skills"] for link in s["links"]
         ]
         assert statuses == ["already_installed"] * 2
 
@@ -1216,18 +1182,13 @@ class TestUninstallDropsVettedCopy:
         entry = lock_entry("epsilon")
         assert entry is not None and entry.vetted is None
         assert entry.model_scan is not None and entry.rule_scan is not None
-        assert ("vetted_drop", "epsilon") in [
-            (e["action"], e["skill"]) for e in action_log(home)
-        ]
+        assert ("vetted_drop", "epsilon") in [(e["action"], e["skill"]) for e in action_log(home)]
 
     def test_a_project_link_keeps_the_copy(self, home, gate):
         project = _project(home)
         gate.judge("epsilon", verdict="pass")
         assert home.run("install", "epsilon", "--yes", cwd=project).returncode == 0
-        assert (
-            home.run("install", "epsilon", "--project", "--yes", cwd=project).returncode
-            == 0
-        )
+        assert home.run("install", "epsilon", "--project", "--yes", cwd=project).returncode == 0
         home.run("uninstall", "epsilon", cwd=project)
         assert vetted_of(home, "epsilon").is_dir()
         assert lock_entry("epsilon").vetted is not None  # type: ignore[union-attr]
@@ -1293,9 +1254,7 @@ class TestUninstallDropsVettedCopy:
 
 
 class TestConftestStub:
-    def test_skilljudge_stub_reports_missing_skill_md_like_the_real_tool(
-        self, spec_home, tmp_path
-    ):
+    def test_skilljudge_stub_reports_missing_skill_md_like_the_real_tool(self, spec_home, tmp_path):
         folder = tmp_path / "empty"
         folder.mkdir()
         (folder / "notes.txt").write_text("x")

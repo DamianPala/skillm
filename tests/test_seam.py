@@ -27,9 +27,7 @@ def throwaway(name: str, **names: object) -> ModuleType:
 
 @pytest.fixture
 def two_modules(monkeypatch: pytest.MonkeyPatch) -> tuple[ModuleType, ModuleType]:
-    first = throwaway(
-        "skillm._seam_a", shared=SHARED, split=SPLIT_A, only_a=1, number=1
-    )
+    first = throwaway("skillm._seam_a", shared=SHARED, split=SPLIT_A, only_a=1, number=1)
     second = throwaway("skillm._seam_b", shared=SHARED, split=SPLIT_B, number=1)
     monkeypatch.setitem(sys.modules, first.__name__, first)
     monkeypatch.setitem(sys.modules, second.__name__, second)
@@ -43,9 +41,7 @@ class TestRead:
     def test_a_name_in_one_module_only_is_read(self, two_modules):
         assert probe.only_a == 1
 
-    def test_a_name_bound_to_different_objects_raises_naming_the_modules(
-        self, two_modules
-    ):
+    def test_a_name_bound_to_different_objects_raises_naming_the_modules(self, two_modules):
         with pytest.raises(AttributeError) as caught:
             probe.split
         message = str(caught.value)
@@ -140,9 +136,7 @@ class TestWrite:
 
 
 class TestCensus:
-    def test_a_write_appends_test_name_and_holder_count(
-        self, two_modules, monkeypatch, tmp_path
-    ):
+    def test_a_write_appends_test_name_and_holder_count(self, two_modules, monkeypatch, tmp_path):
         census = tmp_path / "census.tsv"
         monkeypatch.setenv(seam.CENSUS_ENV, str(census))
         probe.shared = 1
@@ -160,9 +154,7 @@ class TestCensus:
             probe.nowhere_to_be_found = 1
         assert not census.exists()
 
-    def test_nothing_is_written_without_the_variable(
-        self, two_modules, monkeypatch, tmp_path
-    ):
+    def test_nothing_is_written_without_the_variable(self, two_modules, monkeypatch, tmp_path):
         monkeypatch.delenv(seam.CENSUS_ENV, raising=False)
         here = tmp_path / "here"
         here.mkdir()

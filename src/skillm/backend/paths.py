@@ -144,9 +144,7 @@ def append_action_log(
         written = os.write(fd, line)
         if written != len(line):
             # A short write would glue the next record onto a cut line.
-            raise OSError(
-                f"action log: wrote {written} of {len(line)} bytes to {log_file}"
-            )
+            raise OSError(f"action log: wrote {written} of {len(line)} bytes to {log_file}")
     finally:
         os.close(fd)
 

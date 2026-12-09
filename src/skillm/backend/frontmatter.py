@@ -20,9 +20,7 @@ class Skill:
     helpers: list[str] = field(default_factory=list)
     frontmatter: dict[str, str] = field(default_factory=dict)
     shadowed: bool = False  # set by mark_shadowed(): another skill of this name wins
-    name_rejected: bool = (
-        False  # the frontmatter name was unsafe; the folder name is used
-    )
+    name_rejected: bool = False  # the frontmatter name was unsafe; the folder name is used
 
     @property
     def origin(self) -> str:
@@ -50,9 +48,7 @@ def _indent_of(line: str) -> int:
     return len(line) - len(line.lstrip())
 
 
-def _read_block_scalar(
-    lines: list[str], i: int, key_indent: int, header: str
-) -> tuple[str, int]:
+def _read_block_scalar(lines: list[str], i: int, key_indent: int, header: str) -> tuple[str, int]:
     """Read a YAML block scalar body that starts at lines[i].
 
     The body is every following blank line or line indented deeper than the key.
@@ -61,9 +57,7 @@ def _read_block_scalar(
     indicators are accepted, but trailing newlines are always dropped.
     """
     body: list[str] = []
-    while i < len(lines) and (
-        not lines[i].strip() or _indent_of(lines[i]) > key_indent
-    ):
+    while i < len(lines) and (not lines[i].strip() or _indent_of(lines[i]) > key_indent):
         body.append(lines[i])
         i += 1
     content = [ln for ln in body if ln.strip()]
@@ -168,9 +162,7 @@ def parse_frontmatter(content: str) -> dict[str, str]:
             value, i = _read_block_scalar(lines, i, _indent_of(line), header.group(1))
         elif not value:  # a nested mapping: its keys must not set top-level ones
             _, i = _read_block_scalar(lines, i, _indent_of(line), ">")
-        elif (
-            value.startswith(('"', "'")) and _find_closing_quote(value, value[0]) == -1
-        ):
+        elif value.startswith(('"', "'")) and _find_closing_quote(value, value[0]) == -1:
             value, i = _read_quoted(lines, i, value)
         fm[key.strip()] = value
     return fm

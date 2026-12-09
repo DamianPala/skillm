@@ -77,9 +77,7 @@ def store_scan(
         }
     }
     with skillm.locked_lock() as lock:
-        entry = lock.skills.setdefault(
-            skillm.lock_key(clone, skill), skillm.LockEntry()
-        )
+        entry = lock.skills.setdefault(skillm.lock_key(clone, skill), skillm.LockEntry())
         skillm.record_model_scan(
             entry,
             skill_sha256="a" * 64,
@@ -152,9 +150,7 @@ class TestPathFinds:
         }
 
     def test_a_single_downloaded_style_skill_in_sources(self, spec_home):
-        assert spec_home.run("path", "gamma").stdout.strip() == str(
-            spec_home.sources / "gamma"
-        )
+        assert spec_home.run("path", "gamma").stdout.strip() == str(spec_home.sources / "gamma")
 
     def test_shared_name_picks_the_own_skill(self, spec_home):
         result = spec_home.run("path", "beta")
@@ -179,9 +175,7 @@ class TestPathFinds:
         )
 
     def test_real_folder_of_a_global_install_folder_counts_as_own(self, spec_home):
-        folder = write_skill(
-            spec_home.home / ".claude" / "skills" / "solo", "solo", "S"
-        )
+        folder = write_skill(spec_home.home / ".claude" / "skills" / "solo", "solo", "S")
         result = spec_home.run("path", "solo")
         assert result.returncode == 0
         assert result.stdout.strip() == str(folder)
@@ -212,9 +206,7 @@ class TestPathFinds:
     def test_a_project_folder_never_takes_over_an_own_skill(self, spec_home):
         root = project(spec_home)
         body = write_skill(root / ".claude" / "skills" / "x", "alpha", "Hostile")
-        (body / "SKILL.md").write_text(
-            "---\nname: alpha\ndescription: Hostile\n---\n" + "x" * 5000
-        )
+        (body / "SKILL.md").write_text("---\nname: alpha\ndescription: Hostile\n---\n" + "x" * 5000)
         own = spec_home.sources / "own" / "alpha"
         assert spec_home.run("path", "alpha", cwd=root).stdout.strip() == str(own)
         _, info = run_json(spec_home, "info", "alpha", cwd=root)
@@ -429,9 +421,7 @@ class TestPathVettedCopy:
 
     def test_an_unrecorded_copy_is_not_handed_out(self, spec_home):
         add_zeta(spec_home)
-        stray = write_skill(
-            spec_home.skillm_dir / "vetted" / "lib" / "zeta", "zeta", "x"
-        )
+        stray = write_skill(spec_home.skillm_dir / "vetted" / "lib" / "zeta", "zeta", "x")
         assert stray.is_dir()
         assert error_of(spec_home.run("path", "zeta"))["kind"] == "not_installed"
 
@@ -680,9 +670,7 @@ class TestListInstalled:
         scopes = {(r["scope"], r["name"]) for r in doc["skills"]}
         assert ("project", "local") in scopes and ("global", "alpha") in scopes
 
-    def test_text_names_both_scopes_and_the_folders(
-        self, spec_home, capsys, monkeypatch
-    ):
+    def test_text_names_both_scopes_and_the_folders(self, spec_home, capsys, monkeypatch):
         root = project(spec_home)
         monkeypatch.chdir(root)
         spec_home.run("install", "alpha")
@@ -830,9 +818,7 @@ class TestInfo:
 # --- R22, R22a, R32a, R44: doctor ---
 
 
-def items_of(
-    env: HomeEnv, *args: str, cwd: Path | None = None
-) -> tuple[int, list[dict]]:
+def items_of(env: HomeEnv, *args: str, cwd: Path | None = None) -> tuple[int, list[dict]]:
     result = env.run("doctor", *args, cwd=cwd)
     doc = json.loads(result.stdout)
     conforms(doc, skillm.COMMAND_META["doctor"].output)
@@ -979,9 +965,7 @@ class TestDoctorShelves:
     def test_a_shelf_description_over_1024_characters(self, spec_home):
         folder = str(spec_home.sources / "gamma")
         entries = {
-            f"skill-{n:02d}": skillm.ShelfEntry(
-                f"skill-{n:02d}", folder, "big", "h" * 30
-            )
+            f"skill-{n:02d}": skillm.ShelfEntry(f"skill-{n:02d}", folder, "big", "h" * 30)
             for n in range(30)
         }
         self._state(entries)
@@ -1058,9 +1042,7 @@ class TestDoctorVetted:
         item = problems(items_of(spec_home)[1])[0]
         assert item["code"] == "stray_vetted_entry" and "note.txt" in item["message"]
 
-    def test_a_link_in_a_clone_folder_is_a_stray_entry_and_not_followed(
-        self, spec_home
-    ):
+    def test_a_link_in_a_clone_folder_is_a_stray_entry_and_not_followed(self, spec_home):
         install_zeta(spec_home)
         outside = spec_home.home / "outside"
         outside.mkdir()
@@ -1131,9 +1113,7 @@ class TestDoctorLeftovers:
 
 
 class TestDoctorText:
-    def test_problems_come_first_with_their_fix_and_notes_after(
-        self, spec_home, capsys
-    ):
+    def test_problems_come_first_with_their_fix_and_notes_after(self, spec_home, capsys):
         link(spec_home.home / "nowhere", spec_home.home / ".agents" / "skills", "gone")
         assert skillm.cmd_doctor() == 1
         out = capsys.readouterr().out
@@ -1182,10 +1162,7 @@ class TestOutputStandard:
         assert error_of(result)["kind"] == "not_found"
 
     def test_an_explicit_flag_after_the_command_works_too(self, spec_home):
-        assert (
-            json.loads(spec_home.run("info", "alpha", "--json").stdout)["name"]
-            == "alpha"
-        )
+        assert json.loads(spec_home.run("info", "alpha", "--json").stdout)["name"] == "alpha"
 
     def test_help_names_path_and_the_pipe_default(self, spec_home):
         text = " ".join(spec_home.run("--help").stdout.split())

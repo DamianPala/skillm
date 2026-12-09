@@ -99,9 +99,7 @@ def codex_rollout(
     return aged(path, age)
 
 
-def antigravity_db(
-    env: HomeEnv, conversation: str, rows: list[bytes], *, age: int = 100
-) -> Path:
+def antigravity_db(env: HomeEnv, conversation: str, rows: list[bytes], *, age: int = 100) -> Path:
     folder = env.home / ".gemini" / "antigravity-cli" / "conversations"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{conversation}.db"
@@ -133,9 +131,7 @@ CODEX_LIST = (
 
 
 class TestClaudeCode:
-    def test_the_initial_listing_and_the_additions_after_it_r24c(
-        self, spec_home: HomeEnv
-    ) -> None:
+    def test_the_initial_listing_and_the_additions_after_it_r24c(self, spec_home: HomeEnv) -> None:
         claude_transcript(spec_home, "sess-1", CLAUDE_LIST, ("- later: Added later\n",))
         read = skillm.read_harness_listing("claude")
         assert read.listing is not None and read.message is None
@@ -146,21 +142,17 @@ class TestClaudeCode:
             "code-review:code-review",
             "later",
         ]
-        assert sum(e.chars for e in found.entries) + found.other_chars == len(
-            CLAUDE_LIST
-        ) + len("- later: Added later\n")
+        assert sum(e.chars for e in found.entries) + found.other_chars == len(CLAUDE_LIST) + len(
+            "- later: Added later\n"
+        )
         assert found.session == "sess-1" and found.when is not None
         assert found.when.isoformat().startswith("2026-12-06T10:00:00")
 
-    def test_a_newer_initial_listing_replaces_the_older_one_r24c(
-        self, spec_home: HomeEnv
-    ) -> None:
+    def test_a_newer_initial_listing_replaces_the_older_one_r24c(self, spec_home: HomeEnv) -> None:
         path = claude_transcript(spec_home, "sess-1", "- old: Old\n")
         text = (
             path.read_text()
-            + claude_transcript(spec_home, "tmp", "- new: New\n")
-            .read_text()
-            .splitlines()[2]
+            + claude_transcript(spec_home, "tmp", "- new: New\n").read_text().splitlines()[2]
             + "\n"
         )
         path.write_text(text)
@@ -234,26 +226,18 @@ class TestClaudeCode:
 
 
 class TestCodex:
-    def test_the_catalog_runs_to_the_next_heading_r24c(
-        self, spec_home: HomeEnv
-    ) -> None:
+    def test_the_catalog_runs_to_the_next_heading_r24c(self, spec_home: HomeEnv) -> None:
         codex_rollout(spec_home, "rollout-1", CODEX_LIST)
         found = skillm.read_harness_listing("codex").listing
         assert found is not None
         assert [e.name for e in found.entries] == ["alpha", "imagegen", "shelf-misc"]
         assert "not a skill" not in "".join(e.name for e in found.entries)
         assert found.session == "rollout-1"
-        assert (
-            found.when is not None and found.when.hour == 16 and found.when.minute == 3
-        )
+        assert found.when is not None and found.when.hour == 16 and found.when.minute == 3
         heading = len("### Available skills\n")
-        assert sum(e.chars for e in found.entries) + found.other_chars == heading + len(
-            CODEX_LIST
-        )
+        assert sum(e.chars for e in found.entries) + found.other_chars == heading + len(CODEX_LIST)
 
-    def test_a_quoted_heading_before_the_catalog_is_skipped_r24c(
-        self, spec_home: HomeEnv
-    ) -> None:
+    def test_a_quoted_heading_before_the_catalog_is_skipped_r24c(self, spec_home: HomeEnv) -> None:
         path = codex_rollout(spec_home, "rollout-q", CODEX_LIST)
         quoted = {
             "timestamp": "2026-12-06T16:01:00Z",
@@ -282,9 +266,7 @@ class TestCodex:
         assert found is not None and found.session == "rollout-2"
         assert len(found.entries) == 3
 
-    def test_a_catalog_past_the_first_lines_is_not_searched_r24c(
-        self, spec_home: HomeEnv
-    ) -> None:
+    def test_a_catalog_past_the_first_lines_is_not_searched_r24c(self, spec_home: HomeEnv) -> None:
         path = codex_rollout(spec_home, "rollout-3", CODEX_LIST)
         filler = json.dumps({"type": "event_msg", "payload": {}}) + "\n"
         path.write_text(filler * 40 + path.read_text())
@@ -292,9 +274,7 @@ class TestCodex:
 
 
 class TestAntigravity:
-    def test_the_newest_row_with_the_list_is_read_r24c_r28(
-        self, spec_home: HomeEnv
-    ) -> None:
+    def test_the_newest_row_with_the_list_is_read_r24c_r28(self, spec_home: HomeEnv) -> None:
         db = antigravity_db(
             spec_home,
             "conv-1",
@@ -324,9 +304,7 @@ class TestAntigravity:
         app.execute("PRAGMA journal_mode=WAL")
         app.execute("PRAGMA wal_autocheckpoint=0")
         app.execute("CREATE TABLE gen_metadata (id INTEGER PRIMARY KEY, data BLOB)")
-        app.execute(
-            "INSERT INTO gen_metadata (data) VALUES (?)", (ag_row("old (/o): O"),)
-        )
+        app.execute("INSERT INTO gen_metadata (data) VALUES (?)", (ag_row("old (/o): O"),))
         app.commit()
         app.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         newest = ag_row("fresh (/f/SKILL.md): Only in the log")
@@ -334,16 +312,12 @@ class TestAntigravity:
         app.commit()
         wal = db.with_name("live.db-wal")
         assert wal.stat().st_size > 0
-        before = {
-            p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in folder.iterdir()
-        }
+        before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in folder.iterdir()}
         try:
             found = skillm.read_harness_listing("antigravity").listing
             assert found is not None
             assert [e.name for e in found.entries] == ["fresh"]
-            after = {
-                p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in folder.iterdir()
-            }
+            after = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in folder.iterdir()}
             assert after == before  # the original: no write, no new -shm or journal
         finally:
             app.close()
@@ -437,13 +411,9 @@ class TestAntigravity:
         assert statements and all("gen_metadata" in s for s in statements)
         assert not any("other" in s for s in statements)
 
-    def test_an_unreadable_database_is_skipped_and_said_r24c(
-        self, spec_home: HomeEnv
-    ) -> None:
+    def test_an_unreadable_database_is_skipped_and_said_r24c(self, spec_home: HomeEnv) -> None:
         antigravity_db(spec_home, "conv-ok", [ag_row("alpha (/a/SKILL.md): A")], age=10)
-        bad = (
-            spec_home.home / ".gemini" / "antigravity-cli" / "conversations" / "bad.db"
-        )
+        bad = spec_home.home / ".gemini" / "antigravity-cli" / "conversations" / "bad.db"
         bad.write_bytes(b"this is not a database" * 50)
         aged(bad, 900)
         read = skillm.read_harness_listing("antigravity")
@@ -462,9 +432,7 @@ class TestLines:
         lines = client.get("/api/data")["listing"]["lines"]
         return next(x for x in lines if x["harness"] == harness)
 
-    def test_a_harness_with_no_log_says_no_session_yet_r24c(
-        self, served: Client
-    ) -> None:
+    def test_a_harness_with_no_log_says_no_session_yet_r24c(self, served: Client) -> None:
         listing = served.get("/api/data")["listing"]
         assert [x["harness"] for x in listing["lines"]] == [
             "claude",
@@ -568,8 +536,6 @@ def test_a_shelf_and_a_skill_of_a_listing_do_not_need_their_folders_r24c(
     cli(spec_home, "shelve", "tiny", "--shelf", "web")
     claude_transcript(spec_home, "s", "- shelf-web: Web skills\n- tiny: gone\n")
     rows = [{"name": "tiny", "tier": "shelved", "install_folders": []}]
-    document = skillm.listing_document(
-        rows, {"claude": skillm.read_harness_listing("claude")}
-    )
+    document = skillm.listing_document(rows, {"claude": skillm.read_harness_listing("claude")})
     line = document["lines"][0]  # type: ignore[index]
     assert line["shelves"]["entries"] == 1 and line["other"]["entries"] == 1  # type: ignore[index]

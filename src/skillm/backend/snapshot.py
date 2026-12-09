@@ -267,9 +267,7 @@ def _check_git_metadata(clone_root: Path, deadline: _Deadline) -> None:
         raise CopyError(f"{gitdir} is not a real folder (a link or gitfile)")
     _check_git_entries(gitdir)
     _check_packed_state(gitdir)
-    listing = _git_out(
-        clone_root, ("config", "--local", "--list", "-z", "--no-includes"), deadline
-    )
+    listing = _git_out(clone_root, ("config", "--local", "--list", "-z", "--no-includes"), deadline)
     for record in listing.split(b"\0"):
         key = record.split(b"\n", 1)[0].decode("utf-8", "replace").lower()
         problem = _config_problem(key)
@@ -285,13 +283,9 @@ def _check_git_entries(gitdir: Path) -> None:
     borrowed = ("objects/info/alternates", "objects/info/http-alternates", "commondir")
     for name in borrowed:
         if os.path.lexists(gitdir / name):
-            raise CopyError(
-                f"{gitdir / name} exists: the clone borrows objects elsewhere"
-            )
+            raise CopyError(f"{gitdir / name} exists: the clone borrows objects elsewhere")
     if os.path.lexists(gitdir / "refs" / "replace"):
-        raise CopyError(
-            f"{gitdir / 'refs' / 'replace'} exists: replace refs are refused"
-        )
+        raise CopyError(f"{gitdir / 'refs' / 'replace'} exists: replace refs are refused")
 
 
 def _check_packed_state(gitdir: Path) -> None:
@@ -347,9 +341,7 @@ class _GitSnapshot(_Snapshot):
     def _load(self) -> None:
         """Stream `git ls-tree`, checking every record against the ceilings."""
         args = ("ls-tree", "-r", "-t", "-z", "-l", "--full-tree", self.commit)
-        proc = _git_popen(
-            self.root, args, stdout=subprocess.PIPE, stderr=subprocess.PIPE
-        )
+        proc = _git_popen(self.root, args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self._deadline.watch(proc)
         assert proc.stdout is not None and proc.stderr is not None
         try:
@@ -471,9 +463,7 @@ class _PlainSnapshot(_Snapshot):
                 self._targets[path] = target
             else:
                 kind = "file" if stat.S_ISREG(st.st_mode) else "odd"
-                self._index(
-                    path, _TreeEntry(kind, bool(st.st_mode & 0o100), st.st_size)
-                )
+                self._index(path, _TreeEntry(kind, bool(st.st_mode & 0o100), st.st_size))
 
     def _read_target(self, rel: str) -> str:
         return self._entries[rel].target

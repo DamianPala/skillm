@@ -123,9 +123,7 @@ def migrate_old_layout() -> int:
         if _is_present(new)
     ]
     for problem in conflicts:
-        log.error(
-            f"Layout migration refused, nothing changed: {problem}. Resolve by hand."
-        )
+        log.error(f"Layout migration refused, nothing changed: {problem}. Resolve by hand.")
     if conflicts:
         return 1
     finished = [m for m in moves if m not in pending]
@@ -170,9 +168,7 @@ def _finish_repoints(
         log.error(f"Layout migration could not repoint a link: {err}. Run it again.")
         return 1
     if plan:
-        log.info(
-            f"Repointed {len(plan)} link(s) from the old folders into the new ones"
-        )
+        log.info(f"Repointed {len(plan)} link(s) from the old folders into the new ones")
     return code
 
 

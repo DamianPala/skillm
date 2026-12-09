@@ -94,9 +94,7 @@ def _lock_entry(ctx: _ReportContext, skill: Skill) -> tuple[str, LockEntry | Non
         return clone, None
 
 
-def _tier_of(
-    skill: Skill, clone: str, ctx: _ReportContext
-) -> tuple[str, str | None, list[str]]:
+def _tier_of(skill: Skill, clone: str, ctx: _ReportContext) -> tuple[str, str | None, list[str]]:
     """(tier, shelf topic, install folders): installed when an install folder holds a
     link to the skill's folder or to its vetted copy, shelved when the shelf state
     holds one of them, else library."""
@@ -132,9 +130,7 @@ def _clone_linked(skill: Skill, clone: str, tier: str, ctx: _ReportContext) -> b
     if tier == TIER_INSTALLED:
         return target in ctx.installs
     shelved = ctx.state.entries.get(skill.name)
-    return (
-        tier == TIER_SHELVED and shelved is not None and _real(shelved.folder) == target
-    )
+    return tier == TIER_SHELVED and shelved is not None and _real(shelved.folder) == target
 
 
 def _scan_summary(record: ModelScanRecord | None) -> dict[str, object] | None:
@@ -160,9 +156,7 @@ def _rule_summary(record: RuleScanRecord | None) -> dict[str, object] | None:
     return {"passed": record.passed, "version": record.version, "time": record.time}
 
 
-def _vetted_summary(
-    clone: str, name: str, entry: LockEntry | None
-) -> dict[str, object]:
+def _vetted_summary(clone: str, name: str, entry: LockEntry | None) -> dict[str, object]:
     """The vetted copy's state (R43): `ok`, `changed`, `missing` (recorded, folder
     gone) or `none` (no copy recorded); the check needs no `skilljudge` (R32a)."""
     record = entry.vetted if entry else None
@@ -215,10 +209,7 @@ def _matches_query(row: Mapping[str, object], query: str | None) -> bool:
     if not query:
         return True
     needle = query.lower()
-    return (
-        needle in str(row["name"]).lower()
-        or needle in str(row.get("description") or "").lower()
-    )
+    return needle in str(row["name"]).lower() or needle in str(row.get("description") or "").lower()
 
 
 def skills_document(
@@ -258,9 +249,7 @@ def _skills_text(doc: Mapping[str, Any], query: str | None) -> str:
     width = max(max(len(str(r["name"])) for r in rows), 5)
     head = f"{'SKILL':<{width}}  {'ORIGIN':<11}  {'TIER':<9}  {'IDLE_TK':>7}  {'ACTIVE_TK':>9}"
     lines = ["", head + "  DESCRIPTION", "-" * len(head) + "  " + "-" * 24]
-    shared = {
-        n for n in (r["name"] for r in rows) if [r["name"] for r in rows].count(n) > 1
-    }
+    shared = {n for n in (r["name"] for r in rows) if [r["name"] for r in rows].count(n) > 1}
     for r in rows:
         desc = _short(r["description"] or "(no description)")
         desc = desc if len(desc) <= 72 else desc[:69] + "..."
@@ -269,9 +258,7 @@ def _skills_text(doc: Mapping[str, Any], query: str | None) -> str:
             f"{r['idle_tokens']:>7}  {_active_text(r):>9}  {desc}"
         )
         if r["link"]:
-            lines.append(
-                "  ↳ linked to its clone, not a vetted copy (see `skillm doctor`)"
-            )
+            lines.append("  ↳ linked to its clone, not a vetted copy (see `skillm doctor`)")
         if r["name"] in shared:
             mark = " (shadowed)" if r["shadowed"] else ""
             lines.append(f"  ↳ --from {_short(r['source'])}{mark}")
@@ -283,9 +270,7 @@ def _skills_text(doc: Mapping[str, Any], query: str | None) -> str:
 # list --installed (R21, R21a)
 
 
-def _installed_row(
-    scope: str, entry: Path, topics: Mapping[str, str]
-) -> dict[str, object] | None:
+def _installed_row(scope: str, entry: Path, topics: Mapping[str, str]) -> dict[str, object] | None:
     """One entry of an install folder, or None when it is no skill (R21): a link whose
     target is missing is a broken row with cost 0 (R21a); a generated topic shelf is
     one row of kind `shelf` (R21)."""
@@ -414,9 +399,7 @@ def _scope_text(label: str, rows: list[dict[str, Any]]) -> list[str]:
     tiers = [_tier_label(r) for r in rows]
     nw, tw = max(len(n) for n in names), max(len(t) for t in tiers + ["TIER"])
     lines = [f"{label}:", ""]
-    lines.append(
-        f"  {'SKILL':<{nw}}  {'TIER':<{tw}}  {'IDLE_TK':>7}  {'ACTIVE_TK':>9}  FOLDER"
-    )
+    lines.append(f"  {'SKILL':<{nw}}  {'TIER':<{tw}}  {'IDLE_TK':>7}  {'ACTIVE_TK':>9}  FOLDER")
     for name, tier, r in zip(names, tiers, rows, strict=True):
         folder = _short(home_short(Path(r["folder"]))) if r["folder"] else "?"
         lines.append(
@@ -424,17 +407,14 @@ def _scope_text(label: str, rows: list[dict[str, Any]]) -> list[str]:
             f"{r['active_tokens']:>9}  {folder}"
         )
         if r["install_folders"]:
-            folders = ", ".join(
-                _short(home_short(Path(f))) for f in r["install_folders"]
-            )
+            folders = ", ".join(_short(home_short(Path(f))) for f in r["install_folders"])
             lines.append(f"  {'':<{nw}}  in: {folders}")
     idle = sum(r["idle_tokens"] for r in rows)
     listing = sum(r["listing_tokens"] for r in rows)
     active = sum(r["active_tokens"] for r in rows)
     lines += [
         "",
-        f"  {len(rows)} skills, ~{idle} idle / ~{active} active tokens, "
-        f"~{listing} in the listing",
+        f"  {len(rows)} skills, ~{idle} idle / ~{active} active tokens, ~{listing} in the listing",
         "",
     ]
     return lines
@@ -498,18 +478,14 @@ def _scan_lines(row: Mapping[str, Any]) -> list[str]:
     lines: list[str] = []
     scan = row["scan"]
     if scan:
-        confirmed = (
-            f", confirmed {scan['confirmed_at']}" if scan["confirmed_at"] else ""
-        )
+        confirmed = f", confirmed {scan['confirmed_at']}" if scan["confirmed_at"] else ""
         lines.append(
             f"  Scan:        {_short(scan['verdict'])} on {_short(scan['time'])}"
             f"{_short(confirmed)} (result {_short(scan['result_id'])})"
         )
         if scan["incomplete_reason"]:
             lines.append(f"  Reason:      {_short(scan['incomplete_reason'])}")
-        lines += [
-            _data_line("    finding", f) for f in scan["findings"][:_FINDINGS_SHOWN]
-        ]
+        lines += [_data_line("    finding", f) for f in scan["findings"][:_FINDINGS_SHOWN]]
         lines += [_data_line("    note", n) for n in scan["notes"][:_FINDINGS_SHOWN]]
     rule = row["rule_scan"]
     if rule:
@@ -524,9 +500,7 @@ def _scan_lines(row: Mapping[str, Any]) -> list[str]:
 
 def _info_text(doc: Mapping[str, Any]) -> str:
     row: dict[str, Any] = doc["skill"]
-    tier = str(row["tier"]) + (
-        f" on shelf {_short(row['shelf'])}" if row["shelf"] else ""
-    )
+    tier = str(row["tier"]) + (f" on shelf {_short(row['shelf'])}" if row["shelf"] else "")
     where = ", ".join(_short(home_short(Path(f))) for f in row["install_folders"])
     source = f"{row['origin']} ({_short(row['source'])})"
     if row["repo_origin"]:
@@ -539,18 +513,14 @@ def _info_text(doc: Mapping[str, Any]) -> str:
     if row["repo_url"]:
         lines.append(f"  Repo:        {_short(row['repo_url'])}")
     lines.append(f"  Description: {_short(row['description'] or '(no description)')}")
-    lines.append(
-        f"  Tokens:      ~{row['idle_tokens']} idle / ~{row['active_tokens']} active"
-    )
+    lines.append(f"  Tokens:      ~{row['idle_tokens']} idle / ~{row['active_tokens']} active")
     if row["helpers"]:
         lines.append(f"  Helpers:     {_short(', '.join(row['helpers']))}")
     lines.append(f"  Path:        {_short(home_short(Path(row['folder'])))}")
     lines += _scan_lines(row)
     if row["frontmatter"]:
         lines.append("  Frontmatter:")
-        lines += [
-            f"    {_short(i['key'])}: {_short(i['value'])}" for i in row["frontmatter"]
-        ]
+        lines += [f"    {_short(i['key'])}: {_short(i['value'])}" for i in row["frontmatter"]]
     if doc["also"]:
         lines += ["", f"  Also available ({len(doc['also'])}):"]
         lines += [

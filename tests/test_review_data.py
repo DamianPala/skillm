@@ -29,9 +29,7 @@ def own(env: HomeEnv, name: str, description: str = "Own skill") -> Path:
     return write_skill(env.sources / "own" / name, name, description)
 
 
-def vetted(
-    env: HomeEnv, clone: str, name: str, description: str = "Library skill"
-) -> Path:
+def vetted(env: HomeEnv, clone: str, name: str, description: str = "Library skill") -> Path:
     return write_skill(env.skillm_dir / "vetted" / clone / name, name, description)
 
 
@@ -85,9 +83,7 @@ class TestRowsAndColumns:
         folder = own(bare_home, "alpha", "Does alpha things")
         link(bare_home, "alpha", folder)
         log("alpha", "install", days_ago(30))
-        row = rows(use("alpha", "s1", days_ago(2)), use("alpha", "s2", days_ago(3)))[
-            "alpha"
-        ]
+        row = rows(use("alpha", "s1", days_ago(2)), use("alpha", "s2", days_ago(3)))["alpha"]
         assert row["tier"] == "installed"
         assert row["origin"] == "own"
         assert row["real_folder"] is False
@@ -110,9 +106,7 @@ class TestRowsAndColumns:
         assert row["broken"] is False
         json.dumps(row)  # every value is JSON-ready
 
-    def test_one_row_per_name_even_in_two_install_folders(
-        self, bare_home: HomeEnv
-    ) -> None:
+    def test_one_row_per_name_even_in_two_install_folders(self, bare_home: HomeEnv) -> None:
         link(bare_home, "alpha", own(bare_home, "alpha"))
         assert list(rows()) == ["alpha"]
 
@@ -130,22 +124,16 @@ class TestRowsAndColumns:
         assert found["delta"]["origin"] == "third-party"
         assert found["alpha"]["origin"] == "own"
 
-    def test_a_shelf_is_no_row_and_not_a_skill_in_the_listing(
-        self, bare_home: HomeEnv
-    ) -> None:
+    def test_a_shelf_is_no_row_and_not_a_skill_in_the_listing(self, bare_home: HomeEnv) -> None:
         gamma = own(bare_home, "gamma")
         shelve(bare_home, {"gamma": (gamma, "misc")})
         for folder in (".claude/skills", ".agents/skills"):
             write_skill(bare_home.home / folder / "shelf-misc", "shelf-misc", "Shelf")
         # a real folder with the shelf prefix is a generated shelf even without state
-        write_skill(
-            bare_home.home / ".claude" / "skills" / "shelf-old", "shelf-old", "Old"
-        )
+        write_skill(bare_home.home / ".claude" / "skills" / "shelf-old", "shelf-old", "Old")
         assert list(rows()) == ["gamma"]
 
-    def test_a_link_to_a_skill_named_like_a_shelf_is_a_row(
-        self, bare_home: HomeEnv
-    ) -> None:
+    def test_a_link_to_a_skill_named_like_a_shelf_is_a_row(self, bare_home: HomeEnv) -> None:
         folder = own(bare_home, "shelf-life")
         link(bare_home, "shelf-life", folder)
         assert list(rows()) == ["shelf-life"]
@@ -161,17 +149,13 @@ class TestRowsAndColumns:
     def test_a_broken_link_is_a_row_without_a_skill(self, bare_home: HomeEnv) -> None:
         skills = bare_home.home / ".claude" / "skills"
         skills.mkdir(parents=True)
-        (skills / "ghost").symlink_to(
-            bare_home.home / "nowhere", target_is_directory=True
-        )
+        (skills / "ghost").symlink_to(bare_home.home / "nowhere", target_is_directory=True)
         row = rows()["ghost"]
         assert row["broken"] is True
         assert row["tokens"] == 0
         assert row["description"] is None
 
-    def test_a_description_with_markup_stays_a_plain_string(
-        self, bare_home: HomeEnv
-    ) -> None:
+    def test_a_description_with_markup_stays_a_plain_string(self, bare_home: HomeEnv) -> None:
         text = "<script>alert(1)</script> & <b>bold</b>"
         link(bare_home, "alpha", own(bare_home, "alpha", text))
         data = skillm.dashboard_document(now=NOW, usage=skillm.UsageData())
@@ -191,9 +175,7 @@ class TestRowsAndColumns:
 
 
 class TestShelvedAndShared:
-    def test_a_shelved_skill_has_its_topic_and_name_cost(
-        self, bare_home: HomeEnv
-    ) -> None:
+    def test_a_shelved_skill_has_its_topic_and_name_cost(self, bare_home: HomeEnv) -> None:
         gamma = own(bare_home, "gamma-skill-name", "x" * 400)
         shelve(bare_home, {"gamma-skill-name": (gamma, "misc")})
         row = rows()["gamma-skill-name"]
@@ -260,9 +242,7 @@ class TestShelvedAndShared:
 
 
 class TestTokens:
-    def test_installed_is_the_idle_cost_with_nothing_beside_it(
-        self, bare_home: HomeEnv
-    ) -> None:
+    def test_installed_is_the_idle_cost_with_nothing_beside_it(self, bare_home: HomeEnv) -> None:
         link(bare_home, "alpha", own(bare_home, "alpha", "z" * 100))
         row = rows()["alpha"]
         assert row["tokens"] == (len("- alpha") + 100) // skillm.CHARS_PER_TOKEN
@@ -300,9 +280,7 @@ class TestStateAndSuggestion:
             "idle": "unused",
         }
 
-    def test_the_suggestion_differs_from_an_installed_tier_only(
-        self, bare_home: HomeEnv
-    ) -> None:
+    def test_the_suggestion_differs_from_an_installed_tier_only(self, bare_home: HomeEnv) -> None:
         found = self.build(bare_home, "installed")
         assert {n: r["suggestion"] for n, r in found.items()} == {
             "fresh": None,  # new: empty
@@ -346,9 +324,7 @@ class TestInstallDate:
         assert row["installed_at"] == days_ago(60).isoformat(timespec="seconds")
         assert row["state"] == "unused"  # a link made yesterday does not make it new
 
-    def test_without_a_log_entry_the_link_date_is_used(
-        self, bare_home: HomeEnv
-    ) -> None:
+    def test_without_a_log_entry_the_link_date_is_used(self, bare_home: HomeEnv) -> None:
         link(bare_home, "alpha", own(bare_home, "alpha"))
         for folder in (".claude/skills", ".agents/skills"):
             set_mtime(bare_home.home / folder / "alpha", days_ago(3))
@@ -357,13 +333,9 @@ class TestInstallDate:
         assert row["state"] == "new"
 
     def test_a_real_folder_uses_the_folders_date(self, bare_home: HomeEnv) -> None:
-        folder = write_skill(
-            bare_home.home / ".claude" / "skills" / "solo", "solo", "x"
-        )
+        folder = write_skill(bare_home.home / ".claude" / "skills" / "solo", "solo", "x")
         set_mtime(folder, days_ago(50))
-        assert rows()["solo"]["installed_at"] == days_ago(50).isoformat(
-            timespec="seconds"
-        )
+        assert rows()["solo"]["installed_at"] == days_ago(50).isoformat(timespec="seconds")
 
     def test_a_shelve_line_alone_is_no_install_date(self, bare_home: HomeEnv) -> None:
         folder = own(bare_home, "gamma")
@@ -383,9 +355,7 @@ class TestInstallDate:
             json.dumps({"action": "install", "skill": "alpha", "time": "not a time"}),
             "{broken",
         ]
-        (bare_home.skillm_dir / "actions.jsonl").write_text(
-            "\n".join(lines), encoding="utf-8"
-        )
+        (bare_home.skillm_dir / "actions.jsonl").write_text("\n".join(lines), encoding="utf-8")
         row = rows()["alpha"]
         assert row["installer"]["name"] == "skillm"  # a bad time still says who
         assert row["installed_at"] is not None  # the link's date
@@ -410,9 +380,7 @@ def write_wrangler(env: HomeEnv, text: str) -> None:
 def write_skill_lock(env: HomeEnv, data: object) -> None:
     path = env.home / ".agents" / ".skill-lock.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        data if isinstance(data, str) else json.dumps(data), encoding="utf-8"
-    )
+    path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
 
 
 def skill_lock(sources: dict[str, str]) -> dict[str, object]:
@@ -501,9 +469,7 @@ class TestInstaller:
             "\ufeff",
         ],
     )
-    def test_a_malformed_record_never_breaks_the_rows(
-        self, bare_home: HomeEnv, text: str
-    ) -> None:
+    def test_a_malformed_record_never_breaks_the_rows(self, bare_home: HomeEnv, text: str) -> None:
         self.mk(bare_home)
         write_wrangler(bare_home, text)
         write_skill_lock(bare_home, text)
@@ -512,9 +478,7 @@ class TestInstaller:
         for name in ("a4",):
             assert found[name]["installer"]["name"] == "unknown"
 
-    def test_a_record_over_the_size_cap_is_skipped_with_a_warning(
-        self, bare_home: HomeEnv
-    ) -> None:
+    def test_a_record_over_the_size_cap_is_skipped_with_a_warning(self, bare_home: HomeEnv) -> None:
         self.mk(bare_home)
         padding = " " * (skillm.RECORD_MAX_BYTES + 1)
         write_skill_lock(bare_home, '{"skills": {"a1": {}}}' + padding)
@@ -575,17 +539,13 @@ class TestNotes:
     @pytest.mark.parametrize(
         "data", ["{bad", [], {"version": 2, "notes": {}}, {"notes": []}, "[" * 200_000]
     )
-    def test_a_bad_file_is_a_warning_and_no_notes(
-        self, bare_home: HomeEnv, data: object
-    ) -> None:
+    def test_a_bad_file_is_a_warning_and_no_notes(self, bare_home: HomeEnv, data: object) -> None:
         link(bare_home, "alpha", own(bare_home, "alpha"))
         self.put(bare_home, data)
         assert rows()["alpha"]["note"] is None
         assert any("notes.json" in w for w in warnings_of())
 
-    def test_the_notes_file_is_never_created_by_reading(
-        self, bare_home: HomeEnv
-    ) -> None:
+    def test_the_notes_file_is_never_created_by_reading(self, bare_home: HomeEnv) -> None:
         link(bare_home, "alpha", own(bare_home, "alpha"))
         rows()
         assert not (bare_home.skillm_dir / "notes.json").exists()
@@ -595,9 +555,7 @@ class TestLeftovers:
     def codex_skill(self, env: HomeEnv, name: str) -> Path:
         return write_skill(env.home / ".codex" / "skills" / name, name, f"Old {name}")
 
-    def test_a_skill_in_the_codex_folder_is_a_leftover(
-        self, bare_home: HomeEnv
-    ) -> None:
+    def test_a_skill_in_the_codex_folder_is_a_leftover(self, bare_home: HomeEnv) -> None:
         self.codex_skill(bare_home, "old-one")
         found = skillm.find_leftovers()
         assert [(f.name, f.harness) for f in found] == [("old-one", "codex")]
@@ -614,17 +572,13 @@ class TestLeftovers:
         assert found.is_link is True
         assert found.resolved == target.resolve()
 
-    def test_hidden_broken_and_non_skill_entries_are_skipped(
-        self, bare_home: HomeEnv
-    ) -> None:
+    def test_hidden_broken_and_non_skill_entries_are_skipped(self, bare_home: HomeEnv) -> None:
         folder = bare_home.home / ".codex" / "skills"
         write_skill(folder / ".system" / "inner", "inner", "x")
         write_skill(folder / ".hidden", "hidden", "x")
         (folder / "no-skill").mkdir()
         (folder / "a-file").write_text("x", encoding="utf-8")
-        (folder / "broken").symlink_to(
-            bare_home.home / "gone", target_is_directory=True
-        )
+        (folder / "broken").symlink_to(bare_home.home / "gone", target_is_directory=True)
         assert skillm.find_leftovers() == []
 
     def test_no_codex_folder_is_no_leftover(self, bare_home: HomeEnv) -> None:
@@ -677,9 +631,7 @@ class TestLeftovers:
 
 
 class TestUsageThroughTheDocument:
-    def test_sessions_not_files_and_the_header_figures(
-        self, bare_home: HomeEnv
-    ) -> None:
+    def test_sessions_not_files_and_the_header_figures(self, bare_home: HomeEnv) -> None:
         link(bare_home, "alpha", own(bare_home, "alpha"))
         proj = bare_home.home / ".claude" / "projects" / "p"
         call = {
@@ -687,9 +639,7 @@ class TestUsageThroughTheDocument:
             "sessionId": "sid-1",
             "timestamp": "2026-12-04T10:00:00Z",
             "message": {
-                "content": [
-                    {"type": "tool_use", "name": "Skill", "input": {"skill": "alpha"}}
-                ]
+                "content": [{"type": "tool_use", "name": "Skill", "input": {"skill": "alpha"}}]
             },
         }
         usage_fixtures.write_lines(proj / "sid-1.jsonl", [json.dumps(call)])
@@ -727,9 +677,7 @@ class TestUsageThroughTheDocument:
         assert header["codex_sessions"] == 3  # type: ignore[index]
         assert header["catalog_sweeps"] == 1  # type: ignore[index]
 
-    def test_an_unreadable_transcript_is_counted_as_skipped(
-        self, usage_home: HomeEnv
-    ) -> None:
+    def test_an_unreadable_transcript_is_counted_as_skipped(self, usage_home: HomeEnv) -> None:
         if os.geteuid() == 0:
             pytest.skip("root reads everything")
         link(usage_home, "alpha", own(usage_home, "alpha"))
@@ -742,9 +690,7 @@ class TestUsageThroughTheDocument:
         assert doc["usage"]["skipped_unreadable"] == 1  # type: ignore[index]
         assert doc["rows"][0]["uses"]["claude"] == 1  # type: ignore[index]
 
-    def test_an_empty_home_gives_no_rows_and_no_warnings(
-        self, bare_home: HomeEnv
-    ) -> None:
+    def test_an_empty_home_gives_no_rows_and_no_warnings(self, bare_home: HomeEnv) -> None:
         doc = skillm.dashboard_document(now=NOW)
         assert doc["rows"] == []
         assert doc["warnings"] == []
@@ -807,9 +753,7 @@ class TestDashboardCommand:
         assert error["kind"] == "invalid_input"
         assert error["next"] == ["skillm", "dashboard", "--json"]
 
-    def test_the_schema_describes_it_as_read_only_and_conforming(
-        self, bare_home: HomeEnv
-    ) -> None:
+    def test_the_schema_describes_it_as_read_only_and_conforming(self, bare_home: HomeEnv) -> None:
         result = bare_home.run("schema", "dashboard")
         detail = json.loads(result.stdout)
         assert detail["effects"] == "read_only"

@@ -54,13 +54,7 @@ class Client:
         headers: dict[str, str] | None = None,
         raw: bytes | None = None,
     ) -> tuple[int, dict[str, str], bytes]:
-        data = (
-            raw
-            if raw is not None
-            else None
-            if body is None
-            else json.dumps(body).encode()
-        )
+        data = raw if raw is not None else None if body is None else json.dumps(body).encode()
         request = urllib.request.Request(self.base + path, data=data, method=method)
         if data is not None:
             request.add_header("Content-Type", "application/json")
@@ -228,29 +222,21 @@ class TestAccess:
         assert served.call("GET", "/api/data", token="x" * 43)[0] == 403
         assert served.call("GET", "/api/data", token="")[0] == 403
 
-    def test_the_token_in_the_address_opens_the_page_and_the_data(
-        self, served: Client
-    ) -> None:
+    def test_the_token_in_the_address_opens_the_page_and_the_data(self, served: Client) -> None:
         status, _, body = served.call("GET", f"/?token={served.token}", token=None)
         assert status == 200 and b"<title>skillm dashboard</title>" in body
         status, _, _ = served.call("GET", f"/api/data?token={served.token}", token=None)
         assert status == 200
 
-    def test_a_host_header_other_than_the_printed_address_is_403(
-        self, served: Client
-    ) -> None:
+    def test_a_host_header_other_than_the_printed_address_is_403(self, served: Client) -> None:
         port = served.server.server_address[1]
         for host in ("evil.example", f"localhost:{port}", f"127.0.0.1:{port + 1}", ""):
             assert served.call("GET", "/api/data", host=host)[0] == 403, host
         assert served.call("GET", "/api/data", host=f"127.0.0.1:{port}")[0] == 200
 
-    def test_a_change_with_the_token_only_in_the_address_is_refused(
-        self, served: Client
-    ) -> None:
+    def test_a_change_with_the_token_only_in_the_address_is_refused(self, served: Client) -> None:
         path = f"/api/note?token={served.token}"
-        status, _, _ = served.call(
-            "POST", path, {"name": "alpha", "text": "x"}, token=None
-        )
+        status, _, _ = served.call("POST", path, {"name": "alpha", "text": "x"}, token=None)
         assert status == 403
         assert not skillm.get_paths().notes.exists()
 
@@ -262,9 +248,7 @@ class TestAccess:
         )
         assert status == 403
 
-    def test_the_address_names_127_0_0_1_and_a_long_random_token(
-        self, served: Client
-    ) -> None:
+    def test_the_address_names_127_0_0_1_and_a_long_random_token(self, served: Client) -> None:
         address = served.server.address()
         assert address.startswith("http://127.0.0.1:")
         assert served.server.server_address[0] == "127.0.0.1"
@@ -295,16 +279,12 @@ class TestAccess:
         assert status == 403
         assert "sessionStorage.getItem('skillm-token')" in page
         assert served.token not in page and "api/data" not in page
-        nonce = re.search(
-            r"script-src 'nonce-([^']+)'", headers["Content-Security-Policy"]
-        )
+        nonce = re.search(r"script-src 'nonce-([^']+)'", headers["Content-Security-Policy"])
         assert nonce and f'nonce="{nonce.group(1)}"' in page
         for bare in ("/api/data", "/nothing"):
             assert b"sessionStorage" not in served.call("GET", bare, token=None)[2]
 
-    def test_only_a_right_host_with_no_token_at_all_gets_that_page(
-        self, served: Client
-    ) -> None:
+    def test_only_a_right_host_with_no_token_at_all_gets_that_page(self, served: Client) -> None:
         wrong_host = served.call("GET", "/", token=None, host="evil.example")
         wrong_token = served.call("GET", "/?token=nope", token=None)
         assert wrong_host[0] == wrong_token[0] == 403
@@ -347,10 +327,7 @@ class TestAccess:
     def test_the_post_body_rules(self, served: Client) -> None:
         post = served.call
         assert (
-            post(
-                "POST", "/api/note", raw=b"{}", headers={"Content-Type": "text/plain"}
-            )[0]
-            == 415
+            post("POST", "/api/note", raw=b"{}", headers={"Content-Type": "text/plain"})[0] == 415
         )
         assert post("POST", "/api/note", raw=b"not json")[0] == 400
         assert post("POST", "/api/note", raw=b"[1, 2]")[0] == 400
@@ -389,9 +366,7 @@ class TestPage:
         for path in re.findall(r"api\('(/api/[a-z-]+)", page):
             assert path.startswith("/api/")
 
-    def test_the_page_puts_values_in_as_text_never_as_markup(
-        self, served: Client
-    ) -> None:
+    def test_the_page_puts_values_in_as_text_never_as_markup(self, served: Client) -> None:
         page = self.page(served)
         for sink in (
             "innerHTML",
@@ -407,9 +382,7 @@ class TestPage:
         assert "textContent" in page
         assert not re.search(r"\son[a-z]+=", page)  # no inline event handlers
 
-    def test_the_page_follows_the_color_scheme_and_loads_no_fonts(
-        self, served: Client
-    ) -> None:
+    def test_the_page_follows_the_color_scheme_and_loads_no_fonts(self, served: Client) -> None:
         page = self.page(served)
         assert "prefers-color-scheme: dark" in page
         assert "@font-face" not in page and "font-family: http" not in page
@@ -448,13 +421,9 @@ class TestHostileValues:
         assert json.loads(body)["rows"]
         assert folder.is_dir()
 
-    def test_skill_text_is_served_as_json_text(
-        self, served: Client, spec_home: HomeEnv
-    ) -> None:
+    def test_skill_text_is_served_as_json_text(self, served: Client, spec_home: HomeEnv) -> None:
         folder = write_skill(spec_home.sources / "own" / "evil", "evil", "<b>x</b>")
-        (folder / "SKILL.md").write_text(
-            "# <script>alert(1)</script>\n", encoding="utf-8"
-        )
+        (folder / "SKILL.md").write_text("# <script>alert(1)</script>\n", encoding="utf-8")
         cli(spec_home, "install", "evil")
         row = served.rows()["evil"]
         status, headers, body = served.call(
@@ -507,21 +476,15 @@ class TestData:
         cli(spec_home, "uninstall", "alpha")
         assert sorted(served.rows()) == ["gamma"]
 
-    def test_the_rows_are_the_dashboard_json_rows(
-        self, served: Client, spec_home: HomeEnv
-    ) -> None:
+    def test_the_rows_are_the_dashboard_json_rows(self, served: Client, spec_home: HomeEnv) -> None:
         cli(spec_home, "install", "alpha")
         page = served.get("/api/data")
         cmd = json.loads(spec_home.run("dashboard", "--json").stdout)
         assert [r["name"] for r in page["rows"]] == [r["name"] for r in cmd["rows"]]
         assert page["usage"] == cmd["usage"]
 
-    def test_a_leftover_row_has_the_leftover_tier(
-        self, served: Client, spec_home: HomeEnv
-    ) -> None:
-        write_skill(
-            spec_home.home / ".codex" / "skills" / "old", "old", "Left in Codex"
-        )
+    def test_a_leftover_row_has_the_leftover_tier(self, served: Client, spec_home: HomeEnv) -> None:
+        write_skill(spec_home.home / ".codex" / "skills" / "old", "old", "Left in Codex")
         row = served.rows()["old"]
         assert row["tier"] == "leftover" and row["leftover"] is True
 
@@ -552,17 +515,13 @@ class TestNotes:
         self, served: Client, spec_home: HomeEnv
     ) -> None:
         cli(spec_home, "install", "alpha")
-        status, result = served.post(
-            "/api/note", {"name": "alpha", "text": " keep this "}
-        )
+        status, result = served.post("/api/note", {"name": "alpha", "text": " keep this "})
         assert status == 200 and result["status"] == "done"
         saved = json.loads((spec_home.skillm_dir / "notes.json").read_text())
         assert saved == {"version": 1, "notes": {"alpha": "keep this"}}
         assert served.rows()["alpha"]["note"] == "keep this"
 
-    def test_an_empty_text_removes_the_note(
-        self, served: Client, spec_home: HomeEnv
-    ) -> None:
+    def test_an_empty_text_removes_the_note(self, served: Client, spec_home: HomeEnv) -> None:
         served.post("/api/note", {"name": "alpha", "text": "x"})
         served.post("/api/note", {"name": "beta", "text": "y"})
         served.post("/api/note", {"name": "alpha", "text": "  "})
@@ -604,10 +563,7 @@ class TestTierClicks:
         assert sorted(e["folder"] for e in logged) == sorted(
             str(p.parent) for p in links(spec_home, "alpha")
         )
-        assert (
-            result["row"]["tier"] == "library"
-            and result["row"]["install_folders"] == []
-        )
+        assert result["row"]["tier"] == "library" and result["row"]["install_folders"] == []
         assert result["undo"]["tier"] == "installed"
         assert (spec_home.sources / "own" / "alpha" / "SKILL.md").is_file()
 
@@ -649,9 +605,7 @@ class TestTierClicks:
         state = shelf_state()
         assert state.entries["alpha"].topic == "web"
         assert state.entries["alpha"].hint == "the first one"
-        assert (
-            spec_home.home / ".agents" / "skills" / "shelf-web" / "SKILL.md"
-        ).is_file()
+        assert (spec_home.home / ".agents" / "skills" / "shelf-web" / "SKILL.md").is_file()
         _, undone = served.post("/api/change", result["undo"])
         assert undone["status"] == "done", undone
         assert is_installed(spec_home, "alpha")
@@ -669,9 +623,7 @@ class TestTierClicks:
         entry = shelf_state().entries["gamma"]
         assert (entry.topic, entry.hint) == ("web", "old hint")
 
-    def test_the_same_topic_again_changes_nothing(
-        self, served: Client, spec_home: HomeEnv
-    ) -> None:
+    def test_the_same_topic_again_changes_nothing(self, served: Client, spec_home: HomeEnv) -> None:
         cli(spec_home, "shelve", "gamma", "--shelf", "web")
         result = served.change("gamma", "shelved", topic="web")
         assert result["status"] == "unchanged"
@@ -692,9 +644,7 @@ class TestTierClicks:
         cli(spec_home, "shelve", "gamma", "--shelf", "web")
         result = served.change("gamma", "library")
         assert result["status"] == "done"
-        assert (
-            result["row"]["tier"] == "library" and result["row"]["last_shelf"] == "web"
-        )
+        assert result["row"]["tier"] == "library" and result["row"]["last_shelf"] == "web"
         assert not shelf_state().entries
         again = served.change("gamma", "installed")  # the kept row still works
         assert again["status"] == "done" and is_installed(spec_home, "gamma")
@@ -737,9 +687,7 @@ class TestTierClicks:
         self, served: Client, spec_home: HomeEnv
     ) -> None:
         cli(spec_home, "install", "alpha")
-        other = write_skill(
-            spec_home.sources / "second" / "alpha", "alpha", "Another alpha"
-        )
+        other = write_skill(spec_home.sources / "second" / "alpha", "alpha", "Another alpha")
         (other / "SKILL.md").write_text(
             "---\nname: alpha\ndescription: Another alpha\n---\n" + "more text\n" * 200,
             encoding="utf-8",
@@ -760,9 +708,7 @@ class TestTierClicks:
         assert served.change("gone", "library")["status"] == "done"
         assert not os.path.lexists(link)
 
-    def test_a_leftover_row_has_no_tier_control(
-        self, served: Client, spec_home: HomeEnv
-    ) -> None:
+    def test_a_leftover_row_has_no_tier_control(self, served: Client, spec_home: HomeEnv) -> None:
         write_skill(spec_home.home / ".codex" / "skills" / "old", "old", "Left")
         row = served.rows()["old"]
         body = {
@@ -824,9 +770,7 @@ class TestRealFolder:
         assert result["status"] == "done", result
         assert not folder.exists()
         kept = spec_home.skillm_dir / "rescued" / "solo"
-        assert (kept / "SKILL.md").is_file() and (
-            kept / "extra.txt"
-        ).read_text() == "kept"
+        assert (kept / "SKILL.md").is_file() and (kept / "extra.txt").read_text() == "kept"
         assert [Path(c[-1]).name for c in spec_home.trash_calls()] == ["solo"]
         logged = log_of(spec_home, "solo", "uninstall")
         assert [e["folder"] for e in logged] == [str(folder.parent)]
@@ -846,9 +790,7 @@ class TestRealFolder:
         assert Path(entry.folder).name == "solo" and "rescued" in entry.folder
         assert done["undo"] is None and done["no_undo"]
 
-    def test_moving_it_to_installed_is_no_change(
-        self, served: Client, spec_home: HomeEnv
-    ) -> None:
+    def test_moving_it_to_installed_is_no_change(self, served: Client, spec_home: HomeEnv) -> None:
         self.make(spec_home)
         assert served.change("solo", "installed")["status"] == "unchanged"
 
@@ -902,17 +844,13 @@ class TestLeftovers:
         status, result = served.post(
             "/api/leftover", {"name": "old", "folder": row["leftover_folders"][0]}
         )
-        assert (
-            status == 200 and result["status"] == "done" and result["removed"] is True
-        )
+        assert status == 200 and result["status"] == "done" and result["removed"] is True
         assert not old.exists()
         assert [Path(c[-1]).name for c in spec_home.trash_calls()] == ["old"]
         assert len(log_of(spec_home, "old", "remove_leftover")) == 1
         assert "old" not in served.rows() and result["no_undo"]
 
-    def test_only_a_real_leftover_can_be_removed(
-        self, served: Client, spec_home: HomeEnv
-    ) -> None:
+    def test_only_a_real_leftover_can_be_removed(self, served: Client, spec_home: HomeEnv) -> None:
         cli(spec_home, "install", "alpha")
         codex = str(spec_home.home / ".codex" / "skills")
         _, result = served.post("/api/leftover", {"name": "alpha", "folder": codex})
@@ -925,9 +863,7 @@ class TestLeftovers:
     ) -> None:
         old = write_skill(spec_home.home / ".codex" / "skills" / "old", "old", "Left")
         monkeypatch.setattr(skillm, "trash_available", lambda: False)
-        _, result = served.post(
-            "/api/leftover", {"name": "old", "folder": str(old.parent)}
-        )
+        _, result = served.post("/api/leftover", {"name": "old", "folder": str(old.parent)})
         assert result["status"] == "refused" and old.is_dir()
 
 
@@ -1004,9 +940,7 @@ class TestScanGate:
         served.change("sigma", "library")
         up = served.change("sigma", "installed")
         assert up["status"] == "flagged", up
-        assert (
-            up["scan"]["verdict"] == "warn" and "looks odd" in up["scan"]["findings"][0]
-        )
+        assert up["scan"]["verdict"] == "warn" and "looks odd" in up["scan"]["findings"][0]
         assert nowhere(spec_home, "sigma")
         assert record_of("sigma").confirmed_at is None
         body = {
@@ -1095,9 +1029,7 @@ class TestScanGate:
         cli(spec_home, "install", "omega", "--yes", "--force")
         served.change("omega", "library")
         served.change("omega", "installed")
-        query = urllib.parse.urlencode(
-            {"name": "omega", "folder": served.shown["omega"]["folder"]}
-        )
+        query = urllib.parse.urlencode({"name": "omega", "folder": served.shown["omega"]["folder"]})
         data = served.get(f"/api/skill-text?{query}")
         assert data["text"] == (folder / "SKILL.md").read_text()
 
@@ -1173,9 +1105,7 @@ class TestScanGate:
             status, _, body = served.call("GET", f"/api/skill-text?{query}")
             assert status == 404 and json.loads(body)["text"] is None, named
 
-    def test_the_page_caches_a_preview_by_result_id_not_by_name(
-        self, served: Client
-    ) -> None:
+    def test_the_page_caches_a_preview_by_result_id_not_by_name(self, served: Client) -> None:
         page = served.call("GET", "/")[2].decode()
         assert "'result:' + scan.text_id" in page
         assert "skillTexts.get(row.name)" not in page
@@ -1186,9 +1116,7 @@ class TestScanGate:
     ) -> None:
         folder, up = self.flag(served, spec_home, gate, "sigma")
         old = up["scan"]["result_id"]
-        (folder / "SKILL.md").write_text(
-            (folder / "SKILL.md").read_text() + "\nA new line.\n"
-        )
+        (folder / "SKILL.md").write_text((folder / "SKILL.md").read_text() + "\nA new line.\n")
         commit_lib(spec_home, "the clone changed after the page showed the result")
         _, again = served.post("/api/confirm", self.confirm_body(served, "sigma", old))
         new = again["scan"]["result_id"]
@@ -1204,9 +1132,7 @@ class TestScanGate:
         self, served: Client, spec_home: HomeEnv, gate: Gate
     ) -> None:
         folder, up = self.flag(served, spec_home, gate, "sigma")
-        (folder / "SKILL.md").write_text(
-            (folder / "SKILL.md").read_text() + "\nA new line.\n"
-        )
+        (folder / "SKILL.md").write_text((folder / "SKILL.md").read_text() + "\nA new line.\n")
         commit_lib(spec_home, "the clone changed")
         gate.judge("sigma", verdict="pass")
         body = self.confirm_body(served, "sigma", up["scan"]["result_id"])
@@ -1232,9 +1158,7 @@ class TestScanGate:
 
         monkeypatch.setattr(skillm, "scan_gate", spy)
         _, up = self.flag(served, spec_home, gate, "sigma")
-        served.post(
-            "/api/confirm", self.confirm_body(served, "sigma", up["scan"]["result_id"])
-        )
+        served.post("/api/confirm", self.confirm_body(served, "sigma", up["scan"]["result_id"]))
         assert seen[0].confirm_id is None and seen[-1].confirm
         assert seen[-1].confirm_id == up["scan"]["result_id"]
 
@@ -1246,9 +1170,7 @@ class TestScanGate:
         for eu in (False, True):
             with running(skillm.DashboardApp(eu=eu)) as page:
                 endpoint = page.get("/api/data")["scan_endpoint"]
-                assert endpoint == (
-                    skillm.EU_BASE_URL if eu else skillm.GLOBAL_BASE_URL
-                )
+                assert endpoint == (skillm.EU_BASE_URL if eu else skillm.GLOBAL_BASE_URL)
                 page.change("zeta", "library")
                 (spec_home.skillm_dir / "lock.json").unlink(missing_ok=True)
                 assert page.change("zeta", "installed")["status"] == "done"
@@ -1319,9 +1241,7 @@ class TestLimits:
     ) -> None:
         monkeypatch.setattr(skillm, "DASHBOARD_REQUEST_SECONDS", 0.6)
         with running() as page:
-            sock = socket.create_connection(
-                ("127.0.0.1", page.server.server_address[1])
-            )
+            sock = socket.create_connection(("127.0.0.1", page.server.server_address[1]))
             sock.settimeout(0.2)
             started, closed = time.monotonic(), False
             for byte in b"GET /api/data HTTP/1.0\r\nX-Slow: " + b"a" * 200:
@@ -1368,9 +1288,7 @@ class TestLimits:
         assert row["description"] == "w" * skillm.DASHBOARD_DESCRIPTION_MAX + " [cut]"
         assert row["tokens"] == (len("- wide") + 10_000) // skillm.CHARS_PER_TOKEN
 
-    def test_a_short_description_is_not_marked(
-        self, served: Client, spec_home: HomeEnv
-    ) -> None:
+    def test_a_short_description_is_not_marked(self, served: Client, spec_home: HomeEnv) -> None:
         write_skill(spec_home.home / ".claude" / "skills" / "tiny", "tiny", "Short.")
         assert served.rows()["tiny"]["description"] == "Short."
 
@@ -1424,9 +1342,7 @@ class TestOneChangeAtATime:
 
         monkeypatch.setattr(skillm, "uninstall_from_folders", slow)
         first: list[dict[str, Any]] = []
-        runner = threading.Thread(
-            target=lambda: first.append(served.change("alpha", "library"))
-        )
+        runner = threading.Thread(target=lambda: first.append(served.change("alpha", "library")))
         runner.start()
         assert started.wait(30)
         second = served.change("gamma", "library")
@@ -1468,9 +1384,7 @@ class TestOneChangeAtATime:
         change.start()
         assert started.wait(30)
         done: list[tuple[int, dict[str, Any]]] = []
-        finisher = threading.Thread(
-            target=lambda: done.append(client.post("/api/done", {}))
-        )
+        finisher = threading.Thread(target=lambda: done.append(client.post("/api/done", {})))
         finisher.start()
         time.sleep(0.4)
         assert not done and not stopped.is_set()  # Done is waiting for the change
@@ -1522,9 +1436,7 @@ class TestOneChangeAtATime:
         assert app.begin_stop(timeout=10) is True
         assert skillm.read_notes()[0] == {"alpha": "x"}
 
-    def test_after_done_a_note_is_refused_and_does_not_hang(
-        self, served: Client
-    ) -> None:
+    def test_after_done_a_note_is_refused_and_does_not_hang(self, served: Client) -> None:
         served.server.app.begin_stop()
         status, result = served.post("/api/note", {"name": "alpha", "text": "x"})
         assert status == 409 and result["status"] == "busy"
@@ -1612,9 +1524,7 @@ class TestTheCommand:
         )
         assert proc.stdout is not None
         line = proc.stdout.readline()
-        match = re.match(
-            r"skillm dashboard: (http://127\.0\.0\.1:(\d+)/\?token=(\S+))$", line
-        )
+        match = re.match(r"skillm dashboard: (http://127\.0\.0\.1:(\d+)/\?token=(\S+))$", line)
         assert match, line
         port, token = match.group(2), match.group(3)
         base = f"http://127.0.0.1:{port}"
@@ -1622,9 +1532,7 @@ class TestTheCommand:
         client.token, client.base, client.shown = token, base, {}
         return proc, match.group(1), client
 
-    def test_it_prints_its_address_serves_and_done_exits_0(
-        self, spec_home: HomeEnv
-    ) -> None:
+    def test_it_prints_its_address_serves_and_done_exits_0(self, spec_home: HomeEnv) -> None:
         proc, address, client = self.start(spec_home)
         try:
             assert len(address.split("token=")[1]) >= 43
@@ -1673,9 +1581,7 @@ class TestTheCommand:
     ) -> None:
         proc, address, client = self.start(spec_home)  # stdout is a pipe here
         try:
-            assert address.startswith("http://127.0.0.1:") and not address.startswith(
-                "{"
-            )
+            assert address.startswith("http://127.0.0.1:") and not address.startswith("{")
             assert client.get("/api/data")["rows"] == []
             client.post("/api/done", {})
             assert proc.wait(timeout=30) == 0
@@ -1691,9 +1597,7 @@ class TestTheCommand:
         found = detail.get("command", detail)
         assert found["format_defaults"] == {"tty": "text", "non_tty": "text"}
 
-    def test_json_still_prints_the_rows_and_serves_nothing(
-        self, spec_home: HomeEnv
-    ) -> None:
+    def test_json_still_prints_the_rows_and_serves_nothing(self, spec_home: HomeEnv) -> None:
         result = spec_home.run("dashboard", "--json")
         assert result.returncode == 0 and json.loads(result.stdout)["rows"] == []
 
@@ -1701,9 +1605,7 @@ class TestTheCommand:
         result = spec_home.run("dashboard", "--dry-run")
         assert result.returncode == 2 and "preview" in result.stderr
 
-    def test_a_linked_library_is_refused_before_serving(
-        self, spec_home: HomeEnv
-    ) -> None:
+    def test_a_linked_library_is_refused_before_serving(self, spec_home: HomeEnv) -> None:
         target = spec_home.home / "elsewhere"
         target.mkdir()
         library = spec_home.library

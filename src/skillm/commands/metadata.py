@@ -115,9 +115,7 @@ register_command_meta(
             "result; `changed` is false when it was already confirmed or under "
             "--dry-run."
         ),
-        exit_codes={
-            "1": "failure: no stored result to confirm, a pass or a block, or no --yes"
-        },
+        exit_codes={"1": "failure: no stored result to confirm, a pass or a block, or no --yes"},
     ),
 )
 register_command_meta(
@@ -129,9 +127,7 @@ register_command_meta(
             "One entry per named skill, each with one link result per install "
             "folder (`status`: removed, would_remove, absent, not_a_link, failed)."
         ),
-        exit_codes={
-            "1": "failure: the scope has no install folder, or a removal failed"
-        },
+        exit_codes={"1": "failure: the scope has no install folder, or a removal failed"},
     ),
 )
 

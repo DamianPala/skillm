@@ -98,9 +98,7 @@ def _make_writable_fd(path: Path) -> None:
         _add_owner_write(dirfd)
         for name in files:
             try:
-                fd = os.open(
-                    name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dirfd
-                )
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dirfd)
             except OSError:  # a link (ELOOP) or an unreadable file: leave it
                 continue
             try:

@@ -27,13 +27,10 @@ import skillm.commands.metadata  # noqa: F401 (register the shared command contr
 class ResultId(click.ParamType):
     name = "result id"
 
-    def convert(
-        self, value: Any, param: click.Parameter | None, ctx: click.Context | None
-    ) -> str:
+    def convert(self, value: Any, param: click.Parameter | None, ctx: click.Context | None) -> str:
         if not re.fullmatch(r"[0-9a-f]{12}", value):
             self.fail(
-                f"{value!r} is not a result id (12 lowercase hex digits); "
-                "write it as --confirm=ID",
+                f"{value!r} is not a result id (12 lowercase hex digits); write it as --confirm=ID",
                 param,
                 ctx,
             )
@@ -136,12 +133,8 @@ def _discovery_commands() -> list[RegisteredCommand]:
             callback=_adapt(actions.cmd_list, writes=False),
             help="list available skills",
             params=[
-                click.Argument(
-                    ["query"], required=False, help="filter by name or description"
-                ),
-                click.Option(
-                    ["--installed"], is_flag=True, help="show only installed skills"
-                ),
+                click.Argument(["query"], required=False, help="filter by name or description"),
+                click.Option(["--installed"], is_flag=True, help="show only installed skills"),
             ],
         ),
         RegisteredCommand(
@@ -150,9 +143,7 @@ def _discovery_commands() -> list[RegisteredCommand]:
             help="show skill details",
             params=[
                 click.Argument(["skill"], help="skill name"),
-                click.Option(
-                    ["--from", "from_repo"], help="show specific library repo version"
-                ),
+                click.Option(["--from", "from_repo"], help="show specific library repo version"),
             ],
         ),
     ]
@@ -190,9 +181,7 @@ def _installation_commands() -> list[RegisteredCommand]:
                     ["--from", "from_repo"],
                     help="pick skill from specific library repo",
                 ),
-                click.Argument(
-                    ["skills"], nargs=-1, required=True, help="skill name(s)"
-                ),
+                click.Argument(["skills"], nargs=-1, required=True, help="skill name(s)"),
             ],
         ),
         RegisteredCommand(
@@ -229,9 +218,7 @@ def _installation_commands() -> list[RegisteredCommand]:
                     type=click.Choice(extra_agent_names()),
                     help="also remove from this harness's skills folder",
                 ),
-                click.Argument(
-                    ["skills"], nargs=-1, required=True, help="skill name(s)"
-                ),
+                click.Argument(["skills"], nargs=-1, required=True, help="skill name(s)"),
             ],
         ),
     ]

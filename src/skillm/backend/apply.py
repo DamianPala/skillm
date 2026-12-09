@@ -248,9 +248,7 @@ def _entry_problem(decision: Decision, world: _World) -> BadEntry | None:
     name = decision.name
     if not safe_folder_name(name) or _is_git_name(name):
         return BadEntry(name, "is not a skill folder name")
-    if name.startswith(SHELF_PREFIX) and name[len(SHELF_PREFIX) :] in (
-        world.shelf.topics()
-    ):
+    if name.startswith(SHELF_PREFIX) and name[len(SHELF_PREFIX) :] in (world.shelf.topics()):
         return BadEntry(name, "is a generated shelf, not a skill")
     if not _is_known(name, world):
         return BadEntry(
@@ -308,8 +306,7 @@ def _bad_entries_error(path: Path, bad: list[BadEntry]) -> CliError:
     count = f"{len(bad)} entr{'y' if len(bad) == 1 else 'ies'}"
     return CliError(
         KIND_INVALID_INPUT,
-        f"the decisions file {home_short(path)} has {count} apply refuses; "
-        "nothing was changed",
+        f"the decisions file {home_short(path)} has {count} apply refuses; nothing was changed",
         hint="\n".join(shown),
         context={"bad_entries": [b.as_dict() for b in bad]},
     )
@@ -332,9 +329,7 @@ def _plan_installed(item: ApplyItem, world: _World) -> None:
             kind = _entry_kind(link)
             if kind == "absent" or (kind == "link" and not _same_folder(link, target)):
                 item.changes.append(
-                    PlannedChange(
-                        ACT_INSTALL, str(folder), f"install into {home_short(folder)}"
-                    )
+                    PlannedChange(ACT_INSTALL, str(folder), f"install into {home_short(folder)}")
                 )
     on_shelf = world.shelf.entries.get(name)
     if on_shelf is not None:
@@ -371,9 +366,7 @@ def _plan_shelved(item: ApplyItem, world: _World) -> None:
     else:
         target = _expected_target(item.skill)
         needs_shelve = (
-            entry is None
-            or entry.topic != topic
-            or not _same_folder(entry.folder, target)
+            entry is None or entry.topic != topic or not _same_folder(entry.folder, target)
         )
     if needs_shelve:
         text = f"shelve on {SHELF_PREFIX}{topic}"
@@ -485,9 +478,7 @@ def _rescue_copy(name: str, entry: Path) -> tuple[Path | None, CliError | None]:
     return dest, None
 
 
-def _trash_entry(
-    name: str, entry: Path, *, action: str, notes: list[str]
-) -> CliError | None:
+def _trash_entry(name: str, entry: Path, *, action: str, notes: list[str]) -> CliError | None:
     """Send a folder or link to the trash and log it (R26a)."""
     if not trash_path(entry):
         return CliError(
@@ -550,9 +541,7 @@ def _run_installed(item: ApplyItem, options: ApplyOptions) -> SkillResult:
             command="install",
             repeat_flags=("--eu",) if options.eu else (),
         )
-        return _install_one(
-            name, item.skill or CliError(KIND_NOT_FOUND, name), opts, scope, False
-        )
+        return _install_one(name, item.skill or CliError(KIND_NOT_FOUND, name), opts, scope, False)
     result = SkillResult(name)
     change = unshelve_skill(name)
     if isinstance(change, CliError):
@@ -588,9 +577,7 @@ def _run_shelved(item: ApplyItem, options: ApplyOptions) -> SkillResult:
     if isinstance(change, CliError):
         result.error = change
         return result
-    result.links = (
-        [change.shelf_link] if change.shelf_link else []
-    ) + change.uninstalled
+    result.links = ([change.shelf_link] if change.shelf_link else []) + change.uninstalled
     result.notes += change.notes
     return result
 
@@ -604,12 +591,8 @@ def _remove_leftovers(item: ApplyItem, result: SkillResult) -> CliError | None:
             dest, err = _rescue_copy(name, left.entry)
             if err or dest is None:
                 return err
-            result.notes.append(
-                f"kept a copy of {home_short(left.entry)} in {home_short(dest)}"
-            )
-        err = _trash_entry(
-            name, left.entry, action="leftover_remove", notes=result.notes
-        )
+            result.notes.append(f"kept a copy of {home_short(left.entry)} in {home_short(dest)}")
+        err = _trash_entry(name, left.entry, action="leftover_remove", notes=result.notes)
         if err:
             return err
     return None
@@ -659,9 +642,7 @@ def _run_item(item: ApplyItem, options: ApplyOptions) -> SkillResult:
     try:
         return _RUNNERS[item.decision.tier](item, options)
     except OSError as err:
-        return SkillResult(
-            item.decision.name, error=_interrupted("apply", item.decision.name, err)
-        )
+        return SkillResult(item.decision.name, error=_interrupted("apply", item.decision.name, err))
 
 
 def _library_scans(items: list[ApplyItem]) -> list[Skill]:
@@ -669,15 +650,11 @@ def _library_scans(items: list[ApplyItem]) -> list[Skill]:
     return [
         i.skill
         for i in items
-        if i.skill is not None
-        and i.skill.source == "library"
-        and i.needs(ACT_INSTALL, ACT_SHELVE)
+        if i.skill is not None and i.skill.source == "library" and i.needs(ACT_INSTALL, ACT_SHELVE)
     ]
 
 
-def run_apply(
-    items: list[ApplyItem], options: ApplyOptions
-) -> list[SkillResult] | CliError:
+def run_apply(items: list[ApplyItem], options: ApplyOptions) -> list[SkillResult] | CliError:
     """Make the planned changes, one decision after another; a decision that fails
     does not stop the others (R27). Before any change: the trash command (R27b), the
     managed folders, and the owner's yes for the library skills it scans (R46)."""

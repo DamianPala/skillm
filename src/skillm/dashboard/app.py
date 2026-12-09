@@ -184,9 +184,7 @@ class DashboardApp:
         else:
             progress = self.progress[PROGRESS_REVIEW]
             try:
-                flight.usage = usage_collect(
-                    use_cache=self.use_cache, progress=progress
-                )
+                flight.usage = usage_collect(use_cache=self.use_cache, progress=progress)
             except Exception as err:  # noqa: BLE001 - every waiter gets the same error
                 flight.error = err
             finally:
@@ -225,9 +223,7 @@ class DashboardApp:
 
     def _exclusive(self, action: Callable[[], ChangeResult]) -> ChangeResult:
         if self.stopping or not self.change_lock.acquire(blocking=False):
-            why = (
-                "the page is stopping" if self.stopping else "another change is running"
-            )
+            why = "the page is stopping" if self.stopping else "another change is running"
             return ChangeResult(ST_BUSY, f"{why}; nothing was changed")
         steps = ChangeSteps(self.progress[PROGRESS_CHANGE])
         marker = _CHANGE_STEPS.set(steps)
@@ -331,8 +327,7 @@ class DashboardApp:
         tier, shelf, _folders = _tier_of(picked, clone, ctx)
         if tier != req.shown_tier:
             return _refused(
-                f"'{req.name}' is now {tier}, but the row shows {req.shown_tier}; "
-                "reload the page"
+                f"'{req.name}' is now {tier}, but the row shows {req.shown_tier}; reload the page"
             )
         if req.tier == tier and _skill_is_current(req, shelf, ctx.state):
             return ChangeResult(ST_UNCHANGED, f"'{req.name}' is already {req.tier}")
@@ -395,14 +390,10 @@ def _library_folder(name: str, fallback: str) -> str:
     found = find_all_by_name(name)
     if not found:
         return fallback
-    return str(
-        Path(os.path.realpath(_expected_target(min(found, key=_skill_priority))))
-    )
+    return str(Path(os.path.realpath(_expected_target(min(found, key=_skill_priority)))))
 
 
-def _is_current_choice(
-    req: ChangeRequest, main: _Place | None, state: ShelfState
-) -> bool:
+def _is_current_choice(req: ChangeRequest, main: _Place | None, state: ShelfState) -> bool:
     """A click on the tier the row has changes nothing (R24a); on `shelved` it is the
     same topic with no new hint."""
     if req.tier != TIER_SHELVED:

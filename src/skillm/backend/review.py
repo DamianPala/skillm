@@ -40,9 +40,7 @@ from skillm.core.errors import CliError
 # Every value from a skill, a log or another tool's record stays a plain string; the
 # page escapes it (R24d), nothing here builds markup. Nothing here writes.
 
-RECORD_MAX_BYTES = (
-    1024 * 1024
-)  # an installer record or the notes file over this is skipped
+RECORD_MAX_BYTES = 1024 * 1024  # an installer record or the notes file over this is skipped
 EVIDENCE_MAX_CHARS = 200
 INSTALLER_SKILLM = "skillm"
 INSTALLER_WRANGLER = "wrangler"
@@ -54,9 +52,7 @@ NOTES_VERSION = 1  # notes.json: {"version": 1, "notes": {"<skill name>": "<text
 TIER_INSTALLED = "installed"
 TIER_SHELVED = "shelved"
 TIER_LIBRARY = "library"
-TIER_LEFTOVER = (
-    "leftover"  # a row found only in a harness folder skillm no longer writes
-)
+TIER_LEFTOVER = "leftover"  # a row found only in a harness folder skillm no longer writes
 SUGGESTIONS = {
     "active": TIER_INSTALLED,
     "dormant": TIER_SHELVED,
@@ -141,9 +137,7 @@ def read_untrusted_json(
     text = raw.decode("utf-8", errors="replace").lstrip("\ufeff")
     hook = _no_duplicate_keys if no_duplicate_keys else None
     try:
-        return json.loads(
-            strip_jsonc(text) if jsonc else text, object_pairs_hook=hook
-        ), None
+        return json.loads(strip_jsonc(text) if jsonc else text, object_pairs_hook=hook), None
     except (ValueError, RecursionError):
         return None, f"{where} is not valid JSON"
 
@@ -316,9 +310,7 @@ def find_leftovers() -> list[Leftover]:
             skill = find_skill(resolved) if resolved.is_dir() else None
             if skill is not None:
                 link = _is_link(entry)
-                found.append(
-                    Leftover(entry.name, harness, folder, entry, resolved, link, skill)
-                )
+                found.append(Leftover(entry.name, harness, folder, entry, resolved, link, skill))
     return found
 
 
@@ -444,9 +436,7 @@ def _install_places(shelf_names: set[str]) -> list[_Place]:
                 skill = None
             else:
                 continue
-            found.append(
-                _Place(TIER_INSTALLED, entry.name, entry, root, resolved, link, skill)
-            )
+            found.append(_Place(TIER_INSTALLED, entry.name, entry, root, resolved, link, skill))
     return found
 
 
@@ -633,16 +623,12 @@ def build_review_rows(
         state = ShelfState()
     shelf_names = {f"{SHELF_PREFIX}{t}" for t in state.topics()}
     places: dict[str, list[_Place]] = {}
-    for place in (
-        _install_places(shelf_names) + _shelf_places(state) + _leftover_places()
-    ):
+    for place in _install_places(shelf_names) + _shelf_places(state) + _leftover_places():
         places.setdefault(place.name, []).append(place)
     log, log_problems = index_action_log()
     others, other_problems = load_other_installers(get_paths())
     notes, notes_problem = read_notes()
-    warnings += (
-        log_problems + other_problems + ([notes_problem] if notes_problem else [])
-    )
+    warnings += log_problems + other_problems + ([notes_problem] if notes_problem else [])
     counts = usage_counts(usage.uses, places, _usage_aliases(places))
     ctx = _RowContext(counts, log, others, notes, now or datetime.now(timezone.utc))
     return [_row_for(name, places[name], ctx) for name in sorted(places)], warnings

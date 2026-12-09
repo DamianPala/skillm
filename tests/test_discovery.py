@@ -28,17 +28,13 @@ def _fm(*lines: str) -> str:
 class TestFrontmatterBlocks:
     def test_folded_strip_joins_lines_with_a_space(self):
         fm = skillm.parse_frontmatter(
-            _fm(
-                "name: x", "description: >-", "  first line", "  second line", "tags: t"
-            )
+            _fm("name: x", "description: >-", "  first line", "  second line", "tags: t")
         )
         assert fm["description"] == "first line second line"
         assert fm["tags"] == "t"
 
     def test_folded_keeps_a_blank_line_as_a_newline(self):
-        fm = skillm.parse_frontmatter(
-            _fm("description: >", "  one", "  two", "", "  three")
-        )
+        fm = skillm.parse_frontmatter(_fm("description: >", "  one", "  two", "", "  three"))
         assert fm["description"] == "one two\nthree"
 
     def test_literal_keeps_line_breaks_and_inner_indent(self):
@@ -172,10 +168,7 @@ class TestRootsAndOrigin:
         err = skillm.resolve_skill("no-such-skill-xyz", None)
         assert isinstance(err, skillm.CliError)
         assert err.kind == "not_found"
-        assert (
-            err.message
-            == "'no-such-skill-xyz' not found. Run 'skillm list' to see available."
-        )
+        assert err.message == "'no-such-skill-xyz' not found. Run 'skillm list' to see available."
 
 
 # --- R4: add ---
@@ -203,9 +196,7 @@ class TestAddLocal:
         assert link.is_symlink()
         assert link.resolve() == repo.resolve()
 
-    def test_existing_name_fails_without_force(
-        self, bare_home: HomeEnv, tmp_path: Path
-    ):
+    def test_existing_name_fails_without_force(self, bare_home: HomeEnv, tmp_path: Path):
         repo = write_skill(tmp_path / "mine" / "sk", "sk", "d").parent
         assert skillm.cmd_add(source=str(repo), force=False) == 0
         assert skillm.cmd_add(source=str(repo), force=False) == 1
@@ -220,17 +211,13 @@ class TestAddLocal:
         assert link.resolve() == new.resolve()
         assert bare_home.trash_calls() == [["--", str(link)]]
 
-    def test_force_over_a_real_folder_trashes_it_whole(
-        self, bare_home: HomeEnv, tmp_path: Path
-    ):
+    def test_force_over_a_real_folder_trashes_it_whole(self, bare_home: HomeEnv, tmp_path: Path):
         write_skill(bare_home.sources / "mine" / "sk", "sk", "real")
         repo = write_skill(tmp_path / "mine" / "sk", "sk", "d").parent
         assert skillm.cmd_add(source=str(repo), force=True) == 0
         assert (bare_home.trash / "mine" / "sk" / "SKILL.md").is_file()
 
-    def test_force_without_trash_command_changes_nothing(
-        self, bare_home: HomeEnv, tmp_path: Path
-    ):
+    def test_force_without_trash_command_changes_nothing(self, bare_home: HomeEnv, tmp_path: Path):
         write_skill(bare_home.sources / "mine" / "sk", "sk", "real")
         (bare_home.bin_dir / "trash-put").unlink()
         os.environ["PATH"] = str(bare_home.bin_dir)
@@ -256,15 +243,11 @@ class TestAddGit:
         monkeypatch.setattr(skillm, "fetch_git_clone", fake_clone)
         rc = skillm.cmd_add(source="owner/repo", force=False)
         assert rc == 0
-        assert calls == [
-            ("https://github.com/owner/repo.git", bare_home.library / "repo")
-        ]
+        assert calls == [("https://github.com/owner/repo.git", bare_home.library / "repo")]
         (skill,) = skillm.scan_all_marked()
         assert skill.origin == "third-party"
 
-    def test_failed_clone_is_exit_1(
-        self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
-    ):
+    def test_failed_clone_is_exit_1(self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(skillm, "fetch_git_clone", lambda u, t: (False, "boom"))
         assert skillm.cmd_add(source="owner/repo", force=False) == 1
 
@@ -276,14 +259,10 @@ class TestAddGit:
             return True, ""
 
         monkeypatch.setattr(skillm, "fetch_git_clone", fake_clone)
-        assert (
-            skillm.cmd_add(source="https://example.invalid/x/lib.git", force=False) == 1
-        )
+        assert skillm.cmd_add(source="https://example.invalid/x/lib.git", force=False) == 1
         assert (spec_home.library / "lib" / "delta").is_dir()
 
-        assert (
-            skillm.cmd_add(source="https://example.invalid/x/lib.git", force=True) == 0
-        )
+        assert skillm.cmd_add(source="https://example.invalid/x/lib.git", force=True) == 0
         assert (spec_home.trash / "lib" / "delta" / "SKILL.md").is_file()
         assert (spec_home.library / "lib" / "fresh").is_dir()
         assert not (spec_home.library / "lib" / "delta").exists()
@@ -364,10 +343,7 @@ class TestAddUrl:
         assert skillm._add_url(url, force=True) == 0
         saved = bare_home.library / skillm.url_slug(url) / "s" / "SKILL.md"
         assert "new" in saved.read_text()
-        assert (
-            "old"
-            in (bare_home.trash / skillm.url_slug(url) / "s" / "SKILL.md").read_text()
-        )
+        assert "old" in (bare_home.trash / skillm.url_slug(url) / "s" / "SKILL.md").read_text()
 
     def test_path_traversal_in_the_name_is_flattened(
         self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
@@ -375,9 +351,7 @@ class TestAddUrl:
         self._serve(monkeypatch, "---\nname: ../../etc/evil\ndescription: x\n---\n")
         url = "https://example.com/evil.md"
         assert skillm._add_url(url) == 0
-        assert (
-            bare_home.library / skillm.url_slug(url) / "etc-evil" / "SKILL.md"
-        ).exists()
+        assert (bare_home.library / skillm.url_slug(url) / "etc-evil" / "SKILL.md").exists()
         assert not (bare_home.skillm_dir.parent / "etc").exists()
 
     def test_an_unsafe_name_falls_back_to_the_url_file_name(
@@ -386,13 +360,9 @@ class TestAddUrl:
         self._serve(monkeypatch, "---\nname: a\x00b\ndescription: x\n---\n")
         url = "https://example.com/plain.md"
         assert skillm._add_url(url) == 0
-        assert (
-            bare_home.library / skillm.url_slug(url) / "plain" / "SKILL.md"
-        ).is_file()
+        assert (bare_home.library / skillm.url_slug(url) / "plain" / "SKILL.md").is_file()
 
-    def test_only_http_and_https(
-        self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
-    ):
+    def test_only_http_and_https(self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(skillm, "fetch_url_text", lambda u: pytest.fail("ran"))
         assert skillm._add_url("file:///etc/passwd.md") == 1
 
@@ -422,9 +392,7 @@ def _vetted_copy(env: HomeEnv, clone: str, skill: str) -> Path:
 
 
 class TestRemove:
-    def test_refuses_while_a_skill_is_installed_from_the_clone(
-        self, spec_home: HomeEnv
-    ):
+    def test_refuses_while_a_skill_is_installed_from_the_clone(self, spec_home: HomeEnv):
         vetted = _vetted_copy(spec_home, "lib", "delta")
         _link(spec_home.home / ".agents" / "skills" / "delta", vetted)
         assert _remove("lib") == 1
@@ -447,9 +415,7 @@ class TestRemove:
         )
         assert _remove("lib") == 1
 
-    def test_refuses_for_an_own_skill_installed_from_the_source(
-        self, spec_home: HomeEnv
-    ):
+    def test_refuses_for_an_own_skill_installed_from_the_source(self, spec_home: HomeEnv):
         _link(
             spec_home.home / ".agents" / "skills" / "alpha",
             spec_home.sources / "own" / "alpha",
@@ -515,9 +481,7 @@ class TestRemove:
         left = json.loads(lock_file.read_text())
         assert list(left["skills"]) == ["other/kappa"]
 
-    def test_a_clone_without_a_lock_file_removes_its_vetted_copy(
-        self, spec_home: HomeEnv
-    ):
+    def test_a_clone_without_a_lock_file_removes_its_vetted_copy(self, spec_home: HomeEnv):
         _vetted_copy(spec_home, "lib", "delta")
         assert _remove("lib") == 0
         assert not (spec_home.skillm_dir / "vetted" / "lib").exists()
@@ -538,8 +502,7 @@ class TestRemove:
     def test_the_change_is_logged_once_per_skill(self, spec_home: HomeEnv):
         assert _remove("lib") == 0
         lines = [
-            json.loads(x)
-            for x in (spec_home.skillm_dir / "actions.jsonl").read_text().splitlines()
+            json.loads(x) for x in (spec_home.skillm_dir / "actions.jsonl").read_text().splitlines()
         ]
         assert [(x["action"], x["skill"]) for x in lines] == [
             ("remove", "beta"),
@@ -641,9 +604,7 @@ class TestMigration:
         assert not (bare_home.skillm_dir / "shelf").exists()
         assert "_library" in caplog.text and "_skillm/library" in caplog.text
 
-    def test_only_one_of_the_two_conflicts_still_moves_neither(
-        self, bare_home: HomeEnv
-    ):
+    def test_only_one_of_the_two_conflicts_still_moves_neither(self, bare_home: HomeEnv):
         old_lib, old_shelf = _old_layout(bare_home)
         (bare_home.skillm_dir / "shelf").mkdir(parents=True)
         assert skillm.migrate_old_layout() == 1
@@ -664,9 +625,7 @@ class TestMigration:
         assert "Moved" in result.stderr
 
     @pytest.mark.parametrize("argv", [["list"], ["info", "delta"], ["doctor"]])
-    def test_a_read_only_command_moves_nothing(
-        self, bare_home: HomeEnv, argv: list[str]
-    ):
+    def test_a_read_only_command_moves_nothing(self, bare_home: HomeEnv, argv: list[str]):
         old_lib, old_shelf = _old_layout(bare_home)
         result = bare_home.run(*argv)
         assert "Moved" not in result.stderr
@@ -698,9 +657,7 @@ class TestMigration:
         new_delta = str(bare_home.library / "lib" / "delta")
         assert os.readlink(shared / "delta") == new_delta
         assert os.readlink(claude / "skills" / "delta") == new_delta
-        assert os.readlink(shared / "via-shelf") == str(
-            bare_home.skillm_dir / "shelf" / "delta"
-        )
+        assert os.readlink(shared / "via-shelf") == str(bare_home.skillm_dir / "shelf" / "delta")
         assert (shared / "via-shelf" / "SKILL.md").is_file()
         assert os.readlink(shared / "alpha") == str(bare_home.sources / "own" / "alpha")
         assert os.readlink(shared / "outside") == "/nonexistent/_library/lib/delta"

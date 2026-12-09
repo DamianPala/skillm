@@ -92,9 +92,7 @@ class TestUninstall:
         assert not sources_link(spec_home).is_symlink()
         assert [a for a in action_lines(spec_home) if a["action"] == "uninstall"] == []
 
-    def test_a_skill_already_in_sources_is_left_alone_r52(
-        self, spec_home: HomeEnv
-    ) -> None:
+    def test_a_skill_already_in_sources_is_left_alone_r52(self, spec_home: HomeEnv) -> None:
         link_in(spec_home, spec_home.sources / "gamma", "gamma")
         done = spec_home.run("uninstall", "gamma")
         assert done.returncode == 0, done.stderr
@@ -132,16 +130,12 @@ class TestUninstall:
         log_file.write_text(json.dumps(record) + "\n")
         done = spec_home.run("uninstall", "customs")  # global; the project link stays
         assert done.returncode == 0, done.stderr
-        assert json.loads(done.stdout)["skills"][0]["kept_links"] == [
-            str(sources_link(spec_home))
-        ]
+        assert json.loads(done.stdout)["skills"][0]["kept_links"] == [str(sources_link(spec_home))]
         assert is_kept(spec_home, folder)
         info = spec_home.run("info", "customs")  # skillm lists only what sources hold
         assert info.returncode == 0, info.stderr
 
-    def test_a_dry_run_says_it_would_link_and_writes_nothing_r52(
-        self, spec_home: HomeEnv
-    ) -> None:
+    def test_a_dry_run_says_it_would_link_and_writes_nothing_r52(self, spec_home: HomeEnv) -> None:
         folder = elsewhere(spec_home)
         links = link_in(spec_home, folder)
         done = spec_home.run("uninstall", "customs", "--dry-run")
@@ -152,18 +146,14 @@ class TestUninstall:
 
 
 class TestApply:
-    def test_a_library_decision_keeps_the_skill_in_sources_r52(
-        self, spec_home: HomeEnv
-    ) -> None:
+    def test_a_library_decision_keeps_the_skill_in_sources_r52(self, spec_home: HomeEnv) -> None:
         folder = elsewhere(spec_home)
         links = link_in(spec_home, folder)
         done = spec_home.run("apply", decisions_file(spec_home, "library"), "--go")
         assert done.returncode == 0, done.stderr
         assert is_kept(spec_home, folder)
         assert not any(os.path.lexists(link) for link in links)
-        assert (
-            "kept_links" in done.stdout and str(sources_link(spec_home)) in done.stdout
-        )
+        assert "kept_links" in done.stdout and str(sources_link(spec_home)) in done.stdout
 
     def test_the_plan_names_the_link_it_will_add_r52(self, spec_home: HomeEnv) -> None:
         folder = elsewhere(spec_home)
@@ -233,7 +223,5 @@ class TestDashboard:
 def test_the_helper_names_only_orphaned_own_folders_r52(spec_home: HomeEnv) -> None:
     folder = elsewhere(spec_home)
     links = link_in(spec_home, folder)
-    assert skillm.own_folders_to_keep("customs", links) == [
-        Path(os.path.realpath(folder))
-    ]
+    assert skillm.own_folders_to_keep("customs", links) == [Path(os.path.realpath(folder))]
     assert skillm.own_folders_to_keep("customs", links[:1]) == []  # one link stays

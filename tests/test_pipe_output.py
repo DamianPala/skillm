@@ -68,9 +68,7 @@ class TestActionCommandsPrintJsonInAPipe:
 
     def test_apply_and_update(self, spec_home):
         decisions = spec_home.scratch / "d.json"
-        decisions.write_text(
-            json.dumps({"skills": {"alpha": {"decision": "installed"}}})
-        )
+        decisions.write_text(json.dumps({"skills": {"alpha": {"decision": "installed"}}}))
         plan = json.loads(spec_home.run("apply", str(decisions)).stdout)
         assert plan["go"] is False and plan["plan"]
         updated = spec_home.run("update", "--dry-run")

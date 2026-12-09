@@ -84,16 +84,12 @@ def gate(spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch) -> Gate:
     return Gate(spec_home, monkeypatch)
 
 
-def run(
-    served: Client, fixture: dict[str, Any], result: dict[str, Any], body: str
-) -> Any:
+def run(served: Client, fixture: dict[str, Any], result: dict[str, Any], body: str) -> Any:
     driver = CLOCK + "result = " + json.dumps(result) + ";\n" + body
     return run_page(served, fixture, driver)
 
 
-def library_row(
-    spec_home: HomeEnv, served: Client
-) -> tuple[dict[str, Any], dict[str, Any]]:
+def library_row(spec_home: HomeEnv, served: Client) -> tuple[dict[str, Any], dict[str, Any]]:
     """The page data with `zeta` in the library (its Skills tab row), and the row the
     change would return."""
     add_lib_skill(spec_home, "zeta")

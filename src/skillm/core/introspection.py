@@ -41,17 +41,11 @@ def _describe_parameter(
     name = param.name or ""
     aliases: list[str] = []
     if isinstance(param, click.Option):
-        name, *aliases = sorted(
-            (opt.lstrip("-") for opt in param.opts), key=len, reverse=True
-        )
+        name, *aliases = sorted((opt.lstrip("-") for opt in param.opts), key=len, reverse=True)
 
     # D5b compatibility with the existing index: the hidden confirmation
     # value option retains the index's existing suppression marker.
-    help_text = (
-        "==SUPPRESS=="
-        if isinstance(param, click.Option) and param.hidden
-        else param.help
-    )
+    help_text = "==SUPPRESS==" if isinstance(param, click.Option) and param.hidden else param.help
     descriptor: dict[str, object] = {"name": name}
     if aliases:
         descriptor["aliases"] = aliases

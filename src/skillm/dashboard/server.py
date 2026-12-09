@@ -241,9 +241,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         elif not (length.isascii() and length.isdigit()):
             self._json(411, {"error": "a change needs a Content-Length"})
         elif int(length) > DASHBOARD_BODY_MAX:
-            self._json(
-                413, {"error": f"a request body is at most {DASHBOARD_BODY_MAX} bytes"}
-            )
+            self._json(413, {"error": f"a request body is at most {DASHBOARD_BODY_MAX} bytes"})
         else:
             try:
                 raw = self.rfile.read(int(length))
@@ -297,9 +295,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         named = (query.get("result") or [None])[0]
         if named is not None:  # a result that waits: the text its scan read (R24e)
             text = scanned_text(named) if _TEXT_ID_RE.match(named) else None
-            problem = (
-                "" if text is not None else "no scanned text is kept for that result"
-            )
+            problem = "" if text is not None else "no scanned text is kept for that result"
         else:
             name = (query.get("name") or [""])[0]
             folder = (query.get("folder") or [""])[0]

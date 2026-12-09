@@ -77,9 +77,7 @@ class TestDefaultSort:
         assert seen[0] == "Bravo"
 
     @needs_node
-    def test_ties_break_by_name_without_regard_to_case_d111(
-        self, served: Client
-    ) -> None:
+    def test_ties_break_by_name_without_regard_to_case_d111(self, served: Client) -> None:
         seen = run_page(
             served,
             fixture_of(served),

@@ -31,9 +31,7 @@ def claude_user_text(when: str, text: str) -> str:
 
 
 def claude_user_blocks(when: str, blocks: list[dict]) -> str:
-    return _line(
-        type="user", timestamp=when, message={"role": "user", "content": blocks}
-    )
+    return _line(type="user", timestamp=when, message={"role": "user", "content": blocks})
 
 
 def write_lines(path: Path, lines: list[str]) -> Path:
@@ -85,21 +83,15 @@ def build_claude_transcripts(home: Path) -> None:
             "{not json",
             "",
             claude_tool_use("2026-12-01T10:05:00.000Z", "Skill", skill="alpha"),
-            claude_tool_use(
-                "2026-12-01T10:06:00.000Z", "Skill", skill="shelf-misc", args="gamma"
-            ),
+            claude_tool_use("2026-12-01T10:06:00.000Z", "Skill", skill="shelf-misc", args="gamma"),
             claude_user_text(
                 "2026-12-01T10:07:00.000Z",
                 "<command-message>beta</command-message>\n"
                 "<command-name>/beta</command-name>\n<command-args></command-args>",
             ),
             claude_user_text("2026-12-01T10:08:00.000Z", "/delta check this"),
-            claude_tool_use(
-                "2026-12-01T10:09:00.000Z", "Read", file_path="/x/epsilon/SKILL.md"
-            ),
-            claude_tool_use(
-                "2026-12-01T10:10:00.000Z", "Read", file_path="/x/other/README.md"
-            ),
+            claude_tool_use("2026-12-01T10:09:00.000Z", "Read", file_path="/x/epsilon/SKILL.md"),
+            claude_tool_use("2026-12-01T10:10:00.000Z", "Read", file_path="/x/other/README.md"),
             claude_tool_use("2026-12-01T10:11:00.000Z", "Read", file_path="./SKILL.md"),
             claude_user_blocks(
                 "2026-12-01T10:12:00.000Z",
@@ -132,12 +124,10 @@ def build_codex_sessions(home: Path, compress) -> None:  # noqa: ANN001
         compress(("\n".join(zst_lines) + "\n").encode("utf-8"))
     )
     sweep = [
-        codex_call("2026-12-05T09:00:00.000Z", f"cat /s/skill-{i:02d}/SKILL.md")
-        for i in range(11)
+        codex_call("2026-12-05T09:00:00.000Z", f"cat /s/skill-{i:02d}/SKILL.md") for i in range(11)
     ] + [codex_user("2026-12-05T09:30:00.000Z", "$epsilon")]
     write_lines(day / "rollout-sweep.jsonl", sweep)
     ten = [
-        codex_call("2026-12-05T10:00:00.000Z", f"cat /s/ten-{i:02d}/SKILL.md")
-        for i in range(10)
+        codex_call("2026-12-05T10:00:00.000Z", f"cat /s/ten-{i:02d}/SKILL.md") for i in range(10)
     ]
     write_lines(day / "rollout-ten.jsonl", ten)

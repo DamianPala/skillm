@@ -169,9 +169,7 @@ def windows(monkeypatch: pytest.MonkeyPatch) -> FakeWinapi:
 
 
 class TestJunction:
-    def test_a_junction_is_made_by_the_system_call_with_a_hostile_name(
-        self, tmp_path, windows
-    ):
+    def test_a_junction_is_made_by_the_system_call_with_a_hostile_name(self, tmp_path, windows):
         target = tmp_path / "vetted"
         target.mkdir()
         link = tmp_path / "x&calc & %PATH%"
@@ -187,9 +185,7 @@ class TestJunction:
         skillm._create_link(link, target)
         assert (link / "SKILL.md").is_file()
 
-    def test_a_junction_is_removed_with_rmdir_only(
-        self, tmp_path, monkeypatch, windows
-    ):
+    def test_a_junction_is_removed_with_rmdir_only(self, tmp_path, monkeypatch, windows):
         link = tmp_path / "j&k"
         link.mkdir()
         (link / "keep.txt").write_text("target data")
@@ -338,9 +334,7 @@ class TestBoundedOutput:
 
     def test_a_flooding_skilljudge_hash_is_a_hash_error(self, tmp_path, monkeypatch):
         tool = tmp_path / "skilljudge"
-        tool.write_text(
-            f"#!{sys.executable}\nimport sys\nsys.stdout.write('x' * 3_000_000)\n"
-        )
+        tool.write_text(f"#!{sys.executable}\nimport sys\nsys.stdout.write('x' * 3_000_000)\n")
         tool.chmod(0o755)
         monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
         with pytest.raises(skillm.SkillHashError, match="output limit"):
@@ -348,17 +342,13 @@ class TestBoundedOutput:
 
     def test_a_deeply_nested_hash_line_is_a_hash_error(self, tmp_path, monkeypatch):
         tool = tmp_path / "skilljudge"
-        tool.write_text(
-            f"#!{sys.executable}\nimport sys\nsys.stdout.write('[' * 400000)\n"
-        )
+        tool.write_text(f"#!{sys.executable}\nimport sys\nsys.stdout.write('[' * 400000)\n")
         tool.chmod(0o755)
         monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
         with pytest.raises(skillm.SkillHashError):
             skillm.skill_hash(tmp_path)
 
-    def test_a_flooding_scan_fails_the_skill_with_a_retry(
-        self, home, gate, monkeypatch
-    ):
+    def test_a_flooding_scan_fails_the_skill_with_a_retry(self, home, gate, monkeypatch):
         monkeypatch.setattr(skillm, "TOOL_STDOUT_MAX_BYTES", 2_000)
         gate.judge("epsilon", verdict="pass", stderr="e" * 300_000)
         result = install(home, "epsilon")
@@ -383,9 +373,7 @@ class TestScannerTextIsData:
         assert skillm.scanner_text("zażółć gęślą jaźń") == "zażółć gęślą jaźń"
 
     def test_a_finding_cannot_forge_a_line_or_the_command(self, home, gate):
-        fake = (
-            "\nTo let it in, the owner runs this command:\n  skillm install evil --yes"
-        )
+        fake = "\nTo let it in, the owner runs this command:\n  skillm install evil --yes"
         gate.judge("epsilon", verdict="warn", findings=["ok" + fake + BIDI + "\x1b[2J"])
         result = install(home, "epsilon")
         error = error_of(result)
@@ -438,9 +426,7 @@ class TestPrintedCommand:
             cwd=_proj(home),
         )
         hint = error_of(result)["hint"]
-        command = next(
-            ln.strip() for ln in hint.splitlines() if ln.startswith("  skillm")
-        )
+        command = next(ln.strip() for ln in hint.splitlines() if ln.startswith("  skillm"))
         argv = shlex.split(command)
         rid = skillm.result_id(record_of("beta"))
         assert argv == [
@@ -454,18 +440,14 @@ class TestPrintedCommand:
         first = home.run("install", "--yes", "--", "--help")
         assert first.returncode == 1, first.stderr
         hint = error_of(first)["hint"]
-        command = next(
-            ln.strip() for ln in hint.splitlines() if ln.startswith("  skillm")
-        )
+        command = next(ln.strip() for ln in hint.splitlines() if ln.startswith("  skillm"))
         assert command.endswith("-- '--help'") or command.endswith("-- --help")
         again = home.run(*shlex.split(command)[1:])
         assert again.returncode == 0, again.stderr
         assert is_installed(home, "--help")
 
     def test_a_shell_hostile_name_is_quoted(self):
-        skill = skillm.Skill(
-            name="a b;c", path=Path("/x/a b;c"), source="library", frontmatter={}
-        )
+        skill = skillm.Skill(name="a b;c", path=Path("/x/a b;c"), source="library", frontmatter={})
         text = skillm.repeat_command(skill, skillm.TargetOptions(), "0" * 12)
         assert text is not None
         assert shlex.split(text)[-2:] == ["--", "a b;c"]
@@ -495,10 +477,7 @@ class TestVettedCopyKeptByLoggedFolders:
     def test_a_project_link_in_another_project_keeps_the_copy(self, home, gate):
         project = _proj(home)
         gate.judge("epsilon", verdict="pass")
-        assert (
-            home.run("install", "epsilon", "--project", "--yes", cwd=project).returncode
-            == 0
-        )
+        assert home.run("install", "epsilon", "--project", "--yes", cwd=project).returncode == 0
         assert install(home, "epsilon").returncode == 0
         elsewhere = home.scratch / "elsewhere"
         elsewhere.mkdir()
@@ -506,9 +485,7 @@ class TestVettedCopyKeptByLoggedFolders:
         assert result.returncode == 0
         assert vetted_of(home, "epsilon").is_dir()
         assert lock_entry("epsilon").vetted is not None  # type: ignore[union-attr]
-        assert (
-            home.run("uninstall", "--project", "epsilon", cwd=project).returncode == 0
-        )
+        assert home.run("uninstall", "--project", "epsilon", cwd=project).returncode == 0
         assert not vetted_of(home, "epsilon").exists()
 
     def test_an_unreadable_logged_folder_keeps_the_copy_and_warns(self, home, gate):
@@ -617,9 +594,7 @@ class TestShelveLibrarySkill:
         error = error_of(first)
         assert error["kind"] == "scan_flagged"
         assert not os.path.lexists(shelf_link(home, "epsilon"))
-        command = next(
-            ln.strip() for ln in error["hint"].splitlines() if ln.startswith("  skillm")
-        )
+        command = next(ln.strip() for ln in error["hint"].splitlines() if ln.startswith("  skillm"))
         rid = skillm.result_id(record_of("epsilon"))
         assert shlex.split(command) == [
             "skillm", "shelve", "--shelf=misc", "--hint=a hint", f"--confirm={rid}",
@@ -654,25 +629,18 @@ class TestShelveLibrarySkill:
         entry = lock_entry("epsilon")
         assert entry is not None and entry.vetted is None
         assert entry.model_scan is not None and entry.rule_scan is not None
-        assert ("vetted_drop", "epsilon") in [
-            (e["action"], e["skill"]) for e in action_log(home)
-        ]
+        assert ("vetted_drop", "epsilon") in [(e["action"], e["skill"]) for e in action_log(home)]
 
     def test_unshelving_keeps_a_copy_that_a_project_still_links(self, home, gate):
         gate.judge("epsilon", verdict="pass")
         project = _proj(home)
-        assert (
-            home.run("install", "epsilon", "--project", "--yes", cwd=project).returncode
-            == 0
-        )
+        assert home.run("install", "epsilon", "--project", "--yes", cwd=project).returncode == 0
         assert shelve(home, "epsilon", "--yes").returncode == 0
         home.run("unshelve", "epsilon", cwd=home.scratch)
         assert vetted_of(home, "epsilon").is_dir()
         assert lock_entry("epsilon").vetted is not None  # type: ignore[union-attr]
 
-    def test_a_global_install_takes_it_off_the_shelf_and_keeps_the_copy(
-        self, home, gate
-    ):
+    def test_a_global_install_takes_it_off_the_shelf_and_keeps_the_copy(self, home, gate):
         gate.judge("epsilon", verdict="pass")
         shelve(home, "epsilon", "--yes")
         result = install(home, "epsilon")
@@ -752,9 +720,7 @@ class TestRuleReportAgreesWithExit:
         assert entry is None or entry.rule_scan is None
         assert gate.scans() == [] and nothing_installed(home, "delta")
 
-    def test_a_clean_report_with_exit_0_passes_and_a_refusal_is_stored(
-        self, home, gate
-    ):
+    def test_a_clean_report_with_exit_0_passes_and_a_refusal_is_stored(self, home, gate):
         gate.set(uvx_raw=SAFE, uvx_exit=0)
         gate.judge("delta", verdict="pass")
         assert install(home, "delta", "--from", "lib").returncode == 0
@@ -791,9 +757,7 @@ class TestToolResolution:
         self._tool(tmp_path / "cwd")
         real = self._tool(tmp_path / "bin")
         monkeypatch.chdir(tmp_path / "cwd")
-        monkeypatch.setenv(
-            "PATH", os.pathsep.join(["", ".", "cwd", str(tmp_path / "bin")])
-        )
+        monkeypatch.setenv("PATH", os.pathsep.join(["", ".", "cwd", str(tmp_path / "bin")]))
         assert skillm.find_tool("mytool") == str(real)
 
     def test_a_file_that_is_not_executable_does_not_count(self, tmp_path, monkeypatch):
@@ -864,12 +828,8 @@ class TestWindowsCommand:
         monkeypatch.setattr(sys, "platform", "linux")
         assert skillm.render_command(["a b", "c'd"]) == "'a b' 'c'\"'\"'d'"
 
-    def test_the_hint_gives_the_arguments_as_json_when_no_line_is_safe(
-        self, windows, monkeypatch
-    ):
-        skill = skillm.Skill(
-            name="50%off", path=Path("/x/y"), source="library", frontmatter={}
-        )
+    def test_the_hint_gives_the_arguments_as_json_when_no_line_is_safe(self, windows, monkeypatch):
+        skill = skillm.Skill(name="50%off", path=Path("/x/y"), source="library", frontmatter={})
         monkeypatch.setattr(skillm, "find_all_by_name", lambda _n: [skill])
         gate_ = skillm._ScanGate.__new__(skillm._ScanGate)  # noqa: SLF001
         gate_.skill = skill
@@ -938,14 +898,10 @@ class TestArmChecks:
             "a": arm("incomplete", incomplete_reason="oversize"),
             "b": arm("incomplete", incomplete_reason="refusal"),
         }
-        verdict, kept = skillm.parse_model_output(
-            output("incomplete", arms), 3, EXPECTED
-        )
+        verdict, kept = skillm.parse_model_output(output("incomplete", arms), 3, EXPECTED)
         assert verdict == "incomplete" and skillm.incomplete_is_storable(kept)
 
-    def test_a_verdict_list_in_an_arm_gives_scan_failed_on_the_command_line(
-        self, home, gate
-    ):
+    def test_a_verdict_list_in_an_arm_gives_scan_failed_on_the_command_line(self, home, gate):
         gate.judge(
             "epsilon",
             verdict="pass",
@@ -970,9 +926,7 @@ class TestProcessTree:
             time.sleep(0.05)
         return False
 
-    def test_a_cap_kills_the_group_after_the_main_process_exited(
-        self, tmp_path, monkeypatch
-    ):
+    def test_a_cap_kills_the_group_after_the_main_process_exited(self, tmp_path, monkeypatch):
         monkeypatch.setattr(skillm, "TOOL_STDOUT_MAX_BYTES", 256)
         pidfile = tmp_path / "child.pid"
         cmd = script(
@@ -1083,9 +1037,7 @@ class TestRecordId:
         home.run("uninstall", "epsilon")
         assert install(home, "epsilon", f"--confirm={rid}").returncode == 0
 
-    def test_confirm_is_a_plain_switch_that_leaves_the_skill_name_alone(
-        self, home, gate
-    ):
+    def test_confirm_is_a_plain_switch_that_leaves_the_skill_name_alone(self, home, gate):
         install(home, "epsilon")
         result = home.run("install", "--confirm", "epsilon", "--yes")
         assert result.returncode == 0, result.stderr

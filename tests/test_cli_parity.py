@@ -117,9 +117,7 @@ GLOBAL_FORMS = [
         False,
         Path("two"),
     ),
-    GlobalForm(
-        ["--yes", "--verbose"], ["--dry-run", "--json"], True, True, True, True, None
-    ),
+    GlobalForm(["--yes", "--verbose"], ["--dry-run", "--json"], True, True, True, True, None),
     GlobalForm(["--json", "--dry-run"], ["-v"], True, False, True, True, None),
 ]
 
@@ -334,9 +332,7 @@ def test_usage_error_dispatch(
     assert error["next"] == ["skillm", *help_path, "--help"]
 
 
-@pytest.mark.parametrize(
-    "argv", NO_DISPATCH, ids=[" ".join(a) or "bare" for a in NO_DISPATCH]
-)
+@pytest.mark.parametrize("argv", NO_DISPATCH, ids=[" ".join(a) or "bare" for a in NO_DISPATCH])
 def test_eager_output_does_not_dispatch(
     argv: tuple[str, ...], record_dispatch: list[tuple[object, ...]]
 ) -> None:

@@ -153,9 +153,7 @@ def _check_links() -> list[DoctorItem]:
     return items + _broken_links("shelf", get_paths().shelf_links)
 
 
-def _link_item(
-    scope: str, entry: Path, ctx: _ReportContext, shared: set[str]
-) -> DoctorItem | None:
+def _link_item(scope: str, entry: Path, ctx: _ReportContext, shared: set[str]) -> DoctorItem | None:
     """A working link that is no skill (R22), or a skill linked into a clone instead
     of its vetted copy (R35)."""
     real = _real(entry)
@@ -176,8 +174,7 @@ def _link_item(
         return None
     fix = _clone_link_fix(scope, entry.name, clone, ctx.state, entry.name in shared)
     how = (
-        f"; `{fix_text(fix)}` makes a vetted copy, scans the skill first and needs "
-        "the owner's yes"
+        f"; `{fix_text(fix)}` makes a vetted copy, scans the skill first and needs the owner's yes"
         if fix
         else ""
     )
@@ -223,11 +220,7 @@ def _check_library() -> list[DoctorItem]:
     except OSError:
         return items
     for folder in folders:
-        if (
-            folder.is_dir()
-            and not scan_tree(folder, max_depth=2)
-            and not find_skill(folder)
-        ):
+        if folder.is_dir() and not scan_tree(folder, max_depth=2) and not find_skill(folder):
             fix = ("skillm", "remove", folder.name) if _plain_name(folder.name) else ()
             items.append(
                 _problem(
@@ -244,9 +237,7 @@ def _check_library() -> list[DoctorItem]:
 def _unknown_shelves(ctx: _ReportContext) -> list[DoctorItem]:
     """`shelf-*` folders in the global install folders that the shelf state does not
     know, such as the shelves of an old experiment: agents still list them."""
-    known = {
-        f"{SHELF_PREFIX}{t}" for t in ctx.state.topics() if live_entries(ctx.state, t)
-    }
+    known = {f"{SHELF_PREFIX}{t}" for t in ctx.state.topics() if live_entries(ctx.state, t)}
     paths = get_paths()
     items: list[DoctorItem] = []
     for folder in dict.fromkeys((paths.claude_skills, paths.shared_skills)):
@@ -289,9 +280,7 @@ def _check_shelves(ctx: _ReportContext) -> list[DoctorItem]:
     for topic in ctx.state.topics():
         live = live_entries(ctx.state, topic)
         for form in (SHELF_FORM_SHARED, SHELF_FORM_CLAUDE):
-            length = (
-                len(shelf_description(form, ctx.state.lead(topic), live)) if live else 0
-            )
+            length = len(shelf_description(form, ctx.state.lead(topic), live)) if live else 0
             if length > SHELF_DESCRIPTION_LIMIT:
                 items.append(
                     _problem(
@@ -340,18 +329,14 @@ def _vetted_tree() -> tuple[list[tuple[str, str]], list[DoctorItem]]:
             return copies, items
         with top:
             for clone in top.names():
-                if not clone.startswith(
-                    "."
-                ):  # `.tmp`: work folders of a copy in flight
+                if not clone.startswith("."):  # `.tmp`: work folders of a copy in flight
                     _scan_vetted_clone(top, clone, copies, items)
     except (CopyError, OSError) as exc:
         items.append(_problem("vetted", "vetted_unreadable", f"vetted: {_short(exc)}"))
     return copies, items
 
 
-def _vetted_fix(
-    clone: str, skill: str, folder: Path, state: ShelfState
-) -> tuple[str, ...]:
+def _vetted_fix(clone: str, skill: str, folder: Path, state: ShelfState) -> tuple[str, ...]:
     """The command that makes a vetted copy again at its tier: a shelved skill is
     shelved again on its topic, since `install` would take it off its shelf (R11d)."""
     if not (_plain_name(clone) and _plain_name(skill)):
@@ -364,9 +349,7 @@ def _vetted_fix(
     )
 
 
-def _vetted_state_item(
-    key: str, entry: LockEntry, shelves: ShelfState
-) -> DoctorItem | None:
+def _vetted_state_item(key: str, entry: LockEntry, shelves: ShelfState) -> DoctorItem | None:
     """R32a: a recorded vetted copy that fails its hash check, or is gone."""
     clone, _, skill = key.partition("/")
     try:
@@ -424,9 +407,7 @@ def _check_vetted(ctx: _ReportContext) -> list[DoctorItem]:
     if not ctx.lock_ok:
         return items
     for key, entry in sorted(ctx.lock.skills.items()):
-        if entry.vetted is not None and (
-            item := _vetted_state_item(key, entry, ctx.state)
-        ):
+        if entry.vetted is not None and (item := _vetted_state_item(key, entry, ctx.state)):
             items.append(item)
     linked = set(ctx.installs) | {_real(e.folder) for e in ctx.state.entries.values()}
     for clone, skill in copies:
@@ -514,9 +495,7 @@ def _doctor_text(doc: Mapping[str, Any]) -> str:
     notes = [i for i in items if i["severity"] == SEVERITY_NOTE]
     lines = [""]
     if problems:
-        lines += [f"{len(problems)} problem(s):", ""] + [
-            _item_line(i) for i in problems
-        ]
+        lines += [f"{len(problems)} problem(s):", ""] + [_item_line(i) for i in problems]
     else:
         lines.append("No problems found.")
     if notes:

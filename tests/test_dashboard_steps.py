@@ -73,9 +73,7 @@ class TestStepsInTheResult:
         assert "reused" not in result["message"]
         assert len(gate.scans("zeta")) == 1
 
-    def test_the_eu_page_names_the_eu_endpoint(
-        self, spec_home: HomeEnv, gate: Gate
-    ) -> None:
+    def test_the_eu_page_names_the_eu_endpoint(self, spec_home: HomeEnv, gate: Gate) -> None:
         with running(skillm.DashboardApp(eu=True)) as client:
             add_lib_skill(spec_home, "zeta")
             cli(spec_home, "install", "zeta", "--yes", "--force")
@@ -95,9 +93,7 @@ class TestStepsInTheResult:
         assert result["status"] == "done", result
         assert result["steps"][0].startswith("scanning with a model")
 
-    def test_an_own_skill_reports_no_step(
-        self, served: Client, spec_home: HomeEnv
-    ) -> None:
+    def test_an_own_skill_reports_no_step(self, served: Client, spec_home: HomeEnv) -> None:
         write_skill(spec_home.sources / "own" / "mine", "mine", "My own skill.")
         cli(spec_home, "install", "mine")
         served.change("mine", "library")
@@ -106,9 +102,7 @@ class TestStepsInTheResult:
         assert result["steps"] == [] and "reused" not in result["message"]
 
     def test_a_command_line_run_reports_nothing_and_does_not_fail(self) -> None:
-        skillm.report_step(
-            "scanning with a model"
-        )  # no dashboard change on this thread
+        skillm.report_step("scanning with a model")  # no dashboard change on this thread
 
 
 class TestProgressEndpoint:
@@ -143,9 +137,7 @@ class TestProgressEndpoint:
 
         monkeypatch.setattr(skillm, "run_model_scan", slow)
         done: list[dict[str, Any]] = []
-        worker = threading.Thread(
-            target=lambda: done.append(served.change("zeta", "installed"))
-        )
+        worker = threading.Thread(target=lambda: done.append(served.change("zeta", "installed")))
         worker.start()
         try:
             assert inside.wait(30)

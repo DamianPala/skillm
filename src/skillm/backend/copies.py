@@ -39,9 +39,7 @@ def hash_folder(folder: Path, require_read_only: bool = False) -> str:
         records: list[tuple[str, bytes]] = []
         _hash_dir(top, "", records, require_read_only, 0)
     outer = hashlib.sha256()
-    for path, payload in sorted(
-        records, key=lambda r: r[0].encode("utf-8", "surrogateescape")
-    ):
+    for path, payload in sorted(records, key=lambda r: r[0].encode("utf-8", "surrogateescape")):
         raw = path.encode("utf-8", "surrogateescape")
         outer.update(len(raw).to_bytes(8, "big") + raw + payload)
     return outer.hexdigest()
@@ -114,9 +112,7 @@ def _require_real_dir(snap: _Snapshot, rel: str) -> None:
     for i in range(1, len(parts) + 1):
         prefix = "/".join(parts[:i])
         if snap.kind_of(prefix) != "dir":
-            raise CopyError(
-                f"{prefix} is not a plain folder in the clone (link or missing)"
-            )
+            raise CopyError(f"{prefix} is not a plain folder in the clone (link or missing)")
 
 
 class _DirTree:
@@ -146,9 +142,7 @@ class _DirTree:
                 folder.close()
 
 
-def _copy_one(
-    snap: _Snapshot, src: str, tree: _DirTree, sub: str, budget: _Budget
-) -> None:
+def _copy_one(snap: _Snapshot, src: str, tree: _DirTree, sub: str, budget: _Budget) -> None:
     budget.add_file()
     found = snap.entry(src)
     budget.reserve(found.size)
@@ -188,9 +182,7 @@ def _fill_copy(snap: _Snapshot, rel: str, dest: _Dir, copy: ScannedCopy) -> None
                 copy.links.append((sub, snap.readlink(path)))
     finally:
         tree.close()
-    copy.skipped.extend(
-        f"{d[cut:]}: git folder left out" for d in snap.dropped_under(rel)
-    )
+    copy.skipped.extend(f"{d[cut:]}: git folder left out" for d in snap.dropped_under(rel))
     copy.file_count = budget.files
 
 

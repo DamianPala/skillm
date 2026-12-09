@@ -182,9 +182,7 @@ class TestApplyGo:
 
     def test_shelved_moves_a_skill_to_another_topic(self, own):
         apply_args(own, {"alpha": {"decision": SH, "shelf": "web"}}, "--go")
-        result = apply_args(
-            own, {"alpha": {"decision": SH, "shelf": "writing"}}, "--go"
-        )
+        result = apply_args(own, {"alpha": {"decision": SH, "shelf": "writing"}}, "--go")
         assert result.returncode == 0, result.stderr
         assert state_entries(own)["alpha"]["topic"] == "writing"
 
@@ -202,9 +200,7 @@ class TestApplyGo:
             {"alpha": {"decision": IN}, "gamma": {"decision": SH, "shelf": "w"}},
             "--go",
         )
-        result = apply_args(
-            own, {"alpha": {"decision": LI}, "gamma": {"decision": LI}}, "--go"
-        )
+        result = apply_args(own, {"alpha": {"decision": LI}, "gamma": {"decision": LI}}, "--go")
         assert result.returncode == 0, result.stderr
         assert nothing_installed(own, "alpha")
         assert state_entries(own) == {}
@@ -242,9 +238,7 @@ class TestApplyGo:
         assert not is_installed(own, "gamma")  # done although alpha stopped
         assert is_installed(own, "alpha")
         monkeypatch.undo()
-        again = apply_args(
-            own, {"alpha": {"decision": LI}, "gamma": {"decision": LI}}, "--go"
-        )
+        again = apply_args(own, {"alpha": {"decision": LI}, "gamma": {"decision": LI}}, "--go")
         assert again.returncode == 0  # only the rest was planned and made
         assert nothing_installed(own, "alpha")
 
@@ -274,9 +268,7 @@ class TestApplyLibrary:
     def test_go_without_yes_changes_nothing_and_runs_no_scanner(self, home, gate):
         gate.uvx_passes("delta")
         before = snapshot(home)
-        result = apply_args(
-            home, {"delta": {"decision": IN}, "alpha": {"decision": IN}}, "--go"
-        )
+        result = apply_args(home, {"delta": {"decision": IN}, "alpha": {"decision": IN}}, "--go")
         assert result.returncode == 1
         assert error_of(result)["kind"] == "confirmation_required"
         assert "ask the owner in this conversation" in error_of(result)["hint"]
@@ -302,23 +294,17 @@ class TestApplyLibrary:
 
     def test_shelved_library_skill_goes_through_the_scans(self, home, gate):
         gate.uvx_passes("delta")
-        result = apply_text(
-            home, {"delta": {"decision": SH, "shelf": "web"}}, "--go", "--yes"
-        )
+        result = apply_text(home, {"delta": {"decision": SH, "shelf": "web"}}, "--go", "--yes")
         assert result.returncode == 0, result.stderr
         assert state_entries(home)["delta"]["folder"] == str(vetted_of(home, "delta"))
         assert len(gate.scans("delta")) == 1
-        again = apply_text(
-            home, {"delta": {"decision": SH, "shelf": "web"}}, "--go", "--yes"
-        )
+        again = apply_text(home, {"delta": {"decision": SH, "shelf": "web"}}, "--go", "--yes")
         assert "Nothing to change" in again.stdout
 
     def test_library_decision_drops_the_vetted_copy(self, home, gate):
         gate.uvx_passes("delta")
         apply_args(home, {"delta": {"decision": IN}}, "--go", "--yes")
-        result = apply_args(
-            home, {"delta": {"decision": LI}}, "--go"
-        )  # no scan: no yes
+        result = apply_args(home, {"delta": {"decision": LI}}, "--go")  # no scan: no yes
         assert result.returncode == 0, result.stderr
         assert nothing_installed(home, "delta")
         assert not vetted_of(home, "delta").exists()
@@ -335,17 +321,13 @@ class TestApplyLibrary:
         assert is_installed(home, "alpha")
         assert "delta" in error_of(result)["message"] + error_of(result).get("hint", "")
 
-    def test_a_flagged_result_waits_for_confirm_then_goes_with_the_flag(
-        self, home, gate
-    ):
+    def test_a_flagged_result_waits_for_confirm_then_goes_with_the_flag(self, home, gate):
         first = apply_args(home, {"epsilon": {"decision": IN}}, "--go", "--yes")
         assert first.returncode == 1
         assert "skillm install --confirm=" in first.stderr
         assert nothing_installed(home, "epsilon")
         scans = len(gate.scans("epsilon"))
-        second = apply_args(
-            home, {"epsilon": {"decision": IN}}, "--go", "--yes", "--confirm"
-        )
+        second = apply_args(home, {"epsilon": {"decision": IN}}, "--go", "--yes", "--confirm")
         assert second.returncode == 0, second.stderr
         assert is_installed(home, "epsilon")
         assert len(gate.scans("epsilon")) == scans  # the stored result was reused
@@ -353,9 +335,7 @@ class TestApplyLibrary:
     def test_a_block_is_never_confirmed_by_the_flag(self, home, gate):
         gate.uvx_passes("delta")
         gate.judge("delta", verdict="block")
-        result = apply_args(
-            home, {"delta": {"decision": IN}}, "--go", "--yes", "--confirm"
-        )
+        result = apply_args(home, {"delta": {"decision": IN}}, "--go", "--yes", "--confirm")
         assert result.returncode == 1
         assert nothing_installed(home, "delta")
 
@@ -370,11 +350,7 @@ class TestApplyLibrary:
 
 
 def real_folder(env: HomeEnv, name: str, where: str = "claude") -> Path:
-    base = (
-        env.home / ".claude" / "skills"
-        if where == "claude"
-        else env.home / ".agents" / "skills"
-    )
+    base = env.home / ".claude" / "skills" if where == "claude" else env.home / ".agents" / "skills"
     return write_skill(base / name, name, f"Copy-only {name}")
 
 
@@ -416,9 +392,7 @@ class TestApplyTrash:
         assert result.returncode == 0
         assert claude(own, "solo").is_dir() and own.trash_calls() == []
 
-    def test_a_real_folder_with_a_source_behind_it_is_trashed_without_a_rescue(
-        self, own
-    ):
+    def test_a_real_folder_with_a_source_behind_it_is_trashed_without_a_rescue(self, own):
         real_folder(own, "alpha")  # `alpha` also exists in the sources
         result = apply_args(own, {"alpha": {"decision": LI}}, "--go")
         assert result.returncode == 0, result.stderr
@@ -440,9 +414,7 @@ class TestApplyTrash:
     def test_a_stopped_trash_is_finished_by_a_rerun(self, own):
         real_folder(own, "solo")
         good = (own.bin_dir / "trash-put").read_text()
-        (own.bin_dir / "trash-put").write_text(
-            f"#!{sys.executable}\nraise SystemExit(1)\n"
-        )
+        (own.bin_dir / "trash-put").write_text(f"#!{sys.executable}\nraise SystemExit(1)\n")
         first = apply_text(own, {"solo": {"decision": LI}}, "--go")
         assert first.returncode == 1
         assert claude(own, "solo").is_dir()  # still there
@@ -485,15 +457,11 @@ class TestApplyTrash:
         link.symlink_to(own.sources / "own" / "alpha")
         result = apply_args(own, {"alpha": {"decision": LI}}, "--go")
         assert result.returncode == 0
-        assert (
-            link.is_symlink()
-        )  # `alpha` is a skill: its own tier rules, no leftover change
+        assert link.is_symlink()  # `alpha` is a skill: its own tier rules, no leftover change
 
     def test_a_leftover_only_name_under_shelved_plans_nothing_r27(self, own):
         left = write_skill(own.home / ".codex" / "skills" / "old", "old", "Old one")
-        plan = json.loads(
-            apply_args(own, {"old": {"decision": SH, "shelf": "web"}}).stdout
-        )
+        plan = json.loads(apply_args(own, {"old": {"decision": SH, "shelf": "web"}}).stdout)
         assert [c for item in plan["plan"] for c in item["changes"]] == []
         result = apply_args(own, {"old": {"decision": SH, "shelf": "web"}}, "--go")
         assert result.returncode == 0, result.stderr
@@ -536,9 +504,7 @@ class TestApplyFile:
 
     def test_a_missing_file_exits_2(self, own):
         result = own.run("apply", str(own.scratch / "nope.json"))
-        assert (
-            result.returncode == 2 and "does not exist" in error_of(result)["message"]
-        )
+        assert result.returncode == 2 and "does not exist" in error_of(result)["message"]
 
     def test_an_oversize_file_exits_2(self, own):
         big = '{"skills": {}, "pad": "' + "x" * (skillm.RECORD_MAX_BYTES + 10) + '"}'
@@ -563,9 +529,7 @@ class TestApplyFile:
             ({"decision": IN, "folder": "/somewhere/else"}, "another folder"),
         ],
     )
-    def test_a_bad_entry_exits_2_names_itself_and_changes_nothing(
-        self, own, entry, needle
-    ):
+    def test_a_bad_entry_exits_2_names_itself_and_changes_nothing(self, own, entry, needle):
         before = snapshot(own)
         skills = {"alpha": entry, "gamma": {"decision": IN}}
         result = apply_args(own, skills, "--go")
@@ -665,16 +629,12 @@ class Upstream:
         self.lib = env.library / "lib"
         self.bare = env.scratch / "upstream.git"
         self.work = env.scratch / "work"
-        subprocess.run(
-            ["git", "clone", "-q", "--bare", str(self.lib), str(self.bare)], check=True
-        )
+        subprocess.run(["git", "clone", "-q", "--bare", str(self.lib), str(self.bare)], check=True)
         branch = git_out(self.lib, "rev-parse", "--abbrev-ref", "HEAD")
         _git(self.lib, "remote", "add", "origin", str(self.bare))
         _git(self.lib, "fetch", "-q", "origin")
         _git(self.lib, "branch", f"--set-upstream-to=origin/{branch}")
-        subprocess.run(
-            ["git", "clone", "-q", str(self.bare), str(self.work)], check=True
-        )
+        subprocess.run(["git", "clone", "-q", str(self.bare), str(self.work)], check=True)
 
     def commit(self, files: dict[str, str | None], message: str = "change") -> None:
         for rel, text in files.items():
@@ -739,9 +699,7 @@ def installed_text(env: HomeEnv, name: str) -> str:
 
 
 class TestUpdateScenarios:
-    def test_a_changed_skill_that_fails_the_scan_keeps_its_old_files(
-        self, home, gate, up, capsys
-    ):
+    def test_a_changed_skill_that_fails_the_scan_keeps_its_old_files(self, home, gate, up, capsys):
         install_delta(home, gate)
         old = installed_text(home, "delta")
         gate.set(uvx_refuse=["delta"])
@@ -777,9 +735,7 @@ class TestUpdateScenarios:
         assert "changed" in installed_text(home, "delta")
         assert len(gate.scans("delta")) == scans  # the stored result was reused
 
-    def test_a_changed_skill_that_now_warns_is_kept_with_its_findings(
-        self, home, gate, up, capsys
-    ):
+    def test_a_changed_skill_that_now_warns_is_kept_with_its_findings(self, home, gate, up, capsys):
         install_delta(home, gate)
         up.change({"delta/SKILL.md": skill_text("delta")})
         gate.judge("delta", verdict="warn", findings=["odd network call"])
@@ -790,9 +746,7 @@ class TestUpdateScenarios:
         assert lock is not None and lock.vetted is not None
         assert lock.model_scan is not None and lock.model_scan.verdict == "warn"
 
-    def test_a_pass_replaces_the_vetted_copy_that_every_link_shows(
-        self, home, gate, up, capsys
-    ):
+    def test_a_pass_replaces_the_vetted_copy_that_every_link_shows(self, home, gate, up, capsys):
         install_delta(home, gate)
         up.change({"delta/SKILL.md": skill_text("delta"), "delta/extra.md": "more\n"})
         code, data = update_json(capsys, "lib", "--yes")
@@ -804,10 +758,7 @@ class TestUpdateScenarios:
             assert (folder / "extra.md").read_text() == "more\n"
         lock = lock_entry("delta")
         assert lock is not None and lock.vetted is not None
-        assert (
-            skillm.check_vetted_copy(vetted_of(home, "delta"), lock.vetted.sha256)
-            == "ok"
-        )
+        assert skillm.check_vetted_copy(vetted_of(home, "delta"), lock.vetted.sha256) == "ok"
 
     def test_update_rescans_only_what_changed(self, home, gate, up, capsys):
         install_delta(home, gate)
@@ -830,9 +781,7 @@ class TestUpdateScenarios:
         self, home, gate, up, capsys
     ):
         install_delta(home, gate)
-        assert (
-            home.run("uninstall", "delta").returncode == 0
-        )  # D78: no vetted copy left
+        assert home.run("uninstall", "delta").returncode == 0  # D78: no vetted copy left
         up.change({"delta/SKILL.md": skill_text("delta")})
         before = len(gate.scans())
         code, _, _ = run_update(capsys, "lib")
@@ -856,9 +805,7 @@ class TestUpdateRules:
         assert installed_text(home, "delta") == old
         assert (len(gate.scans()), len(gate.rule_scans())) == (scans, rule_scans)
 
-    def test_the_refusal_after_a_confirm_names_the_stored_result_r46(
-        self, home, gate, up, capsys
-    ):
+    def test_the_refusal_after_a_confirm_names_the_stored_result_r46(self, home, gate, up, capsys):
         install_delta(home, gate)
         up.change({"delta/SKILL.md": skill_text("delta")})
         gate.judge("delta", verdict="warn")
@@ -874,9 +821,7 @@ class TestUpdateRules:
         assert "would be scanned again" not in error["context"]["cost"]
         assert len(gate.scans("delta")) == scans  # a refusal scans nothing
 
-    def test_a_stored_pass_for_the_new_files_is_no_paid_scan_r46(
-        self, home, gate, up, capsys
-    ):
+    def test_a_stored_pass_for_the_new_files_is_no_paid_scan_r46(self, home, gate, up, capsys):
         install_delta(home, gate)
         up.change({"delta/SKILL.md": skill_text("delta")})
         gate.judge("delta", verdict="warn")
@@ -910,23 +855,17 @@ class TestUpdateRules:
         assert data["clones"][0]["status"] == "moved"
         assert up.head() == up.upstream_head()
 
-    def test_a_clone_with_no_change_is_up_to_date_and_still_compared(
-        self, home, gate, up, capsys
-    ):
+    def test_a_clone_with_no_change_is_up_to_date_and_still_compared(self, home, gate, up, capsys):
         install_delta(home, gate)
         code, out, _ = run_update(capsys, "lib")
         assert code == 0 and "lib: up to date" in out
         up.change({"delta/SKILL.md": skill_text("delta")})
         gate.judge("delta", verdict="warn")
-        assert (
-            run_update(capsys, "lib", "--yes")[0] == 1
-        )  # the clone moved, the copy stayed
+        assert run_update(capsys, "lib", "--yes")[0] == 1  # the clone moved, the copy stayed
         code, data = update_json(capsys, "lib", "--dry-run")
         clone = data["clones"][0]
         assert clone["status"] == "up_to_date"  # nothing new upstream
-        assert [(s["skill"], s["status"]) for s in clone["skills"]] == [
-            ("delta", "changed")
-        ]
+        assert [(s["skill"], s["status"]) for s in clone["skills"]] == [("delta", "changed")]
         assert clone["skills"][0]["changed_files"] == ["SKILL.md"]
 
     def test_a_fetch_failure_names_the_clone_and_changes_nothing(
@@ -942,9 +881,7 @@ class TestUpdateRules:
         assert up.head() == head
         assert snapshot(home) == before
 
-    def test_one_failed_clone_does_not_stop_the_others(
-        self, home, gate, up, monkeypatch, capsys
-    ):
+    def test_one_failed_clone_does_not_stop_the_others(self, home, gate, up, monkeypatch, capsys):
         other = home.library / "other"
         write_skill(other / "zeta", "zeta", "Zeta")
         _git(other, "init", "-q")
@@ -967,9 +904,7 @@ class TestUpdateRules:
         code, _, err = run_update(capsys, "lib")
         assert code == 1 and "lib" in err and "git fetch failed" in err
 
-    def test_dry_run_lists_clones_and_changed_files_and_moves_nothing(
-        self, home, gate, up, capsys
-    ):
+    def test_dry_run_lists_clones_and_changed_files_and_moves_nothing(self, home, gate, up, capsys):
         install_delta(home, gate)
         up.change({"delta/SKILL.md": skill_text("delta"), "delta/new.md": "x\n"})
         before, head = snapshot(home), up.head()
@@ -991,9 +926,7 @@ class TestUpdateRules:
         assert data["clones"][0]["status"] == "would_move"
         conforms(data, skillm.COMMAND_META["update"].output)
 
-    def test_an_upstream_that_rewrites_history_is_followed(
-        self, home, gate, up, capsys
-    ):
+    def test_an_upstream_that_rewrites_history_is_followed(self, home, gate, up, capsys):
         install_delta(home, gate)
         up.change({"delta/SKILL.md": skill_text("delta", "first")})
         assert run_update(capsys, "lib", "--yes")[0] == 0
@@ -1006,9 +939,7 @@ class TestUpdateRules:
         assert "rewritten" in installed_text(home, "delta")
         assert "first" not in installed_text(home, "delta")
 
-    def test_a_skill_taken_out_of_the_clone_keeps_its_vetted_copy(
-        self, home, gate, up, capsys
-    ):
+    def test_a_skill_taken_out_of_the_clone_keeps_its_vetted_copy(self, home, gate, up, capsys):
         install_delta(home, gate)
         up.change({"delta/SKILL.md": None})
         code, data = update_json(capsys, "lib", "--yes")
@@ -1032,9 +963,7 @@ class TestUpdateRules:
         args = gate.scans("delta")[-1]["args"]
         assert args[args.index("--base-url") + 1] == "https://eu.openrouter.ai"
 
-    def test_the_action_log_records_the_move_and_the_replaced_copy(
-        self, home, gate, up, capsys
-    ):
+    def test_the_action_log_records_the_move_and_the_replaced_copy(self, home, gate, up, capsys):
         install_delta(home, gate)
         up.change({"delta/SKILL.md": skill_text("delta")})
         run_update(capsys, "lib", "--yes")
@@ -1065,23 +994,17 @@ class TestUpdateRules:
         code, out, _ = run_update(capsys)
         assert code == 0 and "No git clones" in out
 
-    def test_a_clone_config_that_runs_a_program_is_refused(
-        self, home, gate, up, capsys
-    ):
+    def test_a_clone_config_that_runs_a_program_is_refused(self, home, gate, up, capsys):
         _git(home.library / "lib", "config", "filter.x.smudge", "cat")
         code, _, err = run_update(capsys, "lib", "--yes")
         assert code == 1 and "filter.x.smudge" in err
 
-    def test_a_clone_config_that_allows_another_protocol_is_refused(
-        self, home, gate, up, capsys
-    ):
+    def test_a_clone_config_that_allows_another_protocol_is_refused(self, home, gate, up, capsys):
         _git(home.library / "lib", "config", "protocol.http.allow", "always")
         code, _, err = run_update(capsys, "lib", "--yes")
         assert code == 1 and "protocol.http.allow" in err
 
-    def test_the_clone_stays_put_when_the_move_fails(
-        self, home, gate, up, monkeypatch, capsys
-    ):
+    def test_the_clone_stays_put_when_the_move_fails(self, home, gate, up, monkeypatch, capsys):
         install_delta(home, gate)
         up.change({"delta/SKILL.md": skill_text("delta")})
         head = up.head()
@@ -1152,9 +1075,7 @@ class TestFetchGitUpdate:
         skillm.fetch_git_update(tmp_path)
         assert "--depth=1" in seen["args"]
 
-    def test_git_is_looked_up_in_absolute_path_entries_only(
-        self, tmp_path, monkeypatch
-    ):
+    def test_git_is_looked_up_in_absolute_path_entries_only(self, tmp_path, monkeypatch):
         monkeypatch.setenv("PATH", "relative-bin" + os.pathsep + "")
         ok, error = skillm.fetch_git_update(tmp_path)
         assert not ok and "git was not found" in error
@@ -1171,9 +1092,7 @@ class TestFetchGitUpdate:
         ok, error = skillm.fetch_git_update(tmp_path)
         assert not ok and "did not finish" in error
 
-    def test_the_move_goes_through_the_hardened_git_path(
-        self, home, gate, up, monkeypatch, capsys
-    ):
+    def test_the_move_goes_through_the_hardened_git_path(self, home, gate, up, monkeypatch, capsys):
         seen: list[tuple[str, ...]] = []
         real = skillm._git_out
 
@@ -1219,9 +1138,7 @@ class TestHelpers:
         monkeypatch.setattr(skillm, "render_command", lambda argv: None)
         code, out, err = run_update(capsys, "lib", "--yes")
         assert code == 1
-        argv = json.dumps(
-            ["skillm", "confirm", "--yes", "--", "delta"], ensure_ascii=True
-        )
+        argv = json.dumps(["skillm", "confirm", "--yes", "--", "delta"], ensure_ascii=True)
         assert argv[:-1] in out + err  # the list, with the result id after the name
 
     def test_prototype_update_is_gone(self):

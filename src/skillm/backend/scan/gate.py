@@ -244,8 +244,7 @@ def _stored_need(record: ModelScanRecord | None, fingerprint: str) -> tuple[bool
     if record.verdict == "pass":
         return False, "no paid scan: a stored pass covers these files"
     return True, (
-        f"no paid scan if skilljudge is unchanged: a stored {record.verdict} covers "
-        "these files"
+        f"no paid scan if skilljudge is unchanged: a stored {record.verdict} covers these files"
     )
 
 
@@ -267,9 +266,7 @@ def scan_preview(skill: Skill, opts: TargetOptions) -> ScanPreview:
     return ScanPreview(skill.name, clone, source, paid, detail)
 
 
-def require_library_yes(
-    action: str, skills: Sequence[Skill], opts: TargetOptions
-) -> bool:
+def require_library_yes(action: str, skills: Sequence[Skill], opts: TargetOptions) -> bool:
     """The R46 gate for the library skills of a command: True with `--yes`, False under
     `--dry-run`, else a `confirmation_required` refusal that lists the skills, their
     sources and which of them need a paid scan. No scanner runs and nothing is written
@@ -282,8 +279,7 @@ def require_library_yes(
     previews = [scan_preview(s, opts) for s in skills]
     paid = sum(1 for p in previews if p.paid)
     note = (
-        f"{paid} of {len(previews)} skill(s) need a paid model scan "
-        "(OpenRouter, the owner's key)"
+        f"{paid} of {len(previews)} skill(s) need a paid model scan (OpenRouter, the owner's key)"
     )
     return require_yes(action, note, [p.item for p in previews])
 
@@ -307,9 +303,7 @@ class ChangeSteps:
         self.progress.update(text)
 
 
-_CHANGE_STEPS: ContextVar[ChangeSteps | None] = ContextVar(
-    "skillm_change_steps", default=None
-)
+_CHANGE_STEPS: ContextVar[ChangeSteps | None] = ContextVar("skillm_change_steps", default=None)
 STEP_SCAN_REUSED = "stored scan reused, nothing sent, no cost"
 SCAN_COST_TEXT = "about 0,22 cent"
 
@@ -334,9 +328,7 @@ class _ScanGate:
     """One library skill through the rule scan, the model scan and the owner's
     confirmation into its vetted copy."""
 
-    def __init__(
-        self, skill: Skill, clone: str, copy: ScannedCopy, opts: TargetOptions
-    ) -> None:
+    def __init__(self, skill: Skill, clone: str, copy: ScannedCopy, opts: TargetOptions) -> None:
         self.skill = skill
         self.clone = clone
         self.copy = copy
@@ -417,9 +409,7 @@ class _ScanGate:
         ):
             return False
         # A copy that lost links never counts as a clean result, whatever is stored.
-        return not (
-            scan_forced_incomplete(self.copy) and record.verdict in ("pass", "warn")
-        )
+        return not (scan_forced_incomplete(self.copy) and record.verdict in ("pass", "warn"))
 
     def _model_scan(self) -> tuple[ModelScanRecord, bool]:
         stored = self._stored().model_scan
@@ -460,9 +450,7 @@ class _ScanGate:
         # (R24e): one that waits or is blocked, or another one than the confirmed id.
         if verdict != "pass" or named not in (None, result_id(record)):
             remember_scanned_text(result_id(record), self.copy.path)
-        self.notes.append(
-            f"model scan: {verdict}" + (" (stored result reused)" if reused else "")
-        )
+        self.notes.append(f"model scan: {verdict}" + (" (stored result reused)" if reused else ""))
         if verdict == "block":
             return GateOutcome(error=self._blocked(record))
         if named is not None and named != result_id(record):
@@ -570,17 +558,13 @@ class _ScanGate:
                 entry.repo_url = self.repo_url
             record_vetted(entry, vetted, self.copy.commit, sha)
         problem = _log_change("vetted_publish", name, vetted.path.parent, vetted.path)
-        self.notes += [
-            f"left out of the vetted copy (a link): {p}" for p in vetted.left_out
-        ]
+        self.notes += [f"left out of the vetted copy (a link): {p}" for p in vetted.left_out]
         if problem:
             self.notes.append(problem)
         return GateOutcome(target=vetted.path, notes=tuple(self.notes))
 
 
-def scan_gate(
-    skill: Skill, opts: TargetOptions, commit: str | None = None
-) -> GateOutcome:
+def scan_gate(skill: Skill, opts: TargetOptions, commit: str | None = None) -> GateOutcome:
     """Take one library skill through the scans into its vetted copy (R10 to R10k, R34,
     R35) and say what its install folders link to. The scanned copy comes from `commit`
     of the clone when it is given (a reinstall, R44a), else from the checked-out one.
@@ -594,8 +578,7 @@ def scan_gate(
         return GateOutcome(
             error=CliError(
                 KIND_CONFIRMATION_REQUIRED,
-                f"'{skill.name}': scanning and installing a library skill needs the "
-                "owner's yes",
+                f"'{skill.name}': scanning and installing a library skill needs the owner's yes",
                 hint=ASK_OWNER_LINE,
                 action="user",
             )
@@ -603,23 +586,17 @@ def scan_gate(
     clone = library_repo_name(skill)
     if clone is None:
         return GateOutcome(
-            error=CliError(
-                KIND_OPERATION_FAILED, f"'{skill.name}' is not in the library"
-            )
+            error=CliError(KIND_OPERATION_FAILED, f"'{skill.name}' is not in the library")
         )
     try:
         lock_key(clone, skill.name)
         copy = make_scanned_copy(skill.path, commit=commit)
     except CopyError as exc:
-        return GateOutcome(
-            error=CliError(KIND_OPERATION_FAILED, f"'{skill.name}': {exc}")
-        )
+        return GateOutcome(error=CliError(KIND_OPERATION_FAILED, f"'{skill.name}': {exc}"))
     try:
         with copy:
             return _ScanGate(skill, clone, copy, opts).run()
     except (ScanToolError, SkillHashError, RecursionError) as exc:
         return GateOutcome(error=_scan_failed(skill.name, exc))
     except (CopyError, LockFileError, OSError, ValueError) as exc:
-        return GateOutcome(
-            error=CliError(KIND_OPERATION_FAILED, f"'{skill.name}': {exc}")
-        )
+        return GateOutcome(error=CliError(KIND_OPERATION_FAILED, f"'{skill.name}': {exc}"))
