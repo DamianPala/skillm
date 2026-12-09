@@ -12,13 +12,16 @@ import pytest
 import usage_fixtures
 from conftest import HomeEnv
 from seam import skillm
+from skillm.backend import discovery as discovery_api
+from skillm.backend import tools as tools_api
+from skillm.backend.usage import readers as usage_readers
 
 NAMES = ["alpha", "beta", "gamma", "delta", "epsilon"]
 
 
 def _count(env: HomeEnv, names: list[str] = NAMES):
-    data = skillm.usage_collect()
-    return data, skillm.usage_counts(data.uses, names)
+    data = usage_readers.usage_collect()
+    return data, usage_readers.usage_counts(data.uses, names)
 
 
 class TestClaudeTranscripts:
@@ -33,12 +36,12 @@ class TestClaudeTranscripts:
         assert data.stats.claude_read == 2
 
     def test_ignores_what_is_not_a_use(self, usage_home: HomeEnv) -> None:
-        data = skillm.usage_collect()
+        data = usage_readers.usage_collect()
         names = {u.skill for u in data.uses if u.harness == "claude"}
         assert names == {"alpha", "beta", "gamma", "delta", "epsilon"}
 
     def test_a_shelf_call_counts_the_argument_not_the_shelf(self, usage_home: HomeEnv) -> None:
-        data = skillm.usage_collect()
+        data = usage_readers.usage_collect()
         assert not [u for u in data.uses if u.skill.startswith("shelf-")]
 
     def test_last_used_is_the_newest_evidence(self, usage_home: HomeEnv) -> None:
@@ -47,7 +50,7 @@ class TestClaudeTranscripts:
         assert counts["delta"].last_used == datetime(2026, 12, 1, 10, 8, tzinfo=UTC)
 
     def test_malformed_lines_are_counted_not_fatal(self, usage_home: HomeEnv) -> None:
-        data = skillm.usage_collect()
+        data = usage_readers.usage_collect()
         # two in the transcript ("{not json", "[1, 2]"), one in the compressed session
         assert data.stats.bad_lines == 3
         assert data.stats.skipped == 0
@@ -113,7 +116,7 @@ class TestCodexSessions:
         assert counts["ten-00"].codex == counts["ten-09"].codex == 1
 
     def test_header_counters(self, usage_home: HomeEnv) -> None:
-        stats = skillm.usage_collect().stats
+        stats = usage_readers.usage_collect().stats
         assert (stats.codex_read, stats.codex_compressed) == (3, 1)
         text = stats.header()
         assert "2 Claude Code transcripts" in text
@@ -135,7 +138,7 @@ class TestCodexSessions:
         self, usage_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(skillm, "_zstd_module", lambda: None)
-        real_find = skillm.find_tool
+        real_find = tools_api.find_tool
         monkeypatch.setattr(
             skillm,
             "find_tool",
@@ -202,15 +205,15 @@ class TestStreaming:
                 pulled.append(i)
                 yield '{"a": 1}'
 
-        stats = skillm.UsageStats()
-        first = next(skillm._json_objects(lines(), stats))
+        stats = usage_readers.UsageStats()
+        first = next(usage_readers._json_objects(lines(), stats))
         assert first == {"a": 1}
         assert len(pulled) == 1
 
 
 class TestCounts:
     def _use(self, skill: str, session: str, day: int, harness: str = "claude"):
-        return skillm.SkillUse(skill, harness, session, datetime(2026, 12, day, tzinfo=UTC))
+        return usage_readers.SkillUse(skill, harness, session, datetime(2026, 12, day, tzinfo=UTC))
 
     def test_aliases_and_one_count_per_session(self) -> None:
         uses = [
@@ -220,11 +223,11 @@ class TestCounts:
             self._use("alpha", "s3", 4, "codex"),
             self._use("unknown", "s1", 5),
         ]
-        counts = skillm.usage_counts(uses, ["alpha", "beta"], {"alpha-dir": "alpha"})
+        counts = usage_readers.usage_counts(uses, ["alpha", "beta"], {"alpha-dir": "alpha"})
         assert (counts["alpha"].claude, counts["alpha"].codex) == (2, 1)
         assert counts["alpha"].uses == 3
         assert counts["alpha"].last_used == datetime(2026, 12, 4, tzinfo=UTC)
-        assert counts["beta"] == skillm.SkillUsage()
+        assert counts["beta"] == usage_readers.SkillUsage()
         assert "unknown" not in counts
 
 
@@ -234,7 +237,7 @@ class TestState:
     def state(self, used_days: float | None, installed_days: float | None) -> str:
         last = None if used_days is None else self.NOW - timedelta(days=used_days)
         inst = None if installed_days is None else self.NOW - timedelta(days=installed_days)
-        return skillm.usage_state(last, inst, self.NOW)
+        return usage_readers.usage_state(last, inst, self.NOW)
 
     def test_new_wins_under_seven_days(self) -> None:
         assert self.state(None, 6.9) == "new"
@@ -249,7 +252,7 @@ class TestState:
 
     def test_naive_times_are_read_as_utc(self) -> None:
         naive = datetime(2026, 12, 1)
-        assert skillm.usage_state(naive, None, self.NOW) == "active"
+        assert usage_readers.usage_state(naive, None, self.NOW) == "active"
 
 
 class TestTokens:
@@ -259,17 +262,17 @@ class TestTokens:
         (folder / "SKILL.md").write_text(
             "---\nname: alphas\ndescription: " + "x" * 80 + "\n---\n", encoding="utf-8"
         )
-        skill = skillm.find_skill(folder)
+        skill = discovery_api.find_skill(folder)
         assert skill is not None
-        idle, _ = skillm.estimate_tokens(skill)
-        assert skillm.usage_tokens(skill, "installed") == (idle, None)
+        idle, _ = discovery_api.estimate_tokens(skill)
+        assert usage_readers.usage_tokens(skill, "installed") == (idle, None)
         # the bare name, as a shelf lists it (R13): 6 chars, 1 token, not "- alphas"
-        assert skillm.usage_tokens(skill, "shelved") == (1, idle)
-        assert skillm.usage_tokens(skill, "library") == (None, idle)
+        assert usage_readers.usage_tokens(skill, "shelved") == (1, idle)
+        assert usage_readers.usage_tokens(skill, "library") == (None, idle)
 
 
 def test_usage_collect_on_a_home_without_logs(bare_home: HomeEnv) -> None:
-    data = skillm.usage_collect()
+    data = usage_readers.usage_collect()
     assert data.uses == []
-    assert data.stats == skillm.UsageStats()
+    assert data.stats == usage_readers.UsageStats()
     assert Path(bare_home.home).is_dir()

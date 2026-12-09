@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -19,6 +20,10 @@ import pytest
 import usage_fixtures as fx
 from conftest import HomeEnv
 from seam import skillm
+from skillm.backend import review as review_api
+from skillm.backend.usage import progress as usage_progress
+from skillm.backend.usage import readers as usage_readers
+from skillm.dashboard import app as dashboard_app_api
 from test_dashboard import running
 
 CC_PROJECTS = "projects/proj"
@@ -26,9 +31,9 @@ CC_PROJECTS = "projects/proj"
 
 def collected(use_cache: bool = False) -> tuple[list[Any], dict[str, Any]]:
     """Every use and the figures of the header, in an order that can be compared."""
-    data = skillm.usage_collect(use_cache=use_cache)
+    data = usage_readers.usage_collect(use_cache=use_cache)
     uses = sorted((u.skill, u.harness, u.session, u.when) for u in data.uses)
-    return uses, skillm.usage_header(data.stats)
+    return uses, review_api.usage_header(data.stats)
 
 
 def add_tricky_lines(home: Path) -> None:
@@ -84,7 +89,7 @@ class TestLineFilter:
 
     def test_the_session_id_of_a_late_line_is_still_found_r25(self, usage_home: HomeEnv) -> None:
         add_tricky_lines(usage_home.home)
-        data = skillm.usage_collect(use_cache=False)
+        data = usage_readers.usage_collect(use_cache=False)
         assert "late-id" in data.stats.claude_session_ids
 
     def test_a_line_without_a_marker_is_not_parsed_r25(
@@ -98,21 +103,21 @@ class TestLineFilter:
             return real(text, *args, **kw)
 
         monkeypatch.setattr(skillm, "USAGE_LINE_FILTER", False)
-        monkeypatch.setattr(skillm.json, "loads", counting)
-        skillm.usage_collect(use_cache=False)
+        monkeypatch.setattr(json, "loads", counting)
+        usage_readers.usage_collect(use_cache=False)
         every_line = len(parsed)
         parsed.clear()
         monkeypatch.setattr(skillm, "USAGE_LINE_FILTER", True)
-        skillm.usage_collect(use_cache=False)
+        usage_readers.usage_collect(use_cache=False)
         assert 0 < len(parsed) < every_line
 
     def test_a_truncated_line_is_still_counted_as_malformed_r25b(self, usage_home: HomeEnv) -> None:
-        before = skillm.usage_collect(use_cache=False).stats.bad_lines
+        before = usage_readers.usage_collect(use_cache=False).stats.bad_lines
         path = usage_home.home / ".claude" / CC_PROJECTS / "cut.jsonl"
         fx.write_lines(path, [fx.claude_tool_use("2026-12-01T10:00:00Z", "Bash")])
         with open(path, "a", encoding="utf-8") as handle:
             handle.write('{"type": "assistant", "message": {"content": [')
-        assert skillm.usage_collect(use_cache=False).stats.bad_lines == before + 1
+        assert usage_readers.usage_collect(use_cache=False).stats.bad_lines == before + 1
 
 
 def cache_file(env: HomeEnv) -> Path:
@@ -183,7 +188,7 @@ class TestUsageCache:
         cache_file(usage_home).write_text(damage)
         assert collected(use_cache=True) == cold
         rebuilt = json.loads(cache_file(usage_home).read_text())
-        assert rebuilt["version"] == skillm.USAGE_CACHE_VERSION
+        assert rebuilt["version"] == usage_readers.USAGE_CACHE_VERSION
         assert len(rebuilt["files"]) == 5
 
     def test_an_entry_of_another_file_state_is_not_trusted_r45(self, usage_home: HomeEnv) -> None:
@@ -243,7 +248,7 @@ class TestUsageCache:
         path = usage_home.home / ".claude" / CC_PROJECTS / "session-b.jsonl"
         path.chmod(0)
         try:
-            data = skillm.usage_collect(use_cache=True)
+            data = usage_readers.usage_collect(use_cache=True)
         finally:
             path.chmod(0o644)
         assert data.stats.skipped == 1
@@ -253,7 +258,7 @@ class TestUsageCache:
 
 class TestProgress:
     def test_the_text_says_how_far_with_spaced_thousands_r45(self) -> None:
-        progress = skillm.Progress()
+        progress = usage_progress.Progress()
         progress.update("Reading sessions", 4200, 13377)
         assert progress.text() == "Reading sessions: 4 200 of 13 377"
         progress.update("Listing session files")
@@ -265,12 +270,12 @@ class TestProgress:
     def test_a_read_reports_every_file_r45(self, usage_home: HomeEnv) -> None:
         seen: list[tuple[str, int, int]] = []
 
-        class Recording(skillm.Progress):
+        class Recording(usage_progress.Progress):
             def update(self, label: str, done: int = 0, total: int = 0) -> None:
                 seen.append((label, done, total))
                 super().update(label, done, total)
 
-        skillm.usage_collect(use_cache=False, progress=Recording())
+        usage_readers.usage_collect(use_cache=False, progress=Recording())
         reading = [s for s in seen if s[0] == "Reading sessions"]
         assert reading[0] == ("Reading sessions", 0, 5)
         assert reading[-1] == ("Reading sessions", 5, 5)
@@ -279,12 +284,12 @@ class TestProgress:
     def test_the_terminal_line_exists_only_on_a_terminal_r45(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        monkeypatch.setattr(skillm.sys.stderr, "isatty", lambda: False)
-        assert skillm.stderr_progress_sink() is None
-        monkeypatch.setattr(skillm.sys.stderr, "isatty", lambda: True)
-        sink = skillm.stderr_progress_sink()
+        monkeypatch.setattr(sys.stderr, "isatty", lambda: False)
+        assert usage_progress.stderr_progress_sink() is None
+        monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+        sink = usage_progress.stderr_progress_sink()
         assert sink is not None
-        progress = skillm.Progress(sink)
+        progress = usage_progress.Progress(sink)
         progress.update("Reading sessions", 5, 5)
         progress.finish()
         written = capsys.readouterr().err
@@ -306,7 +311,7 @@ def slow_read(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "entered": threading.Event(),
         "release": threading.Event(),
     }
-    real = skillm.usage_collect
+    real = usage_readers.usage_collect
 
     def held(*args: Any, **kwargs: Any) -> Any:
         state["calls"] += 1
@@ -376,7 +381,7 @@ class TestServedProgress:
         def broken(*args: Any, **kwargs: Any) -> Any:
             raise PermissionError(13, "Permission denied")
 
-        real = skillm.usage_collect
+        real = usage_readers.usage_collect
         monkeypatch.setattr(skillm, "usage_collect", broken)
         with running() as client:
             warnings = client.get("/api/data")["warnings"]
@@ -390,13 +395,13 @@ class TestServedProgress:
         with running() as client:
             app = client.server.app
             told: list[str] = []
-            real = app.progress[skillm.PROGRESS_SKILLS].update
+            real = app.progress[dashboard_app_api.PROGRESS_SKILLS].update
 
             def spy(label: str, done: int = 0, total: int = 0) -> None:
                 told.append(f"{label} {done}/{total}")
                 real(label, done, total)
 
-            monkeypatch.setattr(app.progress[skillm.PROGRESS_SKILLS], "update", spy)
+            monkeypatch.setattr(app.progress[dashboard_app_api.PROGRESS_SKILLS], "update", spy)
             rows = client.get("/api/skills")["skills"]
             assert f"Building skill rows {len(rows)}/{len(rows)}" in told
             assert told[0] == "Listing skill folders 0/0"
