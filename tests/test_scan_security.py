@@ -907,6 +907,11 @@ class TestArmChecks:
         with pytest.raises(skillm.ScanToolError):
             skillm.parse_model_output(output("incomplete", arms), 3, EXPECTED)
 
+    def test_only_an_incomplete_arm_may_carry_a_reason_r10i(self):
+        arms = {"a": arm("pass", incomplete_reason="refusal"), "b": arm("pass")}
+        with pytest.raises(skillm.ScanToolError, match="a reason on a pass arm"):
+            skillm.parse_model_output(output("pass", arms), 0, EXPECTED)
+
     def test_a_failed_call_beside_a_block_is_still_a_failed_call(self):
         arms = {"a": arm("block", findings=["x"]), "b": arm("incomplete")}
         with pytest.raises(skillm.ScanToolError):
