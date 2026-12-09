@@ -33,10 +33,9 @@ skillm install code-notes
 
 ## Requirements
 
-- **Core**: Python 3.12+, `git`, and `uv`; `uv tool install` brings the package's pinned `click` and `rich` dependencies.
+- **Core**: Python 3.12+, `git`, and `uv`; `uv tool install` brings the package's pinned `click`, `rich`, and `Send2Trash` dependencies.
 - **Third-party scanning**: `uvx` (runs `cisco-ai-skill-scanner==2.3.2`) and [`skilljudge`](https://github.com/DamianPala/skilljudge) 0.3.0+ (`uv tool install git+https://github.com/DamianPala/skilljudge`) with `OPENROUTER_API_KEY` set in your environment.
 - **Codex usage on Python 3.12 or 3.13**: `zstdcat` to read compressed `.jsonl.zst` session logs (Python 3.14 reads them natively).
-- **Safe folder removal**: `trash-put` from `trash-cli` (used instead of `rm` when removing non-symlink skill folders or library clones).
 
 ## Tiers and shelves
 
@@ -59,7 +58,8 @@ skillm list --installed
 
 On disk, `skillm` writes symlinks into `~/.agents/skills` (Codex and Antigravity) and `~/.claude/skills` when `~/.claude` exists.
 It stores its own state, library clones, and vetted copies under `~/.agents/_skillm/`, and links your own repositories under `~/.agents/sources`.
-It never writes `~/.codex/skills` or agent settings files, and it sends non-symlink folders to `trash-put` instead of calling `rm`.
+It never writes `~/.codex/skills` or agent settings files.
+Removed folders go to the system trash through Send2Trash: freedesktop trash on Linux, Trash on macOS, and the Recycle Bin on Windows.
 To revert, run `skillm uninstall <skill>` or `skillm unshelve <skill>`.
 See [the reference manual](docs/reference.md#where-things-live) for the full layout, `--project` installs, and shelf mechanics.
 

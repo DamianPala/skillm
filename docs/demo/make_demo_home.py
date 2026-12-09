@@ -106,22 +106,6 @@ print(json.dumps(dict(result, verdict=verdict, arms={"security": arm})))
 sys.exit({"pass": 0, "warn": 1, "block": 2}[verdict])
 """
 
-TRASH = """\
-import shutil
-import sys
-from pathlib import Path
-
-trash = Path.home() / "demo-trash"
-trash.mkdir(exist_ok=True)
-for arg in sys.argv[1:]:
-    path = Path(arg)
-    if not path.resolve().is_relative_to(Path.home()):
-        sys.exit("Can only trash files from the demo home")
-    folder = trash / str(len(list(trash.iterdir())))
-    folder.mkdir()
-    shutil.move(str(path), folder / path.name)
-"""
-
 
 def write(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -146,7 +130,6 @@ def write_tools(home: Path) -> Path:
     write(tools / "verdicts.json", json.dumps(verdicts))
     stubs = {
         "skilljudge": JUDGE,
-        "trash-put": TRASH,
         "uvx": 'print("Demo rule report\\nMax Severity: SAFE\\nTotal Findings: 0")\n',
     }
     for name, body in stubs.items():

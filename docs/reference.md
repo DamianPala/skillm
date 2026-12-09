@@ -145,7 +145,7 @@ The JSON file holds a `skills` object mapping each skill name to a target tier:
 A `shelved` entry requires `shelf`.
 An entry may also include an optional absolute `folder` path.
 Sometimes `--go` removes a real folder with no source repository behind it (a copy-only skill).
-`skillm` copies it to `~/.agents/_skillm/rescued` first, then sends the original to the trash via `trash-put`.
+`skillm` copies it to `~/.agents/_skillm/rescued` first, then sends the original to the system trash through Send2Trash: freedesktop trash on Linux, Trash on macOS, and the Recycle Bin on Windows.
 
 ## Output and exit codes
 
