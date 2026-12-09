@@ -114,6 +114,46 @@ def test_a_flagged_install_reports_its_stored_scan_result(home, gate):
         assert_real(json.loads(call.stdout), changed=changed)
 
 
+def test_a_repeat_install_republishes_a_damaged_vetted_copy(home, gate):
+    """R32a, R35, R5a: a vetted copy that no longer matches its record is made again."""
+    gate.judge("epsilon", verdict="pass")
+    assert home.run("install", "epsilon", "--yes").returncode == 0
+    skill_md = vetted_of(home, "epsilon") / "SKILL.md"
+    original = skill_md.read_text()
+    skill_md.chmod(0o644)
+    skill_md.write_text(original + "\nchanged on disk\n")
+    assert_real(result(home.run("install", "epsilon", "--yes", "--json")), changed=True)
+    assert skill_md.read_text() == original
+
+
+def test_a_new_scan_result_for_the_same_files_is_a_change(home, gate):
+    """R5a, R32c: a fresh stored model scan changes state even when the files are equal."""
+    gate.judge("epsilon", verdict="pass")
+    assert home.run("install", "epsilon", "--yes").returncode == 0
+    lock = home.skillm_dir / "lock.json"
+    data = json.loads(lock.read_text())
+    del data["skills"]["lib/epsilon"]["model_scan"]
+    lock.write_text(json.dumps(data))
+    scans = len(gate.scans())
+    assert_real(result(home.run("install", "epsilon", "--yes", "--json")), changed=True)
+    assert len(gate.scans()) == scans + 1
+
+
+def test_a_shelf_conflict_after_a_publish_still_reports_the_change(home, gate):
+    """R11d, R5a: the vetted copy made before the refusal counts as a change."""
+    gate.judge("epsilon", verdict="pass")
+    assert home.run("shelve", "epsilon", "--shelf", "web", "--yes").returncode == 0
+    state = home.skillm_dir / "shelves.json"
+    data = json.loads(state.read_text())
+    data["entries"]["epsilon"]["folder"] = str(home.sources / "elsewhere" / "epsilon")
+    state.write_text(json.dumps(data))
+    (vetted_of(home, "epsilon") / "SKILL.md").chmod(0o644)  # the gate makes it again
+    call = home.run("install", "epsilon", "--yes", "--json")
+    assert call.returncode == 1
+    assert last_stderr_object(call.stderr)["error"]["kind"] == "conflict"
+    assert_real(json.loads(call.stdout), changed=True)
+
+
 def test_shelve_reports_a_noop_and_unshelve_reports_removal(spec_home):
     """R4c, R5a: unshelve of an absent entry retains its not-found result."""
     shelve = ("shelve", "alpha", "--shelf", "web", "--json")
@@ -181,9 +221,13 @@ def test_apply_preview_keeps_targets_for_other_decisions(home):
     assert results["alpha"]["ok"] and not results["epsilon"]["ok"]
 
 
-def test_apply_reports_a_new_rescue_when_trash_fails(own):
+@pytest.mark.parametrize("where", ["install_folder", "leftover"])
+def test_apply_reports_a_new_rescue_when_trash_fails(own, where):
     """R27b, R5a: the rescue survives a failed removal, including on retries."""
-    folder = real_folder(own, "solo")
+    if where == "leftover":
+        folder = write_skill(own.home / ".codex" / "skills" / "solo", "solo", "Old solo")
+    else:
+        folder = real_folder(own, "solo")
     (own.bin_dir / "trash-put").write_text(f"#!{sys.executable}\nraise SystemExit(1)\n")
     for changed in (True, False):
         call = apply_args(own, {"solo": {"decision": LI}}, "--go", "--json")
