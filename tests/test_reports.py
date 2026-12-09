@@ -15,18 +15,21 @@ from typing import Any
 
 import pytest
 
+import seam
 from conftest import HomeEnv, _git, write_skill
-from seam import skillm
+from skillm import app as app_module
+from skillm.backend import doctor as doctor_module
+from skillm.backend import fsutil as fsutil_module
+from skillm.backend import lock as lock_module
+from skillm.backend import lookup as lookup_module
+from skillm.backend import paths as paths_module
+from skillm.backend import reports as reports_module
+from skillm.backend import shelf_state as shelf_state_module
+from skillm.commands import actions as actions_module
+from skillm.core import errors as errors_module
 from test_cli_standard import conforms, last_stderr_object
 
 ESC = "\x1b"
-
-
-@pytest.fixture(autouse=True)
-def _fresh_run_context():
-    skillm.set_run_context(skillm.RunContext())
-    yield
-    skillm.set_run_context(skillm.RunContext())
 
 
 @pytest.fixture(autouse=True)
@@ -76,9 +79,11 @@ def store_scan(
             "incomplete_reason": reason,
         }
     }
-    with skillm.locked_lock() as lock:
-        entry = lock.skills.setdefault(skillm.lock_key(clone, skill), skillm.LockEntry())
-        skillm.record_model_scan(
+    with lock_module.locked_lock() as lock:
+        entry = lock.skills.setdefault(
+            fsutil_module.lock_key(clone, skill), lock_module.LockEntry()
+        )
+        lock_module.record_model_scan(
             entry,
             skill_sha256="a" * 64,
             verdict=verdict,
@@ -89,7 +94,7 @@ def store_scan(
             commit="abc123",
         )
         if confirmed:
-            skillm.confirm_model_scan(entry)
+            lock_module.confirm_model_scan(entry)
 
 
 def marker_tools(env: HomeEnv) -> Path:
@@ -142,7 +147,7 @@ class TestPathFinds:
     def test_json_names_the_folder_and_origin(self, spec_home):
         code, doc = run_json(spec_home, "path", "alpha")
         assert code == 0
-        conforms(doc, skillm.COMMAND_META["path"].output)
+        conforms(doc, errors_module.COMMAND_META["path"].output)
         assert doc == {
             "name": "alpha",
             "path": str(spec_home.sources / "own" / "alpha"),
@@ -192,10 +197,10 @@ class TestPathFinds:
 
     def test_shelf_entry_outside_the_roots_counts_as_own(self, spec_home):
         worktree = write_skill(spec_home.home / "wt" / "tree-skill", "tree-skill", "T")
-        state = skillm.ShelfState(
-            {"tree-skill": skillm.ShelfEntry("tree-skill", str(worktree), "misc")}
+        state = shelf_state_module.ShelfState(
+            {"tree-skill": shelf_state_module.ShelfEntry("tree-skill", str(worktree), "misc")}
         )
-        skillm.save_shelf_state(state)
+        shelf_state_module.save_shelf_state(state)
         assert spec_home.run("path", "tree-skill").stdout.strip() == str(worktree)
 
     def test_install_folder_skill_is_not_found_by_its_frontmatter_name(self, spec_home):
@@ -239,7 +244,7 @@ class TestPathFinds:
         result = spec_home.run("path", "solo", "--json", cwd=root)
         assert result.returncode == 0
         doc = json.loads(result.stdout)
-        conforms(doc, skillm.COMMAND_META["path"].output)
+        conforms(doc, errors_module.COMMAND_META["path"].output)
         assert (doc["path"], doc["origin"]) == (str(folder), "project")
         assert spec_home.run("path", "other", cwd=root).returncode == 1
         _, info = run_json(spec_home, "info", "solo", cwd=root)
@@ -247,13 +252,13 @@ class TestPathFinds:
 
     def test_a_link_to_the_vetted_copy_is_not_an_own_skill(self, spec_home):
         vetted = install_zeta(spec_home)
-        candidates = skillm.find_candidates("zeta")
+        candidates = lookup_module.find_candidates("zeta")
         assert [s.source for s in candidates] == ["library"]
         assert vetted.is_dir()
 
     def test_lookup_path_finds_own_skill_directly(self, spec_home):
-        found = skillm.lookup_path("alpha")
-        assert not isinstance(found, skillm.CliError)
+        found = lookup_module.lookup_path("alpha")
+        assert not isinstance(found, errors_module.CliError)
         skill, folder = found
         assert (skill.name, folder) == ("alpha", spec_home.sources / "own" / "alpha")
 
@@ -333,7 +338,7 @@ class TestPathRefuses:
         for kind, result in seen.items():
             assert result.returncode == 1 and result.stdout == "", kind
             assert error_of(result)["kind"] == kind
-            assert kind in skillm.TOOL_KINDS | skillm.STANDARD_KINDS
+            assert kind in errors_module.TOOL_KINDS | errors_module.STANDARD_KINDS
 
     def test_shared_library_name_carries_from_in_the_command(self, spec_home):
         error = error_of(spec_home.run("path", "--from", "lib", "beta"))
@@ -383,12 +388,12 @@ class TestPathVettedCopy:
 
     def test_a_missing_copy_has_its_own_kind(self, spec_home):
         vetted = install_zeta(spec_home)
-        skillm._remove_tree(vetted)
+        fsutil_module._remove_tree(vetted)
         result = spec_home.run("path", "zeta")
         assert (result.returncode, result.stdout) == (1, "")
         error = error_of(result)
         assert error["kind"] == "vetted_missing"
-        assert error["kind"] in skillm.TOOL_KINDS
+        assert error["kind"] in errors_module.TOOL_KINDS
         assert "is missing" in error["message"]
 
     def test_a_linked_copy_with_no_recorded_hash_says_so(self, spec_home):
@@ -447,7 +452,7 @@ class TestListJson:
         install_zeta(spec_home)
         store_scan("lib", "epsilon", "incomplete", reason="oversize", notes=["n"])
         _, doc = run_json(spec_home, "list")
-        conforms(doc, skillm.COMMAND_META["list"].output)
+        conforms(doc, errors_module.COMMAND_META["list"].output)
 
     def test_an_own_skill_row(self, spec_home):
         row = list_row(spec_home, "gamma")
@@ -520,7 +525,7 @@ class TestListJson:
         assert list_row(spec_home, "zeta")["vetted"]["state"] == "changed"
 
     def test_vetted_state_missing_when_the_folder_is_gone(self, spec_home):
-        skillm._remove_tree(install_zeta(spec_home))
+        fsutil_module._remove_tree(install_zeta(spec_home))
         assert list_row(spec_home, "zeta")["vetted"]["state"] == "missing"
 
     def test_shared_names_are_all_listed_with_the_loser_shadowed_r43c(self, spec_home):
@@ -548,9 +553,9 @@ class TestListJson:
         assert doc["skills"] == []
 
     def test_skill_documents_build_without_cli_dispatch(self, spec_home):
-        doc = skillm.skills_document("gamma")
+        doc = reports_module.skills_document("gamma")
         assert [r["name"] for r in doc["skills"]] == ["gamma"]  # type: ignore[index]
-        assert skillm.installed_document()["project_root"] is None
+        assert reports_module.installed_document()["project_root"] is None
 
     def test_a_corrupt_lock_file_is_a_warning_not_a_crash(self, spec_home):
         spec_home.skillm_dir.mkdir(parents=True, exist_ok=True)
@@ -562,7 +567,7 @@ class TestListJson:
 
 class TestListText:
     def _text(self, capsys, *, query=None, installed=False) -> str:
-        assert skillm.cmd_list(query=query, installed=installed) == 0
+        assert actions_module.cmd_list(query=query, installed=installed) == 0
         return capsys.readouterr().out
 
     def test_plain_list_has_a_table_and_the_total(self, spec_home, capsys):
@@ -596,7 +601,7 @@ class TestListInstalled:
     def _doc(self, env, cwd=None) -> dict:
         code, doc = run_json(env, "list", "--installed", cwd=cwd)
         assert code == 0
-        conforms(doc, skillm.COMMAND_META["list"].output)
+        conforms(doc, errors_module.COMMAND_META["list"].output)
         return doc
 
     def test_global_rows_with_cost_and_folders(self, spec_home):
@@ -629,7 +634,7 @@ class TestListInstalled:
             "misc",
             [],
         )
-        assert row["listing_tokens"] == len("gamma") // skillm.CHARS_PER_TOKEN
+        assert row["listing_tokens"] == len("gamma") // paths_module.CHARS_PER_TOKEN
         assert row["active_tokens"] > row["idle_tokens"]
 
     def test_idle_tokens_is_the_idle_cost_in_both_lists_r21(self, spec_home):
@@ -658,7 +663,7 @@ class TestListInstalled:
 
     def test_broken_link_shows_as_name_broken_in_the_text(self, spec_home, capsys):
         link(spec_home.home / "nowhere", spec_home.home / ".claude" / "skills", "gone")
-        skillm.cmd_list(query=None, installed=True)
+        actions_module.cmd_list(query=None, installed=True)
         assert "gone [broken]" in capsys.readouterr().out
 
     def test_project_scope_comes_next_to_the_global_one(self, spec_home):
@@ -675,14 +680,14 @@ class TestListInstalled:
         monkeypatch.chdir(root)
         spec_home.run("install", "alpha")
         write_skill(root / ".claude" / "skills" / "local", "local", "L")
-        skillm.cmd_list(query=None, installed=True)
+        actions_module.cmd_list(query=None, installed=True)
         out = capsys.readouterr().out
         assert "Project:" in out and "Global:" in out
         assert "in: ~/.claude/skills, ~/.agents/skills" in out
         assert "idle /" in out
 
     def test_nothing_installed_says_so(self, spec_home, capsys):
-        skillm.cmd_list(query=None, installed=True)
+        actions_module.cmd_list(query=None, installed=True)
         out = capsys.readouterr().out
         assert "No project root found" in out
         assert "No skills installed globally." in out
@@ -701,7 +706,7 @@ class TestInfo:
     def test_non_tty_default_is_json(self, spec_home):
         result = spec_home.run("info", "alpha")
         doc = json.loads(result.stdout)
-        conforms(doc, skillm.COMMAND_META["info"].output)
+        conforms(doc, errors_module.COMMAND_META["info"].output)
         assert doc["name"] == "alpha" and doc["skill"]["tier"] == "library"
         assert doc["also"] == []
 
@@ -769,7 +774,7 @@ class TestInfo:
         assert doc["skill"]["repo_origin"] == "o/r"
 
     def _text(self, capsys, name="epsilon", from_repo=None) -> str:
-        assert skillm.cmd_info(skill=name, from_repo=from_repo) == 0
+        assert actions_module.cmd_info(skill=name, from_repo=from_repo) == 0
         return capsys.readouterr().out
 
     def test_text_shows_tier_cost_and_the_scan(self, spec_home, capsys):
@@ -810,8 +815,8 @@ class TestInfo:
         assert "Also available (1):" in out and "--from lib" in out
 
     def test_skill_info_builds_document_without_cli_dispatch(self, spec_home):
-        doc = skillm.skill_info("alpha")
-        assert not isinstance(doc, skillm.CliError)
+        doc = reports_module.skill_info("alpha")
+        assert not isinstance(doc, errors_module.CliError)
         assert doc["name"] == "alpha"
 
 
@@ -821,7 +826,7 @@ class TestInfo:
 def items_of(env: HomeEnv, *args: str, cwd: Path | None = None) -> tuple[int, list[dict]]:
     result = env.run("doctor", *args, cwd=cwd)
     doc = json.loads(result.stdout)
-    conforms(doc, skillm.COMMAND_META["doctor"].output)
+    conforms(doc, errors_module.COMMAND_META["doctor"].output)
     return result.returncode, doc["checks"]
 
 
@@ -879,9 +884,9 @@ class TestDoctorBasics:
         assert "own" in note["message"] and "lib" in note["message"]
 
     def test_doctor_document_builds_without_cli_dispatch(self, spec_home):
-        items = skillm.doctor_items()
-        assert all(isinstance(i, skillm.DoctorItem) for i in items)
-        doc = skillm.doctor_document(items)
+        items = doctor_module.doctor_items()
+        assert all(isinstance(i, doctor_module.DoctorItem) for i in items)
+        doc = doctor_module.doctor_document(items)
         assert doc["problems"] == 0 and doc["notes"] == 1
 
 
@@ -938,7 +943,7 @@ class TestDoctorLibrary:
 
     def test_the_folder_name_is_escaped_in_text(self, spec_home, capsys):
         (spec_home.library / f"bad{ESC}[31m").mkdir()
-        assert skillm.cmd_doctor() == 1
+        assert actions_module.cmd_doctor() == 1
         out = capsys.readouterr().out
         assert ESC not in out and "\\x1b[31m" in out
         assert "empty library repo" in out
@@ -953,10 +958,10 @@ class TestDoctorLibrary:
 
 class TestDoctorShelves:
     def _state(self, entries: dict[str, Any]) -> None:
-        skillm.save_shelf_state(skillm.ShelfState(entries))
+        shelf_state_module.save_shelf_state(shelf_state_module.ShelfState(entries))
 
     def test_an_entry_whose_folder_is_missing(self, spec_home):
-        self._state({"ghost": skillm.ShelfEntry("ghost", "/nonexistent/ghost", "misc")})
+        self._state({"ghost": shelf_state_module.ShelfEntry("ghost", "/nonexistent/ghost", "misc")})
         item = problems(items_of(spec_home)[1])[0]
         assert (item["group"], item["code"]) == ("shelves", "shelf_entry_missing")
         assert item["skill"] == "ghost"
@@ -965,7 +970,9 @@ class TestDoctorShelves:
     def test_a_shelf_description_over_1024_characters(self, spec_home):
         folder = str(spec_home.sources / "gamma")
         entries = {
-            f"skill-{n:02d}": skillm.ShelfEntry(f"skill-{n:02d}", folder, "big", "h" * 30)
+            f"skill-{n:02d}": shelf_state_module.ShelfEntry(
+                f"skill-{n:02d}", folder, "big", "h" * 30
+            )
             for n in range(30)
         }
         self._state(entries)
@@ -1015,7 +1022,7 @@ class TestDoctorVetted:
         assert not marker.exists()  # the check needs no skilljudge
 
     def test_a_missing_copy_is_a_problem(self, spec_home):
-        skillm._remove_tree(install_zeta(spec_home))
+        fsutil_module._remove_tree(install_zeta(spec_home))
         items = problems(items_of(spec_home)[1])
         item = next(i for i in items if i["group"] == "vetted")
         assert item["code"] == "vetted_missing" and item["skill"] == "zeta"
@@ -1115,7 +1122,7 @@ class TestDoctorLeftovers:
 class TestDoctorText:
     def test_problems_come_first_with_their_fix_and_notes_after(self, spec_home, capsys):
         link(spec_home.home / "nowhere", spec_home.home / ".agents" / "skills", "gone")
-        assert skillm.cmd_doctor() == 1
+        assert actions_module.cmd_doctor() == 1
         out = capsys.readouterr().out
         assert out.index("1 problem(s):") < out.index("Notes (")
         assert "[links] broken link: global" in out
@@ -1124,12 +1131,12 @@ class TestDoctorText:
 
     def test_a_clean_machine_says_so(self, bare_home, capsys):
         bare_home.sources.mkdir(parents=True)
-        assert skillm.cmd_doctor() == 0
+        assert actions_module.cmd_doctor() == 0
         assert "No problems found." in capsys.readouterr().out
 
     def test_an_error_is_written_after_the_text(self, spec_home, capsys):
         (spec_home.library / "empty-repo").mkdir()
-        skillm.cmd_doctor()
+        actions_module.cmd_doctor()
         err = capsys.readouterr().err
         assert json.loads(err.splitlines()[-1])["error"]["kind"] == "issues_found"
 
@@ -1172,11 +1179,12 @@ class TestOutputStandard:
         assert spec_home.run("path", "--help").returncode == 0
 
     def test_main_in_process_prints_json_for_a_pipe(self, spec_home, capsys):
-        assert skillm.main(["list", "gamma"]) == 0
+        assert app_module.main(["list", "gamma"]) == 0
         doc = json.loads(capsys.readouterr().out)
         assert [r["name"] for r in doc["skills"]] == ["gamma"]
 
     def test_the_prototype_text_helpers_are_gone(self):
+        modules = seam.modules()
         for name in (
             "_list_installed",
             "_print_installed_table",
@@ -1186,10 +1194,10 @@ class TestOutputStandard:
             "_report_doctor",
             "detect_agents",
         ):
-            assert not hasattr(skillm, name), name
+            assert not any(hasattr(module, name) for module in modules), name
 
 
 def test_the_real_home_is_never_read(spec_home, monkeypatch):
     """The reports read the fake home only: HOME is the scratch folder."""
-    assert skillm.get_paths().home == spec_home.home
+    assert paths_module.get_paths().home == spec_home.home
     assert os.environ["HOME"] == str(spec_home.home)
