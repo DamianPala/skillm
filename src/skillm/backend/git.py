@@ -146,7 +146,20 @@ def _resolve_before[T](resolve: Callable[[], T], deadline: float) -> T:
     return result.result(timeout=_time_left(deadline))
 
 
+class _DownloadResponse(http.client.HTTPResponse):
+    def _read_status(self) -> tuple[str, int, str]:
+        # HTTPResponse.begin() only skips 100. Consume the other interim replies
+        # on the same stream under the connection's deadline.
+        status = super()._read_status()  # pyright: ignore[reportAttributeAccessIssue]
+        while 100 <= status[1] < 200:
+            http.client.parse_headers(self.fp)
+            status = super()._read_status()  # pyright: ignore[reportAttributeAccessIssue]
+        return status
+
+
 class _DownloadConnection(http.client.HTTPConnection):
+    response_class = _DownloadResponse
+
     def __init__(
         self,
         endpoint: tuple[str, int],
@@ -164,13 +177,14 @@ class _DownloadConnection(http.client.HTTPConnection):
 
     def _dial(self) -> socket.socket:
         last_error = OSError("no address is available for the download")
-        for address in self.addresses:
+        for index, address in enumerate(self.addresses):
             family = socket.AF_INET6 if ":" in address else socket.AF_INET
-            remaining = _time_left(self.deadline)
+            attempts_left = len(self.addresses) - index
+            connect_timeout = min(10.0, _time_left(self.deadline) / attempts_left)
             sock = None
             try:
                 sock = socket.socket(family, socket.SOCK_STREAM)
-                sock.settimeout(remaining)
+                sock.settimeout(connect_timeout)
                 sock.connect((address, self.port))
             except OSError as error:
                 last_error = error
@@ -182,6 +196,7 @@ class _DownloadConnection(http.client.HTTPConnection):
 
     def connect(self) -> None:
         self.sock = self._dial()
+        self.sock.settimeout(_time_left(self.deadline))
         # Keep an independent handle for shutdown across TLS wrapping and when
         # HTTPConnection hands the socket over to a connection-close response.
         interrupt = self.cleanup.enter_context(self.sock.dup())

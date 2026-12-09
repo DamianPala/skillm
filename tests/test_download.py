@@ -20,6 +20,7 @@ _HOST = "skills.example.com"
 _TLS = Path(__file__).parent / "fixtures" / "tls"
 _BODY = b"---\nname: served\ndescription: d\n---\n"
 _LIMIT = 1024 * 1024
+_HINTS = b"HTTP/1.1 103 Early Hints\r\nLink: </ok.md>; rel=preload\r\n\r\n"
 
 
 class _Server(ThreadingHTTPServer):
@@ -76,6 +77,8 @@ class _Handler(BaseHTTPRequestHandler):
             "/exact.md": lambda: self._send(200, b"x" * _LIMIT),
             "/invalid.md": lambda: self._send(200, b"\xff"),
             "/slow.md": self._slow,
+            "/hints.md": self._hints,
+            "/slow-hints.md": lambda: self._trickle(_HINTS),
             "/garbage.md": lambda: self.wfile.write(b"X" * 60000 + b"\r\n\r\n"),
         }
         if self.path in routes:
@@ -109,14 +112,21 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b"100000\r\n" + b"x" * _LIMIT + b"\r\n1\r\ny\r\n0\r\n\r\n")
 
+    def _hints(self) -> None:
+        self.wfile.write(_HINTS + b"HTTP/1.1 100 Continue\r\n\r\n" + _HINTS)
+        self._send(200, _BODY)
+
     def _slow(self) -> None:
         self.send_response(200)
         self.end_headers()
+        self._trickle(b"x")
+
+    def _trickle(self, data: bytes) -> None:
         # Bounded, so a client without a total deadline fails the test instead of hanging.
         stop = time.monotonic() + 2
         with suppress(OSError):
             while time.monotonic() < stop and not self.server.release.wait(0.05):
-                self.wfile.write(b"x")
+                self.wfile.write(data)
 
 
 @pytest.fixture(autouse=True)
@@ -259,11 +269,21 @@ def test_f7_exactly_one_mib_is_allowed(pinned: None, tls_context: ssl.SSLContext
         )
 
 
-def test_f7_deadline_stops_a_trickling_response(pinned: None, tls_context: ssl.SSLContext) -> None:
+def test_f7_skips_informational_replies(pinned: None, tls_context: ssl.SSLContext) -> None:
+    with _serve(tls_context) as server:
+        authority = f"{_HOST}:{server.server_port}"
+        assert skillm.fetch_url_text(f"http://{authority}/hints.md") == (_BODY.decode(), "")
+        assert server.requests == [("GET", "/hints.md", authority)]
+
+
+@pytest.mark.parametrize("path", ["slow.md", "slow-hints.md"])
+def test_f7_deadline_stops_a_trickling_response(
+    path: str, pinned: None, tls_context: ssl.SSLContext
+) -> None:
     with _serve(tls_context) as server:
         start = time.monotonic()
         assert skillm.fetch_url_text(
-            f"http://{_HOST}:{server.server_port}/slow.md", timeout=0.5
+            f"http://{_HOST}:{server.server_port}/{path}", timeout=0.5
         ) == (None, "download timed out after 0.5 seconds")
         assert time.monotonic() - start < 1.5
 
@@ -289,6 +309,33 @@ def test_f7_ipv6_falls_back_to_the_next_checked_address(
             "",
         )
         assert attempts == [("::1", server.server_port), (loopback, server.server_port)]
+
+
+def test_f7_unresponsive_address_leaves_time_for_the_next_one(
+    pinned: None, tls_context: ssl.SSLContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect = socket.socket.connect
+    attempts: list[str] = []
+    unreachable = "192.0.2.1"
+
+    def connect_to_checked(sock: socket.socket, address: tuple[str, int]) -> None:
+        attempts.append(address[0])
+        if address[0] == unreachable:
+            timeout = sock.gettimeout()
+            assert timeout is not None
+            time.sleep(timeout)
+            raise TimeoutError
+        assert address[0] == "127.0.0.1"
+        connect(sock, address)
+
+    monkeypatch.setattr(socket.socket, "connect", connect_to_checked)
+    monkeypatch.setattr(skillm, "check_download_host", lambda url: ([unreachable, "127.0.0.1"], ""))
+    with _serve(tls_context) as server:
+        assert skillm.fetch_url_text(f"http://{_HOST}:{server.server_port}/ok.md", timeout=1) == (
+            _BODY.decode(),
+            "",
+        )
+        assert attempts == [unreachable, "127.0.0.1"]
 
 
 @pytest.mark.parametrize(("scheme", "variable"), [("http", "HtTp_PrOxY"), ("https", "ALL_PROXY")])
