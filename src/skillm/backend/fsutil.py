@@ -434,11 +434,12 @@ def _below(target: Path, old: Path) -> Path | None:
 
 
 def _resolve_path(path: Path) -> Path:
-    """Resolve a path, keeping its absolute spelling if it loops (Python 3.12)."""
+    """Resolve a path; on a link loop give what Python 3.13+ gives, the real path up to
+    the loop, where 3.12 raises."""
     try:
         return path.resolve()
     except RuntimeError:
-        return Path(os.path.abspath(path))
+        return Path(os.path.realpath(path))
 
 
 def _real(path: Path | str) -> str:

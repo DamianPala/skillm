@@ -144,3 +144,23 @@ class TestSelfLoopingLink:
         assert link["status"] == "replaced"
         assert "was a link to" in link["message"]
         assert destination.is_dir()
+
+    def test_a_loop_behind_a_linked_folder_names_its_real_path_under_python_3_12(
+        self, python_312: Path, spec_home: HomeEnv
+    ) -> None:
+        """R7/R8: the note names the loop's real path, as Python 3.13+ resolves it."""
+        dotfiles = spec_home.home / "dotfiles"
+        (spec_home.home / ".claude").rename(dotfiles)
+        (spec_home.home / ".claude").symlink_to(dotfiles)
+        loop_link(dotfiles / "skills", "alpha")
+        done = subprocess.run(
+            [str(python_312), "-I", "-m", "skillm", "install", "alpha"],
+            env=spec_home.env,
+            cwd=spec_home.home,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert done.returncode == 0, done.stderr
+        messages = [link.get("message") for link in json.loads(done.stdout)["skills"][0]["links"]]
+        assert "was a link to ~/dotfiles/skills/alpha" in messages
