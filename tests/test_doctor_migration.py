@@ -314,8 +314,10 @@ class TestTheFixesRepairTheLink:
         shelf_state.save_shelf_state(
             shelf_state.ShelfState({"zeta": shelf_state.ShelfEntry("zeta", str(other), "misc")})
         )
+        state = shelf_state.load_shelf_state()
+        assert isinstance(state, shelf_state.ShelfState), state
         error = shelves._folder_clash(
-            shelf_state.load_shelf_state().entries["zeta"],  # type: ignore[union-attr]
+            state.entries["zeta"],
             "zeta",
             spec_home.skillm_dir / "vetted" / "lib" / "zeta",
         )

@@ -158,7 +158,9 @@ class TestClaudeCode:
             + "\n"
         )
         path.write_text(text)
-        names = [e.name for e in listings_module.read_harness_listing("claude").listing.entries]  # type: ignore[union-attr]
+        listing = listings_module.read_harness_listing("claude").listing
+        assert listing is not None
+        names = [e.name for e in listing.entries]
         assert names == ["new"]
 
     def test_the_newest_file_without_a_listing_is_walked_past_r24c(

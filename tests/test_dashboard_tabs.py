@@ -52,6 +52,12 @@ from test_scan_gate import (
 CHANGED_UPSTREAM = "\nChanged upstream after the install.\n"
 
 
+def _shelf_entries() -> dict[str, shelf_state.ShelfEntry]:
+    state = shelf_state.load_shelf_state()
+    assert isinstance(state, shelf_state.ShelfState), state
+    return state.entries
+
+
 @pytest.fixture
 def served(spec_home: HomeEnv) -> Iterator[Client]:
     with running() as client:
@@ -425,7 +431,7 @@ class TestShadowedAsksFirst:
     ) -> None:
         asked = click(served, "beta", "shelved", source="lib", topic="web")
         assert asked["status"] == "confirm_replace"
-        assert "beta" not in shelf_state.load_shelf_state().entries  # type: ignore[union-attr]
+        assert "beta" not in _shelf_entries()
         gate.judge("beta", verdict="pass")
         done = yes_to_replace(served, "beta", "shelved", "lib", topic="web")
         assert done["status"] == "done", done
@@ -601,7 +607,7 @@ class TestReinstall:
         cli(spec_home, "shelve", "zeta", "--shelf", "web", "--yes")
         tamper(spec_home, "zeta")
         assert reinstall(served, "zeta")["status"] == "done"
-        entry = shelf_state.load_shelf_state().entries["zeta"]  # type: ignore[union-attr]
+        entry = _shelf_entries()["zeta"]
         assert Path(entry.folder).resolve() == vetted_of(spec_home, "zeta").resolve()
         assert vetted_state(spec_home, "zeta") == "ok"
 
@@ -818,7 +824,7 @@ class TestHealthTab:
         assert fix == ["skillm", "shelve", "zeta", "--shelf", "web", "--from=lib"]
         cli(spec_home, *fix[1:], "--yes")
         assert vetted_state(spec_home, "zeta") == "ok"
-        assert shelf_state.load_shelf_state().entries["zeta"].topic == "web"  # type: ignore[union-attr]
+        assert _shelf_entries()["zeta"].topic == "web"
         assert nowhere(spec_home, "zeta")
 
     def test_a_broken_link_on_the_shelf_takes_the_skill_off_its_shelf(
@@ -833,7 +839,7 @@ class TestHealthTab:
         index = doc["checks"].index(shelf_links[0])
         status, result = served.post("/api/uninstall", control_body(doc["controls"][index]))
         assert status == 200 and result["status"] == "done", result
-        assert "zeta" not in shelf_state.load_shelf_state().entries  # type: ignore[union-attr]
+        assert "zeta" not in _shelf_entries()
         assert not list(checks(health(served), "broken_link"))
 
     def test_only_a_broken_link_in_an_install_folder_can_be_removed(
