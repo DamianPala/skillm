@@ -5,7 +5,7 @@ import shlex
 import sys
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -385,6 +385,11 @@ class _ScanGate:
         self.changed = False
 
     def run(self) -> GateOutcome:
+        """A refusal after this call stored a scan result still reports the change (R5a)."""
+        outcome = self._run()
+        return replace(outcome, changed=outcome.changed or self.changed)
+
+    def _run(self) -> GateOutcome:
         if self.opts.force:
             self.notes.append("--force: no scan was run")
             return self._publish()

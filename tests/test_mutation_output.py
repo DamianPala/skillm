@@ -104,6 +104,16 @@ def test_library_preview_names_what_the_confirmation_gate_lists(home, gate, comm
     assert snapshot(home) == before
 
 
+def test_a_flagged_install_reports_its_stored_scan_result(home, gate):
+    """R5a, R10k: a refusal that stored a new scan result still changed state."""
+    gate.judge("epsilon", verdict="warn")
+    for changed in (True, False):
+        call = home.run("install", "epsilon", "--yes", "--json")
+        assert call.returncode == 1
+        assert last_stderr_object(call.stderr)["error"]["kind"] == "scan_flagged"
+        assert_real(json.loads(call.stdout), changed=changed)
+
+
 def test_shelve_reports_a_noop_and_unshelve_reports_removal(spec_home):
     """R4c, R5a: unshelve of an absent entry retains its not-found result."""
     shelve = ("shelve", "alpha", "--shelf", "web", "--json")
