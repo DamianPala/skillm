@@ -11,7 +11,7 @@ from skillm.backend.frontmatter import (
     safe_folder_name,
     unquote,
 )
-from skillm.backend.fsutil import CopyError, _is_git_name, _real
+from skillm.backend.fsutil import CopyError, _is_git_name, _real, _resolve_path
 from skillm.backend.git import _git_args, _git_env
 from skillm.backend.paths import (
     CHARS_PER_TOKEN,
@@ -40,7 +40,7 @@ def _in_library(path: Path) -> bool:
     library = get_paths().library
     if Path(os.path.abspath(path)).is_relative_to(os.path.abspath(library)):
         return True
-    return path.resolve().is_relative_to(library.resolve())
+    return _resolve_path(path).is_relative_to(_resolve_path(library))
 
 
 def library_chain_problem() -> str | None:
@@ -184,7 +184,7 @@ def find_all_by_name(name: str) -> list[Skill]:
 def library_repo_name(skill: Skill) -> str | None:
     """Extract library repo dir name from a skill path, or None if not in library."""
     try:
-        rel = skill.path.resolve().relative_to(get_paths().library.resolve())
+        rel = _resolve_path(skill.path).relative_to(_resolve_path(get_paths().library))
         return rel.parts[0] if rel.parts else None
     except ValueError:
         return None
@@ -198,7 +198,7 @@ def skill_repo_name(skill: Skill) -> str:
     paths = get_paths()
     for root in (paths.sources, paths.rescued):
         try:
-            rel = skill.path.resolve().relative_to(root.resolve())
+            rel = _resolve_path(skill.path).relative_to(_resolve_path(root))
         except ValueError:
             continue
         return rel.parts[0] if rel.parts else skill.name

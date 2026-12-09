@@ -14,6 +14,7 @@ from skillm.backend.discovery import (
     skill_repo_name,
 )
 from skillm.backend.frontmatter import Skill
+from skillm.backend.fsutil import _resolve_path
 from skillm.backend.paths import (
     AGENT_CONFIGS,
     _agent_global_dir,
@@ -349,8 +350,8 @@ def _link_one(
     """Link `target` as `name` in `folder` (R7, R8): a link to another folder, or a
     broken one, is replaced; a real folder or file is left alone with a warning."""
     link = folder / name
-    old = link.resolve() if _is_link(link) else None
-    if old is not None and old == target.resolve():
+    old = _resolve_path(link) if _is_link(link) else None
+    if old is not None and old == _resolve_path(target):
         return LinkResult(folder, link, LINK_ALREADY)
     if old is None and os.path.lexists(link):
         message = f"{home_short(link)} is not a link, skipping"

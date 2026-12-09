@@ -1,6 +1,7 @@
 import logging
 from pathlib import Path
 
+from skillm.backend.fsutil import _resolve_path
 from skillm.backend.migration import _refuse_unsafe_managed_folders, migrate_old_layout
 from skillm.backend.paths import set_sources_dir
 from skillm.backend.trash import require_trash
@@ -13,7 +14,7 @@ def prepare_command(
     """Prepare a parsed invocation and return a nonzero exit code if it must stop."""
     refuse_unsupported_dry_run(command)
     if skills_dir:
-        set_sources_dir(skills_dir.resolve())
+        set_sources_dir(_resolve_path(skills_dir))
 
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.INFO,

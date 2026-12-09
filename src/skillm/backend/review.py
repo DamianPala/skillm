@@ -8,7 +8,7 @@ from pathlib import Path
 
 from skillm.backend.discovery import find_skill
 from skillm.backend.frontmatter import Skill
-from skillm.backend.fsutil import _no_duplicate_keys
+from skillm.backend.fsutil import _no_duplicate_keys, _resolve_path
 from skillm.backend.links import _is_link
 from skillm.backend.paths import IGNORED_DIRS, Paths, get_paths, home_short, read_action_log
 from skillm.backend.shelf_state import ShelfState, _single_line, load_shelf_state
@@ -258,11 +258,9 @@ class Leftover:
 def _resolve_entry(entry: Path) -> Path | None:
     """Where a folder entry points, or None when its links loop on themselves: Python
     3.12 raises on such a link and 3.14 does not, so the scans skip it either way."""
+    resolved = _resolve_path(entry)
     try:
-        resolved = entry.resolve()
         os.stat(resolved)
-    except RuntimeError:
-        return None
     except OSError as err:
         return None if err.errno == errno.ELOOP else resolved
     return resolved
@@ -276,8 +274,8 @@ def _leftover_roots() -> list[tuple[str, Path]]:
 
 def _is_install_folder(folder: Path) -> bool:
     paths = get_paths()
-    real = folder.resolve()
-    return any(real == f.resolve() for f in (paths.claude_skills, paths.shared_skills))
+    real = _resolve_path(folder)
+    return any(real == _resolve_path(f) for f in (paths.claude_skills, paths.shared_skills))
 
 
 def find_leftovers() -> list[Leftover]:
@@ -391,9 +389,9 @@ def _iso(when: datetime | None) -> str | None:
 def _origin_of(path: Path) -> str:
     """`third-party` for a skill in the library or a vetted copy, else `own`."""
     paths = get_paths()
-    real = path.resolve()
+    real = _resolve_path(path)
     for root in (paths.library, paths.vetted):
-        if real.is_relative_to(root.resolve()):
+        if real.is_relative_to(_resolve_path(root)):
             return "third-party"
     return "own"
 
@@ -443,7 +441,7 @@ def _shelf_places(state: ShelfState) -> list[_Place]:
     found: list[_Place] = []
     for name, shelved in sorted(state.entries.items()):
         folder = Path(shelved.folder)
-        skill = find_skill(folder.resolve()) if folder.is_dir() else None
+        skill = find_skill(_resolve_path(folder)) if folder.is_dir() else None
         entry = paths.shelf_links / name
         found.append(
             _Place(
@@ -451,7 +449,7 @@ def _shelf_places(state: ShelfState) -> list[_Place]:
                 name,
                 entry,
                 paths.shelf_links,
-                folder.resolve(),
+                _resolve_path(folder),
                 _is_link(entry),
                 skill,
                 shelved.topic,

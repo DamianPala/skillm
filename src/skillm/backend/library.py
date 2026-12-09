@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 from skillm.backend.discovery import _SCP_LIKE, _in_library, find_all_by_name, find_skill, scan_tree
 from skillm.backend.frontmatter import Skill, parse_frontmatter, safe_folder_name, unquote
-from skillm.backend.fsutil import _check_name, _is_git_name, _same_folder
+from skillm.backend.fsutil import _check_name, _is_git_name, _resolve_path, _same_folder
 from skillm.backend.git import fetch_git_clone, fetch_url_text, repo_name_from_url
 from skillm.backend.links import (
     InstallScope,
@@ -280,7 +280,7 @@ def link_local_folder(source: Path, force: bool = False) -> CliError | Path:
 
 
 def _add_local(path_str: str, force: bool = False) -> int:
-    source = Path(path_str).expanduser().resolve()
+    source = _resolve_path(Path(path_str).expanduser())
     if not source.is_dir():
         log.error(f"'{path_str}' is not a directory")
         return 1

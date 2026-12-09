@@ -18,7 +18,7 @@ from skillm.backend.discovery import (
     skill_repo_name,
 )
 from skillm.backend.frontmatter import Skill
-from skillm.backend.fsutil import CopyError, lock_key
+from skillm.backend.fsutil import CopyError, _resolve_path, lock_key
 from skillm.backend.links import TargetOptions, _log_change
 from skillm.backend.lock import (
     LockEntry,
@@ -80,7 +80,7 @@ def prepare_outcome(skill: Skill, opts: TargetOptions) -> "GateOutcome":
     and the caller asks first with `require_library_yes`."""
     if skill.source == "library":
         return scan_gate(skill, opts)
-    return GateOutcome(target=skill.path.resolve())
+    return GateOutcome(target=_resolve_path(skill.path))
 
 
 def prepare_target(skill: Skill, opts: TargetOptions) -> Path | CliError:

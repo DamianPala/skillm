@@ -69,6 +69,20 @@ def loop_link(folder: Path, name: str) -> Path:
 
 
 class TestSelfLoopingLink:
+    def test_install_replaces_a_self_looping_destination(self, spec_home: HomeEnv) -> None:
+        """R7/R8: replace a self-looping destination and retain the old-link note."""
+        destination = loop_link(spec_home.home / ".claude" / "skills", "alpha")
+        done = spec_home.run("install", "alpha")
+        assert done.returncode == 0, done.stderr
+        link = next(
+            link
+            for link in json.loads(done.stdout)["skills"][0]["links"]
+            if link["folder"] == str(destination.parent)
+        )
+        assert link["status"] == "replaced"
+        assert "was a link to" in link["message"]
+        assert destination.is_dir()
+
     def test_the_scan_skips_a_self_looping_link(self, spec_home: HomeEnv) -> None:
         cli(spec_home, "install", "alpha")
         loop_link(spec_home.home / ".claude" / "skills", "spin")
@@ -107,3 +121,26 @@ class TestSelfLoopingLink:
         assert json.loads(done.stdout)["rows"] == []
         version = subprocess.check_output([str(python_312), "--version"], text=True)
         assert version.startswith("Python 3.12.")
+
+    def test_install_replaces_a_self_looping_link_under_python_3_12(
+        self, python_312: Path, spec_home: HomeEnv
+    ) -> None:
+        """R7/R8: Python 3.12 handles a self-loop like the current interpreter."""
+        destination = loop_link(spec_home.home / ".claude" / "skills", "alpha")
+        done = subprocess.run(
+            [str(python_312), "-I", "-m", "skillm", "install", "alpha"],
+            env=spec_home.env,
+            cwd=spec_home.home,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert done.returncode == 0, done.stderr
+        link = next(
+            link
+            for link in json.loads(done.stdout)["skills"][0]["links"]
+            if link["folder"] == str(destination.parent)
+        )
+        assert link["status"] == "replaced"
+        assert "was a link to" in link["message"]
+        assert destination.is_dir()

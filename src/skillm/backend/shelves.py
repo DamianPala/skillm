@@ -4,7 +4,7 @@ from pathlib import Path
 
 from skillm.backend.discovery import _clone_of, find_all_by_name, find_skill, library_repo_name
 from skillm.backend.frontmatter import Skill
-from skillm.backend.fsutil import CopyError, _below, _real, _same_folder
+from skillm.backend.fsutil import CopyError, _below, _real, _resolve_path, _same_folder
 from skillm.backend.links import (
     _LINK_FAILURE_KINDS,
     LINK_NOT_A_LINK,
@@ -335,7 +335,7 @@ def _checked_request(req: ShelveRequest) -> tuple[ShelfState, Skill] | CliError:
         )
     # The size depends on the names and hints, not on the folder; a vetted copy does
     # not exist before its scan, so the entry is counted from the folder it comes from.
-    preview = _with_entry(state, skill.name, str(skill.path.resolve()), req)
+    preview = _with_entry(state, skill.name, str(_resolve_path(skill.path)), req)
     problem = check_topic_name(req.topic, state) or check_shelf_sizes(preview, [req.topic])
     return problem or (state, skill)
 
@@ -350,7 +350,7 @@ def _expected_target(skill: Skill) -> Path:
                 return vetted_path(clone, skill.name)
             except CopyError:
                 pass  # the gate refuses the name when the owner has said yes
-    return skill.path.resolve()
+    return _resolve_path(skill.path)
 
 
 def _plan_shelve(

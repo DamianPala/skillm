@@ -433,5 +433,13 @@ def _below(target: Path, old: Path) -> Path | None:
     return None
 
 
+def _resolve_path(path: Path) -> Path:
+    """Resolve a path, keeping its absolute spelling if it loops (Python 3.12)."""
+    try:
+        return path.resolve()
+    except RuntimeError:
+        return Path(os.path.abspath(path))
+
+
 def _real(path: Path | str) -> str:
     return os.path.realpath(path)
