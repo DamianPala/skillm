@@ -1155,8 +1155,8 @@ class TestOutputStandard:
     def test_path_prints_text_in_a_pipe(self, spec_home):
         assert spec_home.run("path", "alpha").stdout.startswith("/")
 
-    def test_json_default_does_not_change_the_error_format(self, spec_home):
-        # stdout is a pipe, so the result defaults to JSON; the error follows stderr.
+    def test_a_piped_info_error_is_the_object(self, spec_home):
+        # stdout is a pipe, so the result defaults to JSON and the error is the object.
         result = spec_home.run("info", "nope")
         assert result.stdout == ""
         assert error_of(result)["kind"] == "not_found"

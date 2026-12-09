@@ -157,7 +157,7 @@ Four commands behave differently:
 - **`schema`**: always prints JSON, even at a terminal.
 - **`add` and `remove`**: currently print plain text even under `--json`.
 
-When `--json` is set or stderr is not a terminal, errors are written as one JSON object on the last line of stderr.
+When stdout gets JSON (`--json`, or a JSON default with stdout not a terminal) or stderr is not a terminal, errors are written as one JSON object on the last line of stderr.
 
 Exit codes are `0` for success, `1` for failure (including `doctor` finding problems or a missing `--yes`), and `2` for usage errors.
 

@@ -652,7 +652,7 @@ Infrastructure:
 Output:
   Text at a terminal; every command with a JSON result prints it when stdout is not a
   terminal (`path` still prints its one line), and --json asks for it at a terminal.
-  An error is one JSON object on the last stderr line when --json is set or
+  An error is one JSON object on the last stderr line when stdout gets JSON or
   stderr is not a terminal. Commands outside the standard's conformance claim
   (see `skillm schema`) still print text under --json.
   Exit codes: 0 success, 1 failure, 2 usage error.

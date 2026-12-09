@@ -131,7 +131,7 @@ class RunContext:
 
     json_output: bool = False
     # JSON because the command's non-TTY default says so and stdout is not a terminal
-    # (O2c); it changes the result only, never the error format, which follows stderr.
+    # (O2c); the error is then the F3 object too (F2b).
     json_default: bool = False
     yes: bool = False
     dry_run: bool = False
