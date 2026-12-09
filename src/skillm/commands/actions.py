@@ -178,6 +178,7 @@ def _migrate_library_layout() -> None:
 
 def cmd_add(*, source: str, force: bool) -> int:
     dry_run = run_context().dry_run
+    completed: list[str] = []
     try:
         plan = plan_add(source, force)
         entry = _entry_data(plan.entry)
@@ -196,21 +197,27 @@ def cmd_add(*, source: str, force: bool) -> int:
             emit_result(data, f"Would {verb} {home_short(plan.entry)}")
         else:
             _migrate_library_layout()
-            data["skills"] = execute_add(plan)
+            data["skills"] = execute_add(plan, completed)
             emit_result(data)
     except CliError as err:
-        return fail(err)
+        return fail(err.with_completed(completed))
     except (OSError, ValueError) as err:
-        return fail(CliError(KIND_OPERATION_FAILED, f"add: {err}"))
+        return fail(CliError(KIND_OPERATION_FAILED, f"add: {err}").with_completed(completed))
     return EXIT_OK
 
 
-def _finish_removal(entry: Path, is_clone: bool) -> tuple[list[str], list[str]]:
+def _finish_removal(
+    entry: Path, is_clone: bool, completed: list[str]
+) -> tuple[list[str], list[str]]:
     names = [skill.name for skill in skills_in_folder(entry)] or [entry.name]
     # Extras first: a failure then leaves the clone in place, so a rerun finds it.
-    dropped, keys = _drop_clone_extras(entry.name) if is_clone else ([], [])
-    if not trash_path(entry):
+    try:
+        dropped, keys = _drop_clone_extras(entry.name, completed) if is_clone else ([], [])
+    except (CopyError, LockFileError, OSError) as err:
+        raise CliError(KIND_OPERATION_FAILED, f"remove: {err}; the clone is kept") from err
+    if not trash_path(entry, quiet=True):
         raise CliError(KIND_OPERATION_FAILED, f"trash-put failed for {home_short(entry)}")
+    completed.append(str(entry))
     for skill_name in names:
         append_action_log("remove", skill_name, entry.parent, entry)
     kind = "the library" if is_clone else "the sources folder"
@@ -233,23 +240,25 @@ def _plan_removal(name: str) -> tuple[Path, bool, list[str], list[str]]:
     keys = _clone_lock_keys(name, load_lock()) if is_clone else []
     if problem := _in_use(name, roots):
         raise problem
-    copies = _vetted_skills_of(name) if is_clone else []
+    copies = (
+        [str(paths.vetted / name / skill) for skill in _vetted_skills_of(name)] if is_clone else []
+    )
     return target, is_clone, copies, keys
 
 
 def cmd_remove(*, name: str) -> int:
     """Remove a source link or a library clone, refusing while it is in use (R50)."""
     dry_run = run_context().dry_run
+    completed: list[str] = []
     try:
-        entry, is_clone, dropped, keys = _plan_removal(name)
+        entry, is_clone, vetted, keys = _plan_removal(name)
         if not dry_run:
             _migrate_library_layout()
-            dropped, keys = _finish_removal(entry, is_clone)
+            vetted, keys = _finish_removal(entry, is_clone, completed)
     except CliError as err:
-        return fail(err)
+        return fail(err.with_completed(completed))
     except (CopyError, LockFileError, OSError) as err:
-        return fail(CliError(KIND_OPERATION_FAILED, f"remove: {err}"))
-    vetted = [str(get_paths().vetted / name / skill) for skill in dropped]
+        return fail(CliError(KIND_OPERATION_FAILED, f"remove: {err}").with_completed(completed))
     data: dict[str, object] = {
         "entry": _entry_data(entry),
         "changed": not dry_run,

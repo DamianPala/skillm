@@ -109,6 +109,12 @@ class CliError(Exception):
     def exit_code(self) -> int:
         return exit_code_for(self.kind)
 
+    def with_completed(self, targets: Sequence[str]) -> "CliError":
+        """Identify the observed effects that survived a later failure (F4b)."""
+        if targets:
+            self.context = {**(self.context or {}), "completed": list(dict.fromkeys(targets))}
+        return self
+
     def document(self) -> dict[str, dict[str, object]]:
         """The F3a envelope: one top-level `error` object."""
         body: dict[str, object] = {"kind": self.kind, "message": self.message}

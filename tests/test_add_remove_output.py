@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import HomeEnv, _git, write_skill
+from conftest import HomeEnv, _git, _write_stub, write_skill
 from seam import skillm
 from skillm.core.errors import COMMAND_META
 from test_cli_standard import conforms, last_stderr_object
@@ -140,6 +140,7 @@ def refusal_pair(home: HomeEnv, args: tuple[str, ...], kind: str, code: int) -> 
     error = last_stderr_object(preview.stderr)["error"]
     assert error == last_stderr_object(actual.stderr)["error"]
     assert error["kind"] == kind
+    assert "completed" not in error.get("context", {})
     assert home_bytes(home) == before
     assert home.trash_calls() == []
     return error
@@ -199,3 +200,127 @@ def test_missing_trash_is_a_refusal_in_both_modes_r27b_r4b(spec_home: HomeEnv, c
         args = ("remove", "lib")
     error = refusal_pair(spec_home, args, "precondition_failed", 1)
     assert "trash-put" in error["message"]
+
+
+@pytest.mark.parametrize("kind", ["git", "url"])
+def test_force_add_reports_the_old_entry_when_fetch_fails_f4b(
+    spec_home: HomeEnv, monkeypatch, capsys, kind: str
+):
+    if kind == "git":
+        source = "https://example.invalid/lib.git"
+        name = "lib"
+        monkeypatch.setattr(skillm, "fetch_git_clone", lambda *_: (False, "clone failed"))
+    else:
+        source = "https://example.invalid/delta.md"
+        name = skillm.url_slug(source)
+        write_skill(spec_home.library / name / "delta", "delta", "old download")
+        monkeypatch.setattr(skillm, "fetch_url_text", lambda *_: (None, "HTTP 404"))
+    entry = spec_home.library / name
+
+    assert skillm.main(["add", source, "--force", "--json"]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    error = last_stderr_object(output.err)["error"]
+    assert error["kind"] == "operation_failed"
+    assert error["context"]["completed"] == [str(entry)]
+    assert spec_home.trash_calls() == [["--", str(entry)]]
+    assert (spec_home.trash / name / "delta" / "SKILL.md").is_file()
+    assert not entry.exists()
+
+
+@pytest.fixture
+def clone_extras(spec_home: HomeEnv) -> tuple[Path, Path]:
+    copy = write_skill(spec_home.skillm_dir / "vetted" / "lib" / "delta", "delta", "vetted")
+    lock = spec_home.skillm_dir / "lock.json"
+    lock.write_text(
+        json.dumps({"version": 1, "skills": {"lib/delta": {"repo_url": "https://example.invalid"}}})
+    )
+    return copy, lock
+
+
+@pytest.fixture
+def failing_trash(spec_home: HomeEnv) -> None:
+    _write_stub(
+        spec_home.bin_dir,
+        "trash-put",
+        "#!{python}\nprint('output from trash-put')\nraise SystemExit(1)\n",
+    )
+
+
+def test_remove_reports_dropped_extras_when_trash_fails_f4b(
+    spec_home: HomeEnv, clone_extras: tuple[Path, Path], failing_trash: None
+):
+    copy, lock = clone_extras
+    result = spec_home.run("remove", "lib", "--json")
+    assert result.returncode == 1
+    assert result.stdout == ""
+    error = last_stderr_object(result.stderr)["error"]
+    assert error["kind"] == "operation_failed"
+    assert error["context"]["completed"] == [str(copy), "lib/delta"]
+    assert len(result.stderr.splitlines()) == 1
+    assert "trash-put failed for" in error["message"]
+    assert not copy.exists()
+    assert json.loads(lock.read_text())["skills"] == {}
+    assert (spec_home.library / "lib").is_dir()
+
+
+def test_add_trash_failure_emits_one_error_without_completed_f4b(
+    spec_home: HomeEnv, failing_trash: None
+):
+    source = write_skill(spec_home.home / "own", "new", "replacement")
+    before = home_bytes(spec_home)
+    result = spec_home.run("add", str(source), "--force", "--json")
+    assert result.returncode == 1
+    assert result.stdout == ""
+    error = last_stderr_object(result.stderr)["error"]
+    assert error["kind"] == "operation_failed"
+    assert "completed" not in error.get("context", {})
+    assert "trash-put failed for" in error["message"]
+    assert result.stderr.count("trash-put failed for") == 1
+    assert home_bytes(spec_home) == before
+
+
+def test_remove_reports_the_trashed_clone_when_the_action_log_fails_f4b(
+    spec_home: HomeEnv, clone_extras: tuple[Path, Path], monkeypatch, capsys
+):
+    def deny_log(*_args):
+        raise OSError("cannot write the action log")
+
+    monkeypatch.setattr(skillm, "append_action_log", deny_log)
+    copy, lock = clone_extras
+    entry = spec_home.library / "lib"
+
+    assert skillm.main(["remove", "lib", "--json"]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    error = last_stderr_object(output.err)["error"]
+    assert error["kind"] == "operation_failed"
+    assert error["context"]["completed"] == [str(copy), "lib/delta", str(entry)]
+    assert "cannot write the action log" in error["message"]
+    assert not copy.exists()
+    assert json.loads(lock.read_text())["skills"] == {}
+    assert not entry.exists()
+    assert spec_home.trash_calls() == [["--", str(entry)]]
+
+
+def test_remove_reports_dropped_copies_when_saving_the_lock_fails_f4b(
+    spec_home: HomeEnv, clone_extras: tuple[Path, Path], monkeypatch, capsys
+):
+    def deny_lock_write(*_args):
+        raise OSError("cannot save the lock")
+
+    monkeypatch.setattr(skillm, "save_lock", deny_lock_write)
+    copy, lock = clone_extras
+    before = lock.read_bytes()
+
+    assert skillm.main(["remove", "lib", "--json"]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    error = last_stderr_object(output.err)["error"]
+    assert error["kind"] == "operation_failed"
+    assert error["context"]["completed"] == [str(copy)]
+    assert "cannot save the lock; the clone is kept" in error["message"]
+    assert not copy.exists()
+    assert lock.read_bytes() == before
+    assert (spec_home.library / "lib").is_dir()
+    assert spec_home.trash_calls() == []

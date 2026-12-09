@@ -25,17 +25,18 @@ def require_trash(action: str) -> bool:
     return False
 
 
-def trash_path(path: Path) -> bool:
-    """Send a file, folder or link to the trash. Never deletes for good (R27b)."""
+def trash_path(path: Path, *, quiet: bool = False) -> bool:
+    """Trash a path (R27b). In quiet mode the caller owns the error and output."""
     exe = find_tool("trash-put")  # never one in the current directory
     if exe is None:
-        log.error(f"no 'trash-put' command found, so {home_short(path)} stays")
+        if not quiet:
+            log.error(f"no 'trash-put' command found, so {home_short(path)} stays")
         return False
-    result = subprocess.run([exe, "--", str(path)], check=False)
-    if result.returncode != 0:
+    output = subprocess.DEVNULL if quiet else None
+    result = subprocess.run([exe, "--", str(path)], check=False, stdout=output, stderr=output)
+    if result.returncode != 0 and not quiet:
         log.error(f"trash-put failed for {home_short(path)}")
-        return False
-    return True
+    return result.returncode == 0
 
 
 def link_free_problem(path: Path, home: Path) -> str | None:

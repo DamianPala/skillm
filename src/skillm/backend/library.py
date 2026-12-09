@@ -264,7 +264,7 @@ def _replacement_problem(target: Path, force: bool, where: str) -> CliError | No
 
 def _trash_replacement(target: Path) -> CliError | None:
     log.info(f"Moving the existing '{target.name}' to the trash...")
-    if not trash_path(target):
+    if not trash_path(target, quiet=True):
         return CliError(KIND_OPERATION_FAILED, f"trash-put failed for {home_short(target)}")
     return None
 
@@ -347,12 +347,13 @@ def plan_add(source: str, force: bool) -> AddPlan:
     return AddPlan(kind, value, entry, replacing)
 
 
-def _add_git(url: str, target: Path) -> list[str]:
+def _add_git(url: str, target: Path, completed: list[str]) -> list[str]:
     target.parent.mkdir(parents=True, exist_ok=True)
     log.info(f"Cloning {url} -> library/{target.name}/")
     ok, error = fetch_git_clone(url, target)
     if not ok:
         raise CliError(KIND_OPERATION_FAILED, f"git clone failed: {error}")
+    completed.append(str(target))
     skills = [s.name for s in skills_in_folder(target)]
     if skills:
         log.info(f"Found {len(skills)} skill(s): {', '.join(skills)}")
@@ -361,16 +362,19 @@ def _add_git(url: str, target: Path) -> list[str]:
     return skills
 
 
-def execute_add(plan: AddPlan) -> list[str]:
-    if plan.replacing and (problem := _trash_replacement(plan.entry)):
-        raise problem
+def execute_add(plan: AddPlan, completed: list[str]) -> list[str]:
+    if plan.replacing:
+        if problem := _trash_replacement(plan.entry):
+            raise problem
+        completed.append(str(plan.entry))
     if plan.kind == "git":
-        return _add_git(plan.source, plan.entry)
+        return _add_git(plan.source, plan.entry, completed)
     if plan.kind == "url":
-        return _add_url(plan.source, plan.entry)
+        return _add_url(plan.source, plan.entry, completed)
     folder = Path(plan.source)
     plan.entry.parent.mkdir(parents=True, exist_ok=True)
     _create_link(plan.entry, folder)
+    completed.append(str(plan.entry))
     log.info(f"Linked {plan.entry.name} -> {home_short(folder)}")
     return [skill.name for skill in skills_in_folder(plan.entry)]
 
@@ -415,7 +419,7 @@ def _skill_folder_name(url: str, content: str) -> str:
     return stem
 
 
-def _add_url(url: str, folder: Path) -> list[str]:
+def _add_url(url: str, folder: Path, completed: list[str]) -> list[str]:
     """Download a single SKILL.md into the library; it counts as third-party (R4)."""
     library = folder.parent
     log.info(f"Downloading {url}")
@@ -434,6 +438,7 @@ def _add_url(url: str, folder: Path) -> list[str]:
 
     target.mkdir(parents=True, exist_ok=True)
     (target / "SKILL.md").write_text(content, encoding="utf-8")
+    completed.append(str(folder))
     skill = find_skill(target)
     if skill:
         log.info(
@@ -697,7 +702,7 @@ def _clone_lock_keys(clone: str, lock: Lock) -> list[str]:
     return sorted(key for key in lock.skills if key.partition("/")[0] == clone)
 
 
-def _drop_clone_extras(clone: str) -> tuple[list[str], list[str]]:
+def _drop_clone_extras(clone: str, completed: list[str]) -> tuple[list[str], list[str]]:
     """Drop the clone's vetted copies, then its lock entries, in one locked step (R50).
 
     The lock file is saved last, so a failure keeps every entry and its scan results;
@@ -705,11 +710,18 @@ def _drop_clone_extras(clone: str) -> tuple[list[str], list[str]]:
     of `remove` drops. Raises CopyError, LockFileError or OSError, leaving the lock file
     as it was.
     """
+    vetted = get_paths().vetted / clone
+    dropped: list[str] = []
     with locked_lock() as lock:
         keys = _clone_lock_keys(clone, lock)
-        dropped = [skill for skill in _vetted_skills_of(clone) if drop_vetted_copy(clone, skill)]
+        for skill in _vetted_skills_of(clone):
+            if drop_vetted_copy(clone, skill):
+                path = str(vetted / skill)
+                dropped.append(path)
+                completed.append(path)
         for key in keys:
             del lock.skills[key]
         with suppress(OSError):
-            os.rmdir(get_paths().vetted / clone)
+            os.rmdir(vetted)
+    completed.extend(keys)
     return dropped, keys
