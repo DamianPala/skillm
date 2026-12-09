@@ -21,7 +21,19 @@ import send2trash
 import seam
 from conftest import HomeEnv, _git, write_skill
 from seam import skillm
+from skillm import app as app_module
 from skillm.backend import apply as apply_backend
+from skillm.backend import discovery as discovery_module
+from skillm.backend import fsutil as fsutil_module
+from skillm.backend import git as git_module
+from skillm.backend import links as links_module
+from skillm.backend import lock as lock_module
+from skillm.backend import review as review_module
+from skillm.backend import update as update_module
+from skillm.backend import vetted as vetted_module
+from skillm.backend.scan import gate as scan_gate_module
+from skillm.commands import actions as actions_module
+from skillm.core import errors as errors_module
 from test_cli_standard import conforms, last_stderr_object
 from test_scan_gate import (
     Gate,
@@ -100,9 +112,7 @@ def snapshot(env: HomeEnv) -> dict[str, str]:
 
 @pytest.fixture
 def gate(spec_home: HomeEnv, monkeypatch: pytest.MonkeyPatch):
-    skillm.set_run_context(skillm.RunContext())
     yield Gate(spec_home, monkeypatch)
-    skillm.set_run_context(skillm.RunContext())
 
 
 @pytest.fixture
@@ -133,7 +143,7 @@ class TestApplyPlan:
 
     def test_json_plan_matches_the_schema(self, own):
         result = apply_args(own, {"alpha": {"decision": IN}}, "--json")
-        schema = skillm.COMMAND_META["apply"].output
+        schema = errors_module.COMMAND_META["apply"].output
         conforms(json.loads(result.stdout), schema)
 
     def test_go_with_dry_run_changes_nothing(self, own):
@@ -215,12 +225,12 @@ class TestApplyGo:
             {"alpha": {"decision": IN}, "gamma": {"decision": SH, "shelf": "w"}},
             "--go",
         )
-        index, problems = skillm.index_action_log()
+        index, problems = review_module.index_action_log()
         assert not problems
         assert {"alpha", "gamma"} <= index.put_by_skillm
 
     def test_a_failed_decision_does_not_stop_the_others(self, own, monkeypatch):
-        real = skillm.uninstall_from_folders
+        real = links_module.uninstall_from_folders
 
         def flaky(name, folders, **kw):
             if name == "alpha":
@@ -229,8 +239,8 @@ class TestApplyGo:
 
         apply_args(own, {"alpha": {"decision": IN}, "gamma": {"decision": IN}}, "--go")
         monkeypatch.setattr(skillm, "uninstall_from_folders", flaky)
-        skillm.set_run_context(skillm.RunContext())
-        code = skillm.main(
+        errors_module.set_run_context(errors_module.RunContext())
+        code = app_module.main(
             [
                 "apply",
                 decisions(own, {"alpha": {"decision": LI}, "gamma": {"decision": LI}}),
@@ -248,7 +258,7 @@ class TestApplyGo:
     def test_go_json_result_matches_the_schema(self, own):
         result = apply_args(own, {"alpha": {"decision": IN}}, "--go", "--json")
         data = json.loads(result.stdout)
-        conforms(data, skillm.COMMAND_META["apply"].output)
+        conforms(data, errors_module.COMMAND_META["apply"].output)
         assert data["go"] is True and data["failed"] == 0
 
     def test_the_saved_folder_keeps_a_rerun_valid(self, own):
@@ -412,7 +422,7 @@ class TestApplyTrash:
         assert (rescued / "SKILL.md").is_file()
         assert claude(own, "solo") in own.trashed_sources()
         assert gate.calls() == []  # a rescued skill is the owner's own: never scanned
-        found = skillm.find_all_by_name("solo")
+        found = discovery_module.find_all_by_name("solo")
         assert [s.source for s in found] == ["local"]  # not third-party
         assert "apply" in actions(own, "solo")
 
@@ -468,16 +478,16 @@ class TestApplyTrash:
 
         monkeypatch.setattr(send2trash, "send2trash", fail)
         path = decisions(own, {"solo": {"decision": LI}})
-        assert skillm.cmd_apply(file=path, go=True, eu=False, confirm=False) == 1
+        assert actions_module.cmd_apply(file=path, go=True, eu=False, confirm=False) == 1
         err = capsys.readouterr().err
         assert err.count("trash is unavailable") == 1
         assert "'solo': could not send" in err
         assert claude(own, "solo").is_dir()  # still there
         assert (own.skillm_dir / "rescued" / "solo" / "SKILL.md").is_file()
         monkeypatch.setattr(send2trash, "send2trash", original)
-        assert skillm.cmd_apply(file=path, go=True, eu=False, confirm=False) == 0
+        assert actions_module.cmd_apply(file=path, go=True, eu=False, confirm=False) == 0
         assert not claude(own, "solo").exists()
-        assert skillm.cmd_apply(file=path, go=True, eu=False, confirm=False) == 0
+        assert actions_module.cmd_apply(file=path, go=True, eu=False, confirm=False) == 0
         assert "Nothing to change" in capsys.readouterr().out
 
     def test_a_different_copy_in_the_rescued_folder_blocks_the_trash(self, own):
@@ -591,7 +601,7 @@ class TestApplyFile:
         assert result.returncode == 2 and "does not exist" in error_of(result)["message"]
 
     def test_an_oversize_file_exits_2(self, own):
-        big = '{"skills": {}, "pad": "' + "x" * (skillm.RECORD_MAX_BYTES + 10) + '"}'
+        big = '{"skills": {}, "pad": "' + "x" * (review_module.RECORD_MAX_BYTES + 10) + '"}'
         result = own.run("apply", raw_decisions(own, big))
         assert result.returncode == 2
 
@@ -758,7 +768,7 @@ def up(home: HomeEnv, monkeypatch: pytest.MonkeyPatch) -> Upstream:
 def run_update(capsys, *argv: str) -> tuple[int, str, str]:
     """`update` in process with stdout on a terminal: the text view (JSON in a pipe)."""
     with mock.patch.object(sys.stdout, "isatty", return_value=True, create=True):
-        code = skillm.main(["update", *argv])
+        code = app_module.main(["update", *argv])
     out = capsys.readouterr()
     return code, out.out, out.err
 
@@ -842,7 +852,7 @@ class TestUpdateScenarios:
             assert (folder / "extra.md").read_text() == "more\n"
         lock = lock_entry("delta")
         assert lock is not None and lock.vetted is not None
-        assert skillm.check_vetted_copy(vetted_of(home, "delta"), lock.vetted.sha256) == "ok"
+        assert vetted_module.check_vetted_copy(vetted_of(home, "delta"), lock.vetted.sha256) == "ok"
 
     def test_update_rescans_only_what_changed(self, home, gate, up, capsys):
         install_delta(home, gate)
@@ -910,7 +920,7 @@ class TestUpdateRules:
         up.change({"delta/SKILL.md": skill_text("delta")})
         gate.judge("delta", verdict="warn")
         run_update(capsys, "lib", "--yes")
-        with skillm.locked_lock() as lock:
+        with lock_module.locked_lock() as lock:
             scan = lock.skills["lib/delta"].model_scan
             assert scan is not None
             scan.verdict = "pass"
@@ -1029,7 +1039,7 @@ class TestUpdateRules:
         code, data = update_json(capsys, "--dry-run")
         assert code == 0 and data["dry_run"] is True
         assert data["clones"][0]["status"] == "would_move"
-        conforms(data, skillm.COMMAND_META["update"].output)
+        conforms(data, errors_module.COMMAND_META["update"].output)
 
     def test_an_upstream_that_rewrites_history_is_followed(self, home, gate, up, capsys):
         install_delta(home, gate)
@@ -1113,11 +1123,11 @@ class TestUpdateRules:
         install_delta(home, gate)
         up.change({"delta/SKILL.md": skill_text("delta")})
         head = up.head()
-        real = skillm._git_out
+        real = git_module._git_out
 
         def failing(root, args, deadline):
             if args[0] == "reset":
-                raise skillm.CopyError("reset refused")
+                raise fsutil_module.CopyError("reset refused")
             return real(root, args, deadline)
 
         monkeypatch.setattr(skillm, "_git_out", failing)
@@ -1145,14 +1155,14 @@ class TestFetchGitUpdate:
             seen.update(args=list(args), **kw)
             return FakeProc()
 
-        monkeypatch.setattr(skillm.subprocess, "Popen", popen)
+        monkeypatch.setattr(git_module.subprocess, "Popen", popen)
         return seen
 
     def test_the_fetch_is_hardened(self, tmp_path, monkeypatch):
         monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
         monkeypatch.setenv("GIT_SSH_COMMAND", "ssh -i /owner/key")
         seen = self.capture(monkeypatch)
-        assert skillm.fetch_git_update(tmp_path) == (True, "")
+        assert update_module.fetch_git_update(tmp_path) == (True, "")
         args = seen["args"]
         for needed in (
             "protocol.allow=never",
@@ -1177,12 +1187,12 @@ class TestFetchGitUpdate:
         (tmp_path / ".git").mkdir()
         (tmp_path / ".git" / "shallow").write_text("0" * 40 + "\n")
         seen = self.capture(monkeypatch)
-        skillm.fetch_git_update(tmp_path)
+        update_module.fetch_git_update(tmp_path)
         assert "--depth=1" in seen["args"]
 
     def test_git_is_looked_up_in_absolute_path_entries_only(self, tmp_path, monkeypatch):
         monkeypatch.setenv("PATH", "relative-bin" + os.pathsep + "")
-        ok, error = skillm.fetch_git_update(tmp_path)
+        ok, error = update_module.fetch_git_update(tmp_path)
         assert not ok and "git was not found" in error
 
     def test_a_fetch_that_hangs_is_killed(self, tmp_path, monkeypatch):
@@ -1194,12 +1204,12 @@ class TestFetchGitUpdate:
         (stub / "git").chmod(0o755)
         monkeypatch.setenv("PATH", f"{stub}{os.pathsep}{os.environ['PATH']}")
         monkeypatch.setattr(skillm, "FETCH_TIMEOUT_SECONDS", 0.5)
-        ok, error = skillm.fetch_git_update(tmp_path)
+        ok, error = update_module.fetch_git_update(tmp_path)
         assert not ok and "did not finish" in error
 
     def test_the_move_goes_through_the_hardened_git_path(self, home, gate, up, monkeypatch, capsys):
         seen: list[tuple[str, ...]] = []
-        real = skillm._git_out
+        real = git_module._git_out
 
         def spy(root, args, deadline):
             seen.append(tuple(args))
@@ -1209,7 +1219,7 @@ class TestFetchGitUpdate:
         up.change({"epsilon/SKILL.md": skill_text("epsilon")})
         run_update(capsys, "lib")
         assert ("reset", "--hard", "--quiet", up.upstream_head()) in seen
-        args = skillm._git_args(Path("/x"), "reset")
+        args = git_module._git_args(Path("/x"), "reset")
         assert "protocol.allow=never" in args and f"core.hooksPath={os.devnull}" in args
 
 
@@ -1226,12 +1236,12 @@ class TestHelpers:
         (new / "d" / "x").write_text("2")
         (old / "link").symlink_to("one")
         (new / "link").symlink_to("two")
-        assert skillm.changed_files(old, new) == ["added", "d/x", "gone", "link"]
+        assert update_module.changed_files(old, new) == ["added", "d/x", "gone", "link"]
 
     def test_the_confirm_command_for_update_is_confirm(self, home):
-        skill = skillm.find_all_by_name("delta")[0]
-        opts = skillm.TargetOptions(command="update")
-        text = skillm.repeat_command(skill, opts, "a" * 12)
+        skill = discovery_module.find_all_by_name("delta")[0]
+        opts = links_module.TargetOptions(command="update")
+        text = scan_gate_module.repeat_command(skill, opts, "a" * 12)
         assert text == "skillm confirm --yes -- delta " + "a" * 12
 
     def test_without_a_safe_line_the_update_hint_gives_the_argument_list(
