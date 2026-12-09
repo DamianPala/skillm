@@ -8,15 +8,12 @@ import pytest
 
 from conftest import HomeEnv, write_skill
 from seam import skillm
+from skillm.backend import links as links_module
+from skillm.backend.scan import gate as scan_gate_module
+from skillm.backend.scan import rule as scan_rule_module
+from skillm.core import errors as errors_module
 from test_cli_standard import conforms, last_stderr_object
 from textrun import run_text
-
-
-@pytest.fixture(autouse=True)
-def _fresh_run_context():
-    skillm.set_run_context(skillm.RunContext())
-    yield
-    skillm.set_run_context(skillm.RunContext())
 
 
 def _real(path: Path) -> str:
@@ -113,8 +110,8 @@ class TestLinkTarget:
         monkeypatch.setattr(Path, "symlink_to", no_link)
         folder = bare_home.home / "skills"
         with caplog.at_level("WARNING"):
-            [result] = skillm.install_into_folders("alpha", target, [folder])
-        assert result.status == skillm.LINK_COPIED
+            [result] = links_module.install_into_folders("alpha", target, [folder])
+        assert result.status == links_module.LINK_COPIED
         assert (folder / "alpha" / "SKILL.md").is_file()
         assert not (folder / "alpha").is_symlink()
         assert "Copied" in caplog.text
@@ -166,9 +163,9 @@ class TestIdempotence:
             calls.append((Path(src).name, Path(dst).name))
             real_replace(src, dst)
 
-        monkeypatch.setattr(skillm.os, "replace", spy)
-        [result] = skillm.install_into_folders("alpha", _alpha(spec_home), [folder])
-        assert result.status == skillm.LINK_REPLACED
+        monkeypatch.setattr(links_module.os, "replace", spy)
+        [result] = links_module.install_into_folders("alpha", _alpha(spec_home), [folder])
+        assert result.status == links_module.LINK_REPLACED
         assert calls and calls[0][1] == "alpha" and calls[0][0] != "alpha"
 
     def test_a_real_folder_is_left_alone_with_a_warning(self, spec_home: HomeEnv):
@@ -257,8 +254,8 @@ class TestAgentFlag:
         assert not (spec_home.home / ".codex" / "skills").exists()
 
     def test_resolve_scope_refuses_codex_as_agent(self, spec_home: HomeEnv):
-        err = skillm.resolve_scope(project=False, agent="codex")
-        assert isinstance(err, skillm.CliError) and err.exit_code == 2
+        err = links_module.resolve_scope(project=False, agent="codex")
+        assert isinstance(err, errors_module.CliError) and err.exit_code == 2
 
 
 # --- R10a, R3a, R3b: several names, the exit code, shared names ---
@@ -329,7 +326,7 @@ class TestSharedNames:
 
 class TestOutput:
     def test_json_result_matches_the_declared_schema(self, spec_home: HomeEnv):
-        meta = skillm.COMMAND_META["install"]
+        meta = errors_module.COMMAND_META["install"]
         assert meta.conforming
         for argv in (("alpha",), ("alpha",), ("nope",), ("alpha", "--dry-run")):
             result = spec_home.run("install", *argv, "--json")
@@ -337,7 +334,7 @@ class TestOutput:
 
     def test_uninstall_json_matches_its_schema(self, spec_home: HomeEnv):
         spec_home.run("install", "alpha")
-        meta = skillm.COMMAND_META["uninstall"]
+        meta = errors_module.COMMAND_META["uninstall"]
         assert meta.conforming
         result = spec_home.run("uninstall", "alpha", "--json")
         conforms(json.loads(result.stdout), meta.output)
@@ -462,10 +459,10 @@ class TestActionLog:
             raise OSError(28, "No space left on device")
 
         monkeypatch.setattr(skillm, "append_action_log", broken)
-        [result] = skillm.install_into_folders(
+        [result] = links_module.install_into_folders(
             "alpha", _alpha(spec_home), [spec_home.home / "skills"]
         )
-        assert result.status == skillm.LINK_FAILED
+        assert result.status == links_module.LINK_FAILED
         assert "action log" in result.message
 
 
@@ -496,9 +493,9 @@ class TestRemoveSeesProjectInstalls:
 
 class TestSeam:
     def test_an_own_skill_target_is_its_resolved_folder(self, spec_home: HomeEnv):
-        skill = skillm.resolve_skill("alpha", None)
-        assert not isinstance(skill, skillm.CliError)
-        target = skillm.prepare_target(skill, skillm.TargetOptions())
+        skill = links_module.resolve_skill("alpha", None)
+        assert not isinstance(skill, errors_module.CliError)
+        target = scan_gate_module.prepare_target(skill, links_module.TargetOptions())
         assert target == _alpha(spec_home).resolve()
 
     def test_a_library_skill_goes_through_the_scan_gate(
@@ -508,25 +505,27 @@ class TestSeam:
 
         def gate(skill, opts):
             seen.append((skill.name, opts.force))
-            return skillm.GateOutcome(target=Path("/replaced"))
+            return scan_rule_module.GateOutcome(target=Path("/replaced"))
 
         monkeypatch.setattr(skillm, "scan_gate", gate)
-        skill = skillm.resolve_skill("delta", None)
-        assert not isinstance(skill, skillm.CliError)
-        assert skillm.prepare_target(skill, skillm.TargetOptions(force=True)) == Path("/replaced")
+        skill = links_module.resolve_skill("delta", None)
+        assert not isinstance(skill, errors_module.CliError)
+        assert scan_gate_module.prepare_target(
+            skill, links_module.TargetOptions(force=True)
+        ) == Path("/replaced")
         assert seen == [("delta", True)]
 
     def test_install_into_folders_links_directly(self, spec_home: HomeEnv, tmp_path: Path):
         folders = [tmp_path / "a", tmp_path / "b"]
-        results = skillm.install_into_folders("alpha", _alpha(spec_home), folders)
-        assert [r.status for r in results] == [skillm.LINK_INSTALLED] * 2
-        again = skillm.install_into_folders("alpha", _alpha(spec_home), folders)
-        assert [r.status for r in again] == [skillm.LINK_ALREADY] * 2
+        results = links_module.install_into_folders("alpha", _alpha(spec_home), folders)
+        assert [r.status for r in results] == [links_module.LINK_INSTALLED] * 2
+        again = links_module.install_into_folders("alpha", _alpha(spec_home), folders)
+        assert [r.status for r in again] == [links_module.LINK_ALREADY] * 2
         assert (
-            skillm.install_into_folders("alpha", _alpha(spec_home), [tmp_path / "c"], dry_run=True)[
-                0
-            ].status
-            == skillm.LINK_WOULD_INSTALL
+            links_module.install_into_folders(
+                "alpha", _alpha(spec_home), [tmp_path / "c"], dry_run=True
+            )[0].status
+            == links_module.LINK_WOULD_INSTALL
         )
         assert not (tmp_path / "c").exists()
 
@@ -534,9 +533,9 @@ class TestSeam:
         self, spec_home: HomeEnv, tmp_path: Path
     ):
         folders = [tmp_path / "a", tmp_path / "b"]
-        skillm.install_into_folders("alpha", _alpha(spec_home), folders[:1])
-        results = skillm.uninstall_from_folders("alpha", folders)
-        assert [r.status for r in results] == [skillm.LINK_REMOVED, skillm.LINK_ABSENT]
+        links_module.install_into_folders("alpha", _alpha(spec_home), folders[:1])
+        results = links_module.uninstall_from_folders("alpha", folders)
+        assert [r.status for r in results] == [links_module.LINK_REMOVED, links_module.LINK_ABSENT]
 
 
 # --- R9: uninstall ---
