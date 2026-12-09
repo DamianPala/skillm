@@ -4,35 +4,33 @@ from pathlib import Path
 
 from skillm.backend.frontmatter import Skill
 from skillm.backend.fsutil import CopyError
-from skillm.backend.links import _install_folders_to_check
-from skillm.backend.links import _log_change
-from skillm.backend.links import extra_agent_names
-from skillm.backend.links import find_project_root
-from skillm.backend.lock import LockFileError
-from skillm.backend.lock import ModelScanRecord
-from skillm.backend.lock import _now
-from skillm.backend.lock import clear_vetted
-from skillm.backend.lock import confirm_model_scan
-from skillm.backend.lock import load_lock
-from skillm.backend.lock import locked_lock
-from skillm.backend.paths import AGENT_CONFIGS
-from skillm.backend.paths import _agent_global_dir
-from skillm.backend.paths import get_paths
-from skillm.backend.paths import home_short
-from skillm.backend.scan.gate import _finding_lines
-from skillm.backend.scan.gate import result_id
-from skillm.backend.vetted import check_key_free
-from skillm.backend.vetted import drop_vetted_copy
-from skillm.backend.vetted import vetted_path
-from skillm.core.errors import CliError
-from skillm.core.errors import EXIT_OK
-from skillm.core.errors import KIND_CONFLICT
-from skillm.core.errors import KIND_OPERATION_FAILED
-from skillm.core.errors import KIND_PRECONDITION_FAILED
-from skillm.core.errors import run_context
-from skillm.core.output import emit_result
-from skillm.core.output import fail
-from skillm.core.output import log
+from skillm.backend.links import (
+    _install_folders_to_check,
+    _log_change,
+    extra_agent_names,
+    find_project_root,
+)
+from skillm.backend.lock import (
+    LockFileError,
+    ModelScanRecord,
+    _now,
+    clear_vetted,
+    confirm_model_scan,
+    load_lock,
+    locked_lock,
+)
+from skillm.backend.paths import AGENT_CONFIGS, _agent_global_dir, get_paths, home_short
+from skillm.backend.scan.gate import _finding_lines, result_id
+from skillm.backend.vetted import check_key_free, drop_vetted_copy, vetted_path
+from skillm.core.errors import (
+    EXIT_OK,
+    KIND_CONFLICT,
+    KIND_OPERATION_FAILED,
+    KIND_PRECONDITION_FAILED,
+    CliError,
+    run_context,
+)
+from skillm.core.output import emit_result, fail, log
 
 
 def _confirm_problem(skill: Skill, record: ModelScanRecord | None) -> CliError | None:

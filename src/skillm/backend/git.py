@@ -9,10 +9,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from skillm.backend.fsutil import CopyError
-from skillm.backend.tools import _kill
-from skillm.backend.tools import find_tool
-from skillm.core.output import escape_controls
-from skillm.core.output import log
+from skillm.backend.tools import _kill, find_tool
+from skillm.core.output import escape_controls, log
 
 
 def repo_name_from_url(url: str) -> str:
@@ -47,12 +45,31 @@ def fetch_git_clone(url: str, target: Path) -> tuple[bool, str]:
     if git is None:
         return False, "git was not found in PATH"
     result = subprocess.run(
-        [git, "-c", "protocol.allow=never", "-c", "protocol.https.allow=always"]
-        + ["-c", "protocol.ssh.allow=always", "-c", "protocol.file.allow=never"]
-        + ["-c", "protocol.ext.allow=never", "-c", f"core.hooksPath={os.devnull}"]
-        + ["-c", "core.fsmonitor=false"]
-        + ["clone", "--depth", "1"]
-        + ["--no-local", "--no-recurse-submodules", "--", url, str(target)],
+        [
+            git,
+            "-c",
+            "protocol.allow=never",
+            "-c",
+            "protocol.https.allow=always",
+            "-c",
+            "protocol.ssh.allow=always",
+            "-c",
+            "protocol.file.allow=never",
+            "-c",
+            "protocol.ext.allow=never",
+            "-c",
+            f"core.hooksPath={os.devnull}",
+            "-c",
+            "core.fsmonitor=false",
+            "clone",
+            "--depth",
+            "1",
+            "--no-local",
+            "--no-recurse-submodules",
+            "--",
+            url,
+            str(target),
+        ],
         capture_output=True,
         text=True,
         env=_git_clone_env(),
@@ -144,7 +161,7 @@ def fetch_url_text(url: str) -> tuple[str | None, str]:
     if result.returncode != 0 or not status:
         text = " ".join(ln for ln in err_lines if ln and ln not in status)
         return None, escape_controls(text.strip() or "curl failed")
-    _, code, location = (status[-1].split(" ", 2) + [""])[:3]
+    _, code, location = ([*status[-1].split(" ", 2), ""])[:3]
     if code.startswith("3"):
         where = escape_controls(location.strip()) or "another address"
         return None, f"redirected (HTTP {code}) to {where}; add that URL directly"

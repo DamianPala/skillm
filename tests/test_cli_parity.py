@@ -21,60 +21,60 @@ ROOT = Path(__file__).resolve().parents[1]
 PROJECT_FILE = ROOT / "pyproject.toml"
 
 COMMANDS = {
-    "path": (("alpha",), False, False, dict(skill="alpha", from_repo=None)),
-    "list": ((), True, False, dict(query=None, installed=False)),
-    "info": (("alpha",), True, False, dict(skill="alpha", from_repo=None)),
+    "path": (("alpha",), False, False, {"skill": "alpha", "from_repo": None}),
+    "list": ((), True, False, {"query": None, "installed": False}),
+    "info": (("alpha",), True, False, {"skill": "alpha", "from_repo": None}),
     "install": (
         ("alpha", "beta"),
         True,
         True,
-        dict(
-            skills=["alpha", "beta"],
-            project=False,
-            agent=None,
-            force=False,
-            confirm=False,
-            confirm_id=None,
-            eu=False,
-            from_repo=None,
-        ),
+        {
+            "skills": ["alpha", "beta"],
+            "project": False,
+            "agent": None,
+            "force": False,
+            "confirm": False,
+            "confirm_id": None,
+            "eu": False,
+            "from_repo": None,
+        },
     ),
-    "confirm": (("alpha",), True, True, dict(skill="alpha", id=None, from_repo=None)),
+    "confirm": (("alpha",), True, True, {"skill": "alpha", "id": None, "from_repo": None}),
     "uninstall": (
         ("alpha", "beta"),
         True,
         True,
-        dict(skills=["alpha", "beta"], project=False, agent=None),
+        {"skills": ["alpha", "beta"], "project": False, "agent": None},
     ),
     "shelve": (
         ("alpha", "--shelf", "web"),
         True,
         True,
-        dict(
-            shelf="web",
-            skill="alpha",
-            from_repo=None,
-            hint=None,
-            about=None,
-            force=False,
-            confirm=False,
-            confirm_id=None,
-            eu=False,
-        ),
+        {
+            "shelf": "web",
+            "skill": "alpha",
+            "from_repo": None,
+            "hint": None,
+            "about": None,
+            "force": False,
+            "confirm": False,
+            "confirm_id": None,
+            "eu": False,
+        },
     ),
-    "unshelve": (("alpha",), True, True, dict(skill="alpha")),
-    "add": (("owner/repo",), False, True, dict(source="owner/repo", force=False)),
-    "remove": (("repo",), False, True, dict(name="repo")),
-    "update": ((), True, True, dict(repo=None, force=False, eu=False)),
+    "unshelve": (("alpha",), True, True, {"skill": "alpha"}),
+    "add": (("owner/repo",), False, True, {"source": "owner/repo", "force": False}),
+    "remove": (("repo",), False, True, {"name": "repo"}),
+    "update": ((), True, True, {"repo": None, "force": False, "eu": False}),
     "apply": (
         ("decisions.json",),
         True,
         True,
-        dict(file="decisions.json", go=False, confirm=False, eu=False),
+        {"file": "decisions.json", "go": False, "confirm": False, "eu": False},
     ),
     "doctor": ((), True, False, {}),
-    "schema": ((), False, False, dict(path=[])),
-    "dashboard": ((), False, False, dict(eu=False, no_cache=False)),
+    "schema": ((), False, False, {"path": []}),
+    "dashboard": ((), False, False, {"eu": False, "no_cache": False}),
 }
 
 
@@ -123,60 +123,60 @@ GLOBAL_FORMS = [
 
 # Each entry gives the exact changes from the command's base keyword values.
 DISPATCH_EDGES = [
-    (("list", "--", "--json"), dict(query="--json")),
-    (("list", "--installed", "query"), dict(installed=True, query="query")),
-    (("list", "query", "--installed"), dict(installed=True, query="query")),
-    (("path", "--from", "repo", "alpha"), dict(from_repo="repo")),
-    (("path", "alpha", "--from=repo"), dict(from_repo="repo")),
-    (("path", "--from", "-", "alpha"), dict(from_repo="-")),
-    (("path", "--", "-alpha"), dict(skill="-alpha")),
-    (("info", "alpha", "--from", "repo"), dict(from_repo="repo")),
+    (("list", "--", "--json"), {"query": "--json"}),
+    (("list", "--installed", "query"), {"installed": True, "query": "query"}),
+    (("list", "query", "--installed"), {"installed": True, "query": "query"}),
+    (("path", "--from", "repo", "alpha"), {"from_repo": "repo"}),
+    (("path", "alpha", "--from=repo"), {"from_repo": "repo"}),
+    (("path", "--from", "-", "alpha"), {"from_repo": "-"}),
+    (("path", "--", "-alpha"), {"skill": "-alpha"}),
+    (("info", "alpha", "--from", "repo"), {"from_repo": "repo"}),
     (
         ("install", "alpha", "--from=repo", "--force", "--eu", "--project"),
-        dict(from_repo="repo", force=True, eu=True, project=True, skills=["alpha"]),
+        {"from_repo": "repo", "force": True, "eu": True, "project": True, "skills": ["alpha"]},
     ),
-    (("install", "--confirm", "alpha"), dict(confirm=True, skills=["alpha"])),
+    (("install", "--confirm", "alpha"), {"confirm": True, "skills": ["alpha"]}),
     (
         ("install", "--confirm=0123456789ab", "alpha", "beta"),
-        dict(confirm_id="0123456789ab"),
+        {"confirm_id": "0123456789ab"},
     ),
     (
         ("install", "--confirm-result", "0123456789ab", "alpha"),
-        dict(confirm_id="0123456789ab", skills=["alpha"]),
+        {"confirm_id": "0123456789ab", "skills": ["alpha"]},
     ),
     (
         ("install", "--", "--confirm=0123456789ab", "--json"),
-        dict(skills=["--confirm=0123456789ab", "--json"]),
+        {"skills": ["--confirm=0123456789ab", "--json"]},
     ),
     (
         ("confirm", "alpha", "0123456789ab", "--from", "repo"),
-        dict(from_repo="repo", id="0123456789ab"),
+        {"from_repo": "repo", "id": "0123456789ab"},
     ),
     (("uninstall", "--", "alpha", "beta"), {}),
-    (("uninstall", "--agent=copilot", "alpha", "beta"), dict(agent="copilot")),
+    (("uninstall", "--agent=copilot", "alpha", "beta"), {"agent": "copilot"}),
     (
         ("shelve", "--shelf=web", "alpha", "--confirm=0123456789ab"),
-        dict(confirm_id="0123456789ab"),
+        {"confirm_id": "0123456789ab"},
     ),
     (
         ("shelve", "alpha", "--shelf", "web", "--hint=", "--about=", "--confirm"),
-        dict(hint="", about="", confirm=True),
+        {"hint": "", "about": "", "confirm": True},
     ),
-    (("update", "repo", "--force", "--eu"), dict(force=True, eu=True, repo="repo")),
+    (("update", "repo", "--force", "--eu"), {"force": True, "eu": True, "repo": "repo"}),
     (
         ("apply", "decisions.json", "--go", "--eu", "--confirm"),
-        dict(go=True, eu=True, confirm=True),
+        {"go": True, "eu": True, "confirm": True},
     ),
-    (("schema", "one", "two"), dict(path=["one", "two"])),
-    (("dashboard", "--no-cache", "--eu"), dict(no_cache=True, eu=True)),
+    (("schema", "one", "two"), {"path": ["one", "two"]}),
+    (("dashboard", "--no-cache", "--eu"), {"no_cache": True, "eu": True}),
     # Variadic skill names may follow an option.
-    (("uninstall", "alpha", "--project", "beta"), dict(project=True)),
+    (("uninstall", "alpha", "--project", "beta"), {"project": True}),
     # Variadic skill names may follow an option.
     (
         ("install", "alpha", "--force", "beta", "--eu", "gamma"),
-        dict(force=True, eu=True, skills=["alpha", "beta", "gamma"]),
+        {"force": True, "eu": True, "skills": ["alpha", "beta", "gamma"]},
     ),
-    (("path", "--", "-1"), dict(skill="-1")),
+    (("path", "--", "-1"), {"skill": "-1"}),
 ]
 
 USAGE_EDGES = [
@@ -272,13 +272,13 @@ def test_global_flag_dispatch(
         (
             "prepare",
             context,
-            dict(
-                command=command,
-                skills_dir=form.skills_dir,
-                verbose=form.verbose,
-                writes=writes,
-                go=False,
-            ),
+            {
+                "command": command,
+                "skills_dir": form.skills_dir,
+                "verbose": form.verbose,
+                "writes": writes,
+                "go": False,
+            },
         ),
         (command, values),
     ]
@@ -302,13 +302,13 @@ def test_edge_dispatch(
         (
             "prepare",
             RunContext(json_default=json_default, argv=argv),
-            dict(
-                command=command,
-                skills_dir=None,
-                verbose=False,
-                writes=writes,
-                go=values.get("go", False),
-            ),
+            {
+                "command": command,
+                "skills_dir": None,
+                "verbose": False,
+                "writes": writes,
+                "go": values.get("go", False),
+            },
         ),
         (command, values),
     ]
@@ -364,7 +364,7 @@ def test_click_help_and_version(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 @pytest.mark.parametrize("argv", [("list", "--json"), ("path", "alpha")])
-def test_R30_click_runtime_imports(argv: tuple[str, ...], spec_home: HomeEnv) -> None:
+def test_r30_click_runtime_imports(argv: tuple[str, ...], spec_home: HomeEnv) -> None:
     script = f"""
 import sys
 startup_modules = set(sys.modules)
@@ -393,7 +393,7 @@ assert not any(name == "skillm.dashboard" or name.startswith("skillm.dashboard."
         assert isinstance(json.loads(result.stdout), dict)
 
 
-def test_R30a_runtime_dependencies_are_exactly_pinned() -> None:
+def test_r30a_runtime_dependencies_are_exactly_pinned() -> None:
     dependencies = tomllib.loads(PROJECT_FILE.read_text())["project"]["dependencies"]
     assert dependencies
     for requirement in dependencies:

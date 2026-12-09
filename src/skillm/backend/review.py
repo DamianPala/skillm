@@ -2,35 +2,29 @@ import errno
 import json
 import os
 import stat
-from dataclasses import dataclass
-from dataclasses import field
-from datetime import datetime
-from datetime import timezone
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 from skillm.backend.discovery import find_skill
 from skillm.backend.frontmatter import Skill
 from skillm.backend.fsutil import _no_duplicate_keys
 from skillm.backend.links import _is_link
-from skillm.backend.paths import IGNORED_DIRS
-from skillm.backend.paths import Paths
-from skillm.backend.paths import get_paths
-from skillm.backend.paths import home_short
-from skillm.backend.paths import read_action_log
-from skillm.backend.shelf_state import ShelfState
-from skillm.backend.shelf_state import _single_line
-from skillm.backend.shelf_state import load_shelf_state
+from skillm.backend.paths import IGNORED_DIRS, Paths, get_paths, home_short, read_action_log
+from skillm.backend.shelf_state import ShelfState, _single_line, load_shelf_state
 from skillm.backend.usage.progress import Progress
-from skillm.backend.usage.readers import SHELF_PREFIX
-from skillm.backend.usage.readers import SkillUsage
-from skillm.backend.usage.readers import UsageData
-from skillm.backend.usage.readers import UsageStats
-from skillm.backend.usage.readers import _aware
-from skillm.backend.usage.readers import _parse_time
-from skillm.backend.usage.readers import usage_collect
-from skillm.backend.usage.readers import usage_counts
-from skillm.backend.usage.readers import usage_state
-from skillm.backend.usage.readers import usage_tokens
+from skillm.backend.usage.readers import (
+    SHELF_PREFIX,
+    SkillUsage,
+    UsageData,
+    UsageStats,
+    _aware,
+    _parse_time,
+    usage_collect,
+    usage_counts,
+    usage_state,
+    usage_tokens,
+)
 from skillm.core.errors import CliError
 
 # --- Review data ---
@@ -408,7 +402,7 @@ def _skip_entry(name: str, shelf_names: set[str]) -> bool:
     return name.startswith(".") or name in IGNORED_DIRS or name in shelf_names
 
 
-def _install_places(shelf_names: set[str]) -> list[_Place]:
+def _install_places(shelf_names: set[str]) -> list[_Place]:  # noqa: C901  # split next commit
     """Every skill entry in the global install folders (R24); a generated topic shelf
     is no skill row, and a broken link is a row with no skill."""
     paths = get_paths()
@@ -497,7 +491,7 @@ def _place_time(place: _Place) -> datetime | None:
     """The date of a link or folder (the install-date fallback, D86)."""
     for path in (place.entry, place.resolved):
         try:
-            return datetime.fromtimestamp(os.lstat(path).st_mtime, tz=timezone.utc)
+            return datetime.fromtimestamp(os.lstat(path).st_mtime, tz=UTC)
         except OSError:
             continue
     return None
@@ -630,7 +624,7 @@ def build_review_rows(
     notes, notes_problem = read_notes()
     warnings += log_problems + other_problems + ([notes_problem] if notes_problem else [])
     counts = usage_counts(usage.uses, places, _usage_aliases(places))
-    ctx = _RowContext(counts, log, others, notes, now or datetime.now(timezone.utc))
+    ctx = _RowContext(counts, log, others, notes, now or datetime.now(UTC))
     return [_row_for(name, places[name], ctx) for name in sorted(places)], warnings
 
 
@@ -656,7 +650,7 @@ def dashboard_document(
     progress: Progress | None = None,
 ) -> dict[str, object]:
     """What `dashboard --json` prints (R23a): the header, the rows and the problems."""
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     problems: list[str] = []
     if usage is None:
         try:

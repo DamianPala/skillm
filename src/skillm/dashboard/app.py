@@ -1,76 +1,69 @@
 import os
 import threading
-from collections.abc import Callable
-from collections.abc import Mapping
-from collections.abc import Sequence
-from datetime import datetime
-from datetime import timezone
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
-from skillm.backend.discovery import _skill_priority
-from skillm.backend.discovery import find_all_by_name
+from skillm.backend.discovery import _skill_priority, find_all_by_name
 from skillm.backend.frontmatter import Skill
-from skillm.backend.listings import ListingRead
-from skillm.backend.listings import listing_document
-from skillm.backend.listings import read_listings
+from skillm.backend.listings import ListingRead, listing_document, read_listings
 from skillm.backend.paths import get_paths
-from skillm.backend.reports import _lock_entry
-from skillm.backend.reports import _report_context
-from skillm.backend.reports import _tier_of
-from skillm.backend.review import SUGGESTIONS
-from skillm.backend.review import TIER_INSTALLED
-from skillm.backend.review import TIER_LIBRARY
-from skillm.backend.review import TIER_SHELVED
-from skillm.backend.review import _Place
-from skillm.backend.review import build_review_rows
-from skillm.backend.review import dashboard_document
-from skillm.backend.scan.gate import ChangeSteps
-from skillm.backend.scan.gate import _CHANGE_STEPS
-from skillm.backend.scan.rule import EU_BASE_URL
-from skillm.backend.scan.rule import GLOBAL_BASE_URL
-from skillm.backend.shelf_state import ShelfState
-from skillm.backend.shelf_state import _single_line
-from skillm.backend.shelf_state import load_shelf_state
+from skillm.backend.reports import _lock_entry, _report_context, _tier_of
+from skillm.backend.review import (
+    SUGGESTIONS,
+    TIER_INSTALLED,
+    TIER_LIBRARY,
+    TIER_SHELVED,
+    _Place,
+    build_review_rows,
+    dashboard_document,
+)
+from skillm.backend.scan.gate import _CHANGE_STEPS, ChangeSteps
+from skillm.backend.scan.rule import EU_BASE_URL, GLOBAL_BASE_URL
+from skillm.backend.shelf_state import ShelfState, _single_line, load_shelf_state
 from skillm.backend.shelves import _expected_target
 from skillm.backend.trash import trash_available
 from skillm.backend.usage.progress import Progress
-from skillm.backend.usage.readers import UsageData
-from skillm.backend.usage.readers import usage_collect
-from skillm.dashboard.changes import ChangeRequest
-from skillm.dashboard.changes import ChangeResult
-from skillm.dashboard.changes import ST_BUSY
-from skillm.dashboard.changes import ST_DONE
-from skillm.dashboard.changes import ST_FAILED
-from skillm.dashboard.changes import ST_REFUSED
-from skillm.dashboard.changes import ST_UNCHANGED
-from skillm.dashboard.changes import _REAL_FOLDER_NO_UNDO
-from skillm.dashboard.changes import _click_is_yes
-from skillm.dashboard.changes import _error_result
-from skillm.dashboard.changes import _main_place
-from skillm.dashboard.changes import _pick_target
-from skillm.dashboard.changes import _places_for
-from skillm.dashboard.changes import _previous_choice
-from skillm.dashboard.changes import _refused
-from skillm.dashboard.changes import _row_is_stale
-from skillm.dashboard.changes import _to_installed
-from skillm.dashboard.changes import _to_library
-from skillm.dashboard.changes import _to_shelved
-from skillm.dashboard.changes import _trash_gate
-from skillm.dashboard.changes import remove_leftover
-from skillm.dashboard.changes import rescue_real_folders
-from skillm.dashboard.changes import save_note
-from skillm.dashboard.changes import shelf_topics
-from skillm.dashboard.skills_tab import ReinstallRequest
-from skillm.dashboard.skills_tab import _page_row
-from skillm.dashboard.skills_tab import _shadowed_gate
-from skillm.dashboard.skills_tab import _skill_choice
-from skillm.dashboard.skills_tab import _skill_is_current
-from skillm.dashboard.skills_tab import _skill_of_row
-from skillm.dashboard.skills_tab import _skill_row_now
-from skillm.dashboard.skills_tab import health_document
-from skillm.dashboard.skills_tab import reinstall_vetted_copy
-from skillm.dashboard.skills_tab import skills_page_data
-from skillm.dashboard.skills_tab import uninstall_broken_link
+from skillm.backend.usage.readers import UsageData, usage_collect
+from skillm.dashboard.changes import (
+    _REAL_FOLDER_NO_UNDO,
+    ST_BUSY,
+    ST_DONE,
+    ST_FAILED,
+    ST_REFUSED,
+    ST_UNCHANGED,
+    ChangeRequest,
+    ChangeResult,
+    _click_is_yes,
+    _error_result,
+    _main_place,
+    _pick_target,
+    _places_for,
+    _previous_choice,
+    _refused,
+    _row_is_stale,
+    _to_installed,
+    _to_library,
+    _to_shelved,
+    _trash_gate,
+    remove_leftover,
+    rescue_real_folders,
+    save_note,
+    shelf_topics,
+)
+from skillm.dashboard.skills_tab import (
+    ReinstallRequest,
+    _page_row,
+    _shadowed_gate,
+    _skill_choice,
+    _skill_is_current,
+    _skill_of_row,
+    _skill_row_now,
+    health_document,
+    reinstall_vetted_copy,
+    skills_page_data,
+    uninstall_broken_link,
+)
 
 
 def _library_row(prev: Mapping[str, object], folder: str) -> dict[str, object]:
@@ -144,7 +137,7 @@ class DashboardApp:
 
     def load(self) -> dict[str, object]:
         """What the page shows, read from the disk now (R45)."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         problems: list[str] = []
         try:
             usage = self._shared_usage()
@@ -185,7 +178,7 @@ class DashboardApp:
             progress = self.progress[PROGRESS_REVIEW]
             try:
                 flight.usage = usage_collect(use_cache=self.use_cache, progress=progress)
-            except Exception as err:  # noqa: BLE001 - every waiter gets the same error
+            except Exception as err:
                 flight.error = err
             finally:
                 progress.finish()
@@ -365,7 +358,7 @@ class DashboardApp:
         return result
 
     def _row_now(self, name: str) -> dict[str, object] | None:
-        rows, _ = build_review_rows(self.usage, datetime.now(timezone.utc))
+        rows, _ = build_review_rows(self.usage, datetime.now(UTC))
         fresh = next((r for r in rows if r.name == name), None)
         with self._cache_lock:
             if fresh is not None:

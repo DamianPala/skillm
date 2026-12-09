@@ -5,37 +5,32 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from http.server import BaseHTTPRequestHandler
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import parse_qs
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
-from skillm.backend.migration import _refuse_unsafe_managed_folders
-from skillm.backend.migration import migrate_old_layout
+from skillm.backend.migration import _refuse_unsafe_managed_folders, migrate_old_layout
 from skillm.backend.scan.rule import scanned_text
 from skillm.backend.usage.progress import stderr_progress_sink
-from skillm.core.errors import EXIT_FAILURE
-from skillm.core.errors import EXIT_OK
+from skillm.core.errors import EXIT_FAILURE, EXIT_OK
 from skillm.core.output import log
-from skillm.dashboard.app import DashboardApp
-from skillm.dashboard.app import PROGRESS_REVIEW
-from skillm.dashboard.changes import ChangeResult
-from skillm.dashboard.changes import DASHBOARD_BODY_MAX
-from skillm.dashboard.changes import DASHBOARD_FORCE_SECONDS
-from skillm.dashboard.changes import DASHBOARD_JSON_CSP
-from skillm.dashboard.changes import DASHBOARD_MAX_CONNECTIONS
-from skillm.dashboard.changes import DASHBOARD_REQUEST_SECONDS
-from skillm.dashboard.changes import DASHBOARD_TOKEN_HEADER
-from skillm.dashboard.changes import ST_BUSY
-from skillm.dashboard.changes import ST_DONE
-from skillm.dashboard.changes import _TEXT_ID_RE
-from skillm.dashboard.changes import parse_change_request
-from skillm.dashboard.changes import skill_text
-from skillm.dashboard.page import bounce_html
-from skillm.dashboard.page import dashboard_page
+from skillm.dashboard.app import PROGRESS_REVIEW, DashboardApp
+from skillm.dashboard.changes import (
+    _TEXT_ID_RE,
+    DASHBOARD_BODY_MAX,
+    DASHBOARD_FORCE_SECONDS,
+    DASHBOARD_JSON_CSP,
+    DASHBOARD_MAX_CONNECTIONS,
+    DASHBOARD_REQUEST_SECONDS,
+    DASHBOARD_TOKEN_HEADER,
+    ST_BUSY,
+    ST_DONE,
+    ChangeResult,
+    parse_change_request,
+    skill_text,
+)
+from skillm.dashboard.page import bounce_html, dashboard_page
 from skillm.dashboard.skills_tab import parse_reinstall_request
-
 
 # The server (R23, R23b)
 
@@ -82,7 +77,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
     server_version = "skillm-dashboard"
     sys_version = ""
 
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+    def log_message(self, format: str, *args: object) -> None:
         """No access log: a request line holds the token."""
 
     def handle_one_request(self) -> None:
@@ -108,25 +103,25 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         """The request has been read: its deadline no longer applies."""
         self._reading.cancel()
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         self._dispatch("GET")
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         self._dispatch("POST")
 
-    def do_HEAD(self) -> None:  # noqa: N802
+    def do_HEAD(self) -> None:
         self._dispatch("HEAD")
 
-    def do_PUT(self) -> None:  # noqa: N802
+    def do_PUT(self) -> None:
         self._dispatch("PUT")
 
-    def do_DELETE(self) -> None:  # noqa: N802
+    def do_DELETE(self) -> None:
         self._dispatch("DELETE")
 
-    def do_PATCH(self) -> None:  # noqa: N802
+    def do_PATCH(self) -> None:
         self._dispatch("PATCH")
 
-    def do_OPTIONS(self) -> None:  # noqa: N802
+    def do_OPTIONS(self) -> None:
         self._dispatch("OPTIONS")
 
     def _routes(self) -> dict[tuple[str, str], Callable[[Any], None]]:
@@ -168,7 +163,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             handler(parts)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             return
-        except Exception:  # noqa: BLE001 - one bad request must not stop the server
+        except Exception:
             log.exception("dashboard: a request failed")
             try:
                 self._json(500, {"error": "internal error"})

@@ -1,8 +1,7 @@
 import json
 import os
 from dataclasses import dataclass
-from datetime import datetime
-from datetime import timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -128,7 +127,7 @@ def append_action_log(
     made), target (what the link points to, or the item acted on). The line is
     written with one O_APPEND write, so concurrent writers do not interleave.
     """
-    stamp = (when or datetime.now(timezone.utc)).isoformat(timespec="seconds")
+    stamp = (when or datetime.now(UTC)).isoformat(timespec="seconds")
     record = {
         "time": stamp,
         "action": action,

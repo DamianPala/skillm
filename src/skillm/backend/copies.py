@@ -5,22 +5,19 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from skillm.backend.fsutil import COPY_MAX_DEPTH
-from skillm.backend.fsutil import CopyError
-from skillm.backend.fsutil import GIT_DEADLINE_SECONDS
-from skillm.backend.fsutil import _CHUNK
-from skillm.backend.fsutil import _Dir
-from skillm.backend.fsutil import _check_component
-from skillm.backend.fsutil import _check_relpath
-from skillm.backend.fsutil import _make_read_only
-from skillm.backend.fsutil import _writable
+from skillm.backend.fsutil import (
+    _CHUNK,
+    COPY_MAX_DEPTH,
+    GIT_DEADLINE_SECONDS,
+    CopyError,
+    _check_component,
+    _check_relpath,
+    _Dir,
+    _make_read_only,
+    _writable,
+)
 from skillm.backend.git import _Deadline
-from skillm.backend.snapshot import ScannedCopy
-from skillm.backend.snapshot import _Budget
-from skillm.backend.snapshot import _Snapshot
-from skillm.backend.snapshot import _locate_clone
-from skillm.backend.snapshot import _open_snapshot
-
+from skillm.backend.snapshot import ScannedCopy, _Budget, _locate_clone, _open_snapshot, _Snapshot
 
 # Folder hash for the vetted copy (R32a); stdlib only, no skilljudge
 

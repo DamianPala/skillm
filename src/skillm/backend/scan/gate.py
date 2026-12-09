@@ -3,72 +3,73 @@ import json
 import re
 import shlex
 import sys
-from collections.abc import Callable
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass
-from dataclasses import field
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from skillm.backend.copies import make_scanned_copy
-from skillm.backend.discovery import _repo_url
-from skillm.backend.discovery import find_all_by_name
-from skillm.backend.discovery import library_repo_name
-from skillm.backend.discovery import library_repo_origin
-from skillm.backend.discovery import skill_repo_name
+from skillm.backend.discovery import (
+    _repo_url,
+    find_all_by_name,
+    library_repo_name,
+    library_repo_origin,
+    skill_repo_name,
+)
 from skillm.backend.frontmatter import Skill
-from skillm.backend.fsutil import CopyError
-from skillm.backend.fsutil import lock_key
-from skillm.backend.links import TargetOptions
-from skillm.backend.links import _log_change
-from skillm.backend.lock import LockEntry
-from skillm.backend.lock import LockFileError
-from skillm.backend.lock import ModelScanRecord
-from skillm.backend.lock import RuleScanRecord
-from skillm.backend.lock import _now
-from skillm.backend.lock import confirm_model_scan
-from skillm.backend.lock import load_lock
-from skillm.backend.lock import locked_lock
-from skillm.backend.lock import model_scan_cleared
-from skillm.backend.lock import model_scan_reusable
-from skillm.backend.lock import record_model_scan
-from skillm.backend.lock import record_vetted
-from skillm.backend.lock import rule_scan_reusable
+from skillm.backend.fsutil import CopyError, lock_key
+from skillm.backend.links import TargetOptions, _log_change
+from skillm.backend.lock import (
+    LockEntry,
+    LockFileError,
+    ModelScanRecord,
+    RuleScanRecord,
+    _now,
+    confirm_model_scan,
+    load_lock,
+    locked_lock,
+    model_scan_cleared,
+    model_scan_reusable,
+    record_model_scan,
+    record_vetted,
+    rule_scan_reusable,
+)
 from skillm.backend.paths import get_paths
-from skillm.backend.scan.rule import EU_BASE_URL
-from skillm.backend.scan.rule import GLOBAL_BASE_URL
-from skillm.backend.scan.rule import GateOutcome
-from skillm.backend.scan.rule import RULE_SCANNER_VERSION
-from skillm.backend.scan.rule import ScanToolError
-from skillm.backend.scan.rule import SkillHash
-from skillm.backend.scan.rule import SkillHashError
-from skillm.backend.scan.rule import _ERROR_OUTPUT_CHARS
-from skillm.backend.scan.rule import _FINDINGS_SHOWN
-from skillm.backend.scan.rule import _FINDING_CHARS
-from skillm.backend.scan.rule import _LABEL_CHARS
-from skillm.backend.scan.rule import _as_text
-from skillm.backend.scan.rule import _clip
-from skillm.backend.scan.rule import remember_scanned_text
-from skillm.backend.scan.rule import run_model_scan
-from skillm.backend.scan.rule import run_rule_scanner
-from skillm.backend.scan.rule import skill_hash
-from skillm.backend.snapshot import ScannedCopy
-from skillm.backend.snapshot import scan_forced_incomplete
+from skillm.backend.scan.rule import (
+    _ERROR_OUTPUT_CHARS,
+    _FINDING_CHARS,
+    _FINDINGS_SHOWN,
+    _LABEL_CHARS,
+    EU_BASE_URL,
+    GLOBAL_BASE_URL,
+    RULE_SCANNER_VERSION,
+    GateOutcome,
+    ScanToolError,
+    SkillHash,
+    SkillHashError,
+    _as_text,
+    _clip,
+    remember_scanned_text,
+    run_model_scan,
+    run_rule_scanner,
+    skill_hash,
+)
+from skillm.backend.snapshot import ScannedCopy, scan_forced_incomplete
 from skillm.backend.usage.progress import Progress
-from skillm.backend.vetted import check_key_free
-from skillm.backend.vetted import make_vetted_copy
-from skillm.core.errors import ASK_OWNER_LINE
-from skillm.core.errors import CliError
-from skillm.core.errors import KIND_CONFIRMATION_REQUIRED
-from skillm.core.errors import KIND_CONFLICT
-from skillm.core.errors import KIND_OPERATION_FAILED
-from skillm.core.errors import KIND_SCAN_BLOCKED
-from skillm.core.errors import KIND_SCAN_FAILED
-from skillm.core.errors import KIND_SCAN_FLAGGED
-from skillm.core.errors import run_context
-from skillm.core.output import require_yes
-from skillm.core.output import scanner_text
+from skillm.backend.vetted import check_key_free, make_vetted_copy
+from skillm.core.errors import (
+    ASK_OWNER_LINE,
+    KIND_CONFIRMATION_REQUIRED,
+    KIND_CONFLICT,
+    KIND_OPERATION_FAILED,
+    KIND_SCAN_BLOCKED,
+    KIND_SCAN_FAILED,
+    KIND_SCAN_FLAGGED,
+    CliError,
+    run_context,
+)
+from skillm.core.output import require_yes, scanner_text
 
 
 def prepare_outcome(skill: Skill, opts: TargetOptions) -> "GateOutcome":
@@ -167,7 +168,7 @@ def _finding_lines(arms: dict[str, dict[str, Any]]) -> list[str]:
             lines.append(_data_line(label, data["incomplete_reason"]))
     if len(lines) > _FINDINGS_SHOWN:
         extra = len(lines) - _FINDINGS_SHOWN
-        lines = lines[:_FINDINGS_SHOWN] + [f"... and {extra} more"]
+        lines = [*lines[:_FINDINGS_SHOWN], f"... and {extra} more"]
     return _bounded(lines)
 
 

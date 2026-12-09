@@ -15,9 +15,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from seam import skillm
+
 import usage_fixtures as fx
 from conftest import HomeEnv
+from seam import skillm
 from test_dashboard import running
 
 CC_PROJECTS = "projects/proj"
@@ -404,11 +405,15 @@ class TestServedProgress:
 
 # --- The page ---
 
-PAGE_STUBS = """
+PAGE_STUBS = (
+    """
 const timers = [];
 const box = { textContent: 'Loading.' };
 let lastPath = null;
-let reply = { ok: true, status: 200, json: { running: true, text: 'Reading sessions: 4 200 of 13 377' } };
+"""
+    "let reply = { ok: true, status: 200, json: { running: true, "
+    "text: 'Reading sessions: 4 200 of 13 377' } };\n"
+    """
 async function api(path) { lastPath = path; return reply; }
 const document = { getElementById: (id) => (id === 'loading' ? box : null) };
 let now = 0;
@@ -416,6 +421,7 @@ Date.now = () => now;
 function setInterval(fn, ms) { timers.push({ fn, ms, live: true }); return timers.length - 1; }
 function clearInterval(id) { timers[id].live = false; }
 """
+)
 
 
 def run_node(page: str, body: str) -> Any:

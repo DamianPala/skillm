@@ -8,20 +8,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from skillm.backend.fsutil import CopyError
-from skillm.backend.fsutil import _Dir
-from skillm.backend.fsutil import _no_duplicate_keys
-from skillm.backend.lock import STORABLE_INCOMPLETE_REASONS
-from skillm.backend.lock import _HEX64
-from skillm.backend.lock import _normalize_arms
-from skillm.backend.lock import cap_scan_output
+from skillm.backend.fsutil import CopyError, _Dir, _no_duplicate_keys
+from skillm.backend.lock import (
+    _HEX64,
+    STORABLE_INCOMPLETE_REASONS,
+    _normalize_arms,
+    cap_scan_output,
+)
 from skillm.backend.paths import home_short
-from skillm.backend.tools import ToolRunError
-from skillm.backend.tools import find_tool
-from skillm.backend.tools import run_tool
+from skillm.backend.tools import ToolRunError, find_tool, run_tool
 from skillm.core.errors import CliError
 from skillm.core.output import scanner_text
-
 
 # skilljudge hash (R32b)
 
@@ -274,7 +271,7 @@ def _deeper_than(value: Any, limit: int) -> bool:
     return False
 
 
-def _checked_arm(name: str, arm: Any) -> str:
+def _checked_arm(name: str, arm: Any) -> str:  # noqa: C901  # split next commit
     """One arm of a scan result must hold what skilljudge 0.3.0 writes for it: one of
     the four verdicts, lists `findings` and `notes`, a string or null reason (R10h).
     Returns the arm's verdict."""

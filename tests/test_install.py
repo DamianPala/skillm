@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from seam import skillm
 from conftest import HomeEnv, write_skill
+from seam import skillm
 from test_cli_standard import conforms, last_stderr_object
 from textrun import run_text
 

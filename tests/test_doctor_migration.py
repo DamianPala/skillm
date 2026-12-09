@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import HomeEnv, _git, write_skill
 
+from conftest import HomeEnv, _git, write_skill
 from seam import skillm
 
 

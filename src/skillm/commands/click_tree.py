@@ -7,21 +7,21 @@ from typing import Any
 
 import click
 
+import skillm.commands.metadata  # noqa: F401 (register the shared command contracts)
 from skillm.backend.links import extra_agent_names
 from skillm.commands import actions
 from skillm.commands.prepare import prepare_command
 from skillm.core.errors import (
+    _FALLBACK_META,
     COMMAND_META,
     SCHEMA_COMMAND,
     TOOL_FORMAT_DEFAULTS,
     RunContext,
-    _FALLBACK_META,
     run_context,
     set_run_context,
 )
 from skillm.core.introspection import emit_schema
 from skillm.core.registry import RegisteredCommand
-import skillm.commands.metadata  # noqa: F401 (register the shared command contracts)
 
 
 class ResultId(click.ParamType):

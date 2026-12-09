@@ -3,25 +3,27 @@ import json
 import os
 import stat
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 from skillm.backend.copies import hash_folder
-from skillm.backend.fsutil import COPY_MAX_DEPTH
-from skillm.backend.fsutil import CopyError
-from skillm.backend.fsutil import _CHUNK
-from skillm.backend.fsutil import _Dir
-from skillm.backend.fsutil import _TMP
-from skillm.backend.fsutil import _check_name
-from skillm.backend.fsutil import _fsync_dir
-from skillm.backend.fsutil import _is_git_name
-from skillm.backend.fsutil import _make_read_only_dir
-from skillm.backend.fsutil import _no_duplicate_keys
-from skillm.backend.fsutil import _remove_at
-from skillm.backend.fsutil import _write_all
-from skillm.backend.fsutil import _writer_lock
-from skillm.backend.fsutil import lock_key
-from skillm.backend.lock import Lock
-from skillm.backend.lock import VettedCopy
+from skillm.backend.fsutil import (
+    _CHUNK,
+    _TMP,
+    COPY_MAX_DEPTH,
+    CopyError,
+    _check_name,
+    _Dir,
+    _fsync_dir,
+    _is_git_name,
+    _make_read_only_dir,
+    _no_duplicate_keys,
+    _remove_at,
+    _write_all,
+    _writer_lock,
+    lock_key,
+)
+from skillm.backend.lock import Lock, VettedCopy
 from skillm.backend.paths import get_paths
 from skillm.backend.snapshot import ScannedCopy
 
@@ -44,10 +46,8 @@ def _open_vetted_root(create: bool) -> _Dir | None:
     path = get_paths().vetted
     if create:
         path.parent.mkdir(parents=True, exist_ok=True)
-        try:
+        with suppress(FileExistsError):
             os.mkdir(path, 0o755)
-        except FileExistsError:
-            pass
     try:
         return _Dir.open_root(path)
     except FileNotFoundError:
@@ -59,10 +59,8 @@ def _sub_or_make(parent: _Dir, name: str) -> _Dir:
         return parent.sub(name)
     except FileNotFoundError:
         pass
-    try:
+    with suppress(FileExistsError):
         parent.make_sub(name, 0o755).close()
-    except FileExistsError:
-        pass
     return parent.sub(name)
 
 
@@ -222,10 +220,8 @@ def _recover_tmp(vetted: _Dir) -> None:
                 continue
             if not safe:
                 continue
-            try:
+            with suppress(OSError, CopyError):
                 _remove_at(tmp, token)
-            except (OSError, CopyError):
-                pass
 
 
 def _restore_parked(vetted: _Dir, txn: _Dir) -> bool:
@@ -333,10 +329,8 @@ def _build_and_publish(
                     digest, left_out = _stage(source, txn, clone, skill, expected_hash)
                     _publish(txn, clone_dir, skill)
             finally:
-                try:
+                with suppress(OSError, CopyError):
                     _remove_at(tmp, token)
-                except (OSError, CopyError):
-                    pass
         _fsync_dir(vetted.path / clone)
     return digest, left_out
 

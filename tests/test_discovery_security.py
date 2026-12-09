@@ -14,8 +14,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from seam import skillm
+
 from conftest import HomeEnv, write_skill
+from seam import skillm
 
 
 @pytest.fixture(autouse=True)
@@ -251,7 +252,7 @@ class TestRemoveLock:
 
     def _write(self, env: HomeEnv, keys: list[str]) -> None:
         entry = {"repo_url": "https://example.invalid/x.git"}
-        data = {"version": 1, "skills": {key: entry for key in keys}}
+        data = {"version": 1, "skills": dict.fromkeys(keys, entry)}
         self._lock(env).write_text(json.dumps(data))
 
     def test_only_the_clone_prefix_is_dropped(self, bare_home: HomeEnv):
@@ -351,7 +352,7 @@ class TestMakeWritable:
 
 
 class _Handler(BaseHTTPRequestHandler):
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         if self.path == "/redirect.md":
             self.send_response(302)
             self.send_header("Location", "http://169.254.169.254/latest/x.md")
@@ -386,8 +387,19 @@ def _resolving_to(monkeypatch: pytest.MonkeyPatch, *addresses: str) -> None:
 class TestDownloadHost:
     @pytest.mark.parametrize(
         "address",
-        ["127.0.0.1", "10.1.2.3", "192.168.0.9", "169.254.169.254", "0.0.0.0"]
-        + ["100.64.0.1", "224.0.0.1", "::1", "fe80::1", "fd00::1", "::ffff:127.0.0.1"],
+        [
+            "127.0.0.1",
+            "10.1.2.3",
+            "192.168.0.9",
+            "169.254.169.254",
+            "0.0.0.0",
+            "100.64.0.1",
+            "224.0.0.1",
+            "::1",
+            "fe80::1",
+            "fd00::1",
+            "::ffff:127.0.0.1",
+        ],
     )
     def test_non_public_addresses_are_refused(self, monkeypatch: pytest.MonkeyPatch, address: str):
         _resolving_to(monkeypatch, address)
@@ -487,17 +499,31 @@ def test_real_fetch_refuses_a_loopback_server(http_server: str):
 class TestGitUrls:
     @pytest.mark.parametrize(
         "url",
-        ["https://github.com/o/r.git", "ssh://git@host.example/o/r.git"]
-        + ["git@github.com:o/r.git", "https://host.example:8443/o/r"],
+        [
+            "https://github.com/o/r.git",
+            "ssh://git@host.example/o/r.git",
+            "git@github.com:o/r.git",
+            "https://host.example:8443/o/r",
+        ],
     )
     def test_allowed(self, url: str):
         assert skillm.allowed_git_url(url)
 
     @pytest.mark.parametrize(
         "url",
-        ["file:///home/u/repo", "http://host.example/o/r.git", "git://host/o/r"]
-        + ["/home/u/repo", "user/repo.git", "ext::sh -c id", "https://host/a b"]
-        + ["ssh://-oProxyCommand=x/r", "-oProxyCommand=x@h:p", "https://", ""],
+        [
+            "file:///home/u/repo",
+            "http://host.example/o/r.git",
+            "git://host/o/r",
+            "/home/u/repo",
+            "user/repo.git",
+            "ext::sh -c id",
+            "https://host/a b",
+            "ssh://-oProxyCommand=x/r",
+            "-oProxyCommand=x@h:p",
+            "https://",
+            "",
+        ],
     )
     def test_refused(self, url: str):
         assert not skillm.allowed_git_url(url)
@@ -584,9 +610,16 @@ class TestNames:
 
     @pytest.mark.parametrize(
         "header",
-        ["name: ../x", "name: a/b", "name: a\\b", "name: .hidden", "name: a..b"]
-        + ['name: "a\\u001b[2J"', "name: |\n  hello/../../.ssh/authorized_keys"]
-        + ["name: " + "x" * 300],
+        [
+            "name: ../x",
+            "name: a/b",
+            "name: a\\b",
+            "name: .hidden",
+            "name: a..b",
+            'name: "a\\u001b[2J"',
+            "name: |\n  hello/../../.ssh/authorized_keys",
+            "name: " + "x" * 300,
+        ],
     )
     def test_an_unsafe_name_falls_back_to_the_folder_name(self, tmp_path: Path, header: str):
         skill = self._skill(tmp_path, header)
@@ -949,7 +982,7 @@ class TestRound2Git:
 class TestRound2Names:
     @pytest.mark.parametrize(
         "bad",
-        ["D:notes", "a:b", "con", "NUL", "com1.txt", "LPT9", "name.", "name "] + ["Aux.md", "prn"],
+        ["D:notes", "a:b", "con", "NUL", "com1.txt", "LPT9", "name.", "name ", "Aux.md", "prn"],
     )
     def test_windows_unsafe_names_are_rejected(self, bad: str):
         assert not skillm.safe_folder_name(bad)

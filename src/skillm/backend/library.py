@@ -2,59 +2,43 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Iterable
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
-from skillm.backend.discovery import _SCP_LIKE
-from skillm.backend.discovery import _in_library
-from skillm.backend.discovery import find_all_by_name
-from skillm.backend.discovery import find_skill
-from skillm.backend.discovery import scan_tree
-from skillm.backend.frontmatter import Skill
-from skillm.backend.frontmatter import parse_frontmatter
-from skillm.backend.frontmatter import safe_folder_name
-from skillm.backend.frontmatter import unquote
-from skillm.backend.fsutil import _check_name
-from skillm.backend.fsutil import _is_git_name
-from skillm.backend.fsutil import _same_folder
-from skillm.backend.git import fetch_git_clone
-from skillm.backend.git import fetch_url_text
-from skillm.backend.git import repo_name_from_url
-from skillm.backend.links import InstallScope
-from skillm.backend.links import SkillResult
-from skillm.backend.links import TargetOptions
-from skillm.backend.links import _create_link
-from skillm.backend.links import _install_folders_to_check
-from skillm.backend.links import _is_link
-from skillm.backend.links import _link_lines
-from skillm.backend.links import install_into_folders
-from skillm.backend.links import uninstall_from_folders
+from skillm.backend.discovery import _SCP_LIKE, _in_library, find_all_by_name, find_skill, scan_tree
+from skillm.backend.frontmatter import Skill, parse_frontmatter, safe_folder_name, unquote
+from skillm.backend.fsutil import _check_name, _is_git_name, _same_folder
+from skillm.backend.git import fetch_git_clone, fetch_url_text, repo_name_from_url
+from skillm.backend.links import (
+    InstallScope,
+    SkillResult,
+    TargetOptions,
+    _create_link,
+    _install_folders_to_check,
+    _is_link,
+    _link_lines,
+    install_into_folders,
+    uninstall_from_folders,
+)
 from skillm.backend.lock import locked_lock
-from skillm.backend.paths import get_paths
-from skillm.backend.paths import home_short
-from skillm.backend.scan.gate import prepare_outcome
-from skillm.backend.scan.gate import scan_preview
-from skillm.backend.shelf_state import ShelfState
-from skillm.backend.shelf_state import load_shelf_state
+from skillm.backend.paths import get_paths, home_short
+from skillm.backend.scan.gate import prepare_outcome, scan_preview
+from skillm.backend.shelf_state import ShelfState, load_shelf_state
 from skillm.backend.shelves import take_off_shelf
-from skillm.backend.trash import require_trash
-from skillm.backend.trash import trash_path
-from skillm.backend.vetted import _open_vetted_root
-from skillm.backend.vetted import drop_vetted_copy
-from skillm.backend.vetted import vetted_path
-from skillm.core.errors import CliError
-from skillm.core.errors import EXIT_OK
-from skillm.core.errors import KIND_CONFLICT
-from skillm.core.errors import KIND_INVALID_INPUT
-from skillm.core.errors import KIND_OPERATION_FAILED
-from skillm.core.errors import run_context
-from skillm.core.output import emit_result
-from skillm.core.output import escape_controls
-from skillm.core.output import fail
-from skillm.core.output import log
+from skillm.backend.trash import require_trash, trash_path
+from skillm.backend.vetted import _open_vetted_root, drop_vetted_copy, vetted_path
+from skillm.core.errors import (
+    EXIT_OK,
+    KIND_CONFLICT,
+    KIND_INVALID_INPUT,
+    KIND_OPERATION_FAILED,
+    CliError,
+    run_context,
+)
+from skillm.core.output import emit_result, escape_controls, fail, log
 
 
 def _failure_error(command: str, results: list[SkillResult]) -> CliError | None:
@@ -401,9 +385,8 @@ def _still_linked(name: str, folder: Path, gone: set[str]) -> bool:
     paths = get_paths()
     for root in dict.fromkeys((paths.claude_skills, paths.shared_skills)):
         entry = root / name
-        if os.path.abspath(entry) not in gone and _is_link(entry):
-            if _same_folder(entry, folder):
-                return True
+        if os.path.abspath(entry) not in gone and _is_link(entry) and _same_folder(entry, folder):
+            return True
     state = load_shelf_state()
     shelved = state.entries.get(name) if isinstance(state, ShelfState) else None
     entry = paths.shelf_links / name
@@ -621,7 +604,5 @@ def _drop_clone_extras(clone: str) -> None:
             drop_vetted_copy(clone, skill)
         for key in [k for k in lock.skills if k.partition("/")[0] == clone]:
             del lock.skills[key]
-        try:
+        with suppress(OSError):
             os.rmdir(get_paths().vetted / clone)
-        except OSError:
-            pass

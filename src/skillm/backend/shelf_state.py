@@ -1,21 +1,16 @@
 import json
 import os
 import re
-from collections.abc import Iterable
-from collections.abc import Sequence
-from dataclasses import dataclass
-from dataclasses import field
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from skillm.backend.fsutil import _atomic_write
 from skillm.backend.links import TargetOptions
-from skillm.backend.paths import get_paths
-from skillm.backend.paths import home_short
+from skillm.backend.paths import get_paths, home_short
 from skillm.backend.usage.readers import SHELF_PREFIX
-from skillm.core.errors import CliError
-from skillm.core.errors import KIND_PRECONDITION_FAILED
-from skillm.core.output import _CONTROL_CHARS
-from skillm.core.output import log
+from skillm.core.errors import KIND_PRECONDITION_FAILED, CliError
+from skillm.core.output import _CONTROL_CHARS, log
 
 # --- Shelves ---
 # The shelf state file, the generator of both shelf forms, and `shelve` /

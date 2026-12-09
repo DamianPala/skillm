@@ -4,28 +4,27 @@ import re
 import stat
 import tempfile
 from collections.abc import Iterator
-from contextlib import contextmanager
-from dataclasses import asdict
-from dataclasses import dataclass
-from dataclasses import field
-from datetime import datetime
-from datetime import timezone
+from contextlib import contextmanager, suppress
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from skillm.backend.fsutil import CopyError
-from skillm.backend.fsutil import LOCK_MAX_BYTES
-from skillm.backend.fsutil import LOCK_VERSION
-from skillm.backend.fsutil import SCAN_OUTPUT_MAX_BYTES
-from skillm.backend.fsutil import _CHUNK
-from skillm.backend.fsutil import _O_BINARY
-from skillm.backend.fsutil import _O_NOFOLLOW
-from skillm.backend.fsutil import _O_NONBLOCK
-from skillm.backend.fsutil import _file_lock
-from skillm.backend.fsutil import _fsync_dir
-from skillm.backend.fsutil import _lock_sidecar
-from skillm.backend.fsutil import _no_duplicate_keys
-from skillm.backend.fsutil import lock_key
+from skillm.backend.fsutil import (
+    _CHUNK,
+    _O_BINARY,
+    _O_NOFOLLOW,
+    _O_NONBLOCK,
+    LOCK_MAX_BYTES,
+    LOCK_VERSION,
+    SCAN_OUTPUT_MAX_BYTES,
+    CopyError,
+    _file_lock,
+    _fsync_dir,
+    _lock_sidecar,
+    _no_duplicate_keys,
+    lock_key,
+)
 from skillm.backend.paths import get_paths
 
 
@@ -71,7 +70,7 @@ def cap_scan_output(text: str) -> str:
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def _is_iso_time(text: Any) -> bool:
@@ -372,10 +371,8 @@ def save_lock(lock: Lock, path: Path | None = None) -> None:
         os.chmod(temp, 0o600)
         os.replace(temp, path)
     except BaseException:
-        try:
+        with suppress(FileNotFoundError):
             os.unlink(temp)
-        except FileNotFoundError:
-            pass
         raise
     _fsync_dir(path.parent)
 

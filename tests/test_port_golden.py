@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
 from conftest import HomeEnv, write_skill
 from textrun import run_text
 

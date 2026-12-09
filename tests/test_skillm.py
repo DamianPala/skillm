@@ -7,7 +7,6 @@ import pytest
 
 from seam import skillm
 
-
 # --- Helpers ---
 
 

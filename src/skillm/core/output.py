@@ -3,13 +3,9 @@ import logging
 import re
 import shlex
 import sys
-from collections.abc import Mapping
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
-from skillm.core.errors import ASK_OWNER_LINE
-from skillm.core.errors import CliError
-from skillm.core.errors import KIND_CONFIRMATION_REQUIRED
-from skillm.core.errors import run_context
+from skillm.core.errors import ASK_OWNER_LINE, KIND_CONFIRMATION_REQUIRED, CliError, run_context
 
 log = logging.getLogger(__name__)
 

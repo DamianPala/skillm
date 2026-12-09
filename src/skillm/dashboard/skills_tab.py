@@ -1,80 +1,72 @@
 import hashlib
 import os
 import re
-from collections.abc import Mapping
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from skillm.backend.copies import make_scanned_copy
-from skillm.backend.discovery import _skill_priority
-from skillm.backend.discovery import find_all_by_name
-from skillm.backend.discovery import library_repo_name
-from skillm.backend.discovery import scan_all_marked
-from skillm.backend.discovery import skill_repo_name
-from skillm.backend.doctor import DoctorItem
-from skillm.backend.doctor import SEVERITY_NOTE
-from skillm.backend.doctor import SEVERITY_PROBLEM
-from skillm.backend.doctor import doctor_document
-from skillm.backend.doctor import doctor_items
-from skillm.backend.doctor import fix_text
-from skillm.backend.frontmatter import SOURCE_PROJECT
-from skillm.backend.frontmatter import Skill
-from skillm.backend.frontmatter import safe_folder_name
-from skillm.backend.fsutil import CopyError
-from skillm.backend.fsutil import _same_folder
-from skillm.backend.fsutil import lock_key
-from skillm.backend.links import LINK_FAILED
-from skillm.backend.links import TargetOptions
-from skillm.backend.links import _is_link
-from skillm.backend.links import _log_change
-from skillm.backend.links import uninstall_from_folders
-from skillm.backend.lock import LockFileError
-from skillm.backend.lock import VettedRecord
-from skillm.backend.lock import load_lock
+from skillm.backend.discovery import (
+    _skill_priority,
+    find_all_by_name,
+    library_repo_name,
+    scan_all_marked,
+    skill_repo_name,
+)
+from skillm.backend.doctor import (
+    SEVERITY_NOTE,
+    SEVERITY_PROBLEM,
+    DoctorItem,
+    doctor_document,
+    doctor_items,
+    fix_text,
+)
+from skillm.backend.frontmatter import SOURCE_PROJECT, Skill, safe_folder_name
+from skillm.backend.fsutil import CopyError, _same_folder, lock_key
+from skillm.backend.links import (
+    LINK_FAILED,
+    TargetOptions,
+    _is_link,
+    _log_change,
+    uninstall_from_folders,
+)
+from skillm.backend.lock import LockFileError, VettedRecord, load_lock
 from skillm.backend.lookup import _scope_folders
-from skillm.backend.paths import get_paths
-from skillm.backend.paths import home_short
-from skillm.backend.reports import _report_context
-from skillm.backend.reports import _skill_row
-from skillm.backend.reports import skills_document
-from skillm.backend.review import TIER_INSTALLED
-from skillm.backend.review import TIER_LIBRARY
-from skillm.backend.review import TIER_SHELVED
-from skillm.backend.review import _Place
+from skillm.backend.paths import get_paths, home_short
+from skillm.backend.reports import _report_context, _skill_row, skills_document
+from skillm.backend.review import TIER_INSTALLED, TIER_LIBRARY, TIER_SHELVED, _Place
 from skillm.backend.scan.gate import scan_gate
 from skillm.backend.scan.release import release_vetted_copies
-from skillm.backend.scan.rule import EU_BASE_URL
-from skillm.backend.scan.rule import GLOBAL_BASE_URL
-from skillm.backend.scan.rule import MODEL_EXIT_VERDICTS
-from skillm.backend.scan.rule import _FINDINGS_SHOWN
-from skillm.backend.scan.rule import _FINDING_CHARS
-from skillm.backend.scan.rule import _clip
-from skillm.backend.shelf_state import ShelfState
-from skillm.backend.shelf_state import _single_line
-from skillm.backend.shelves import _expected_target
-from skillm.backend.shelves import unshelve_skill
+from skillm.backend.scan.rule import (
+    _FINDING_CHARS,
+    _FINDINGS_SHOWN,
+    EU_BASE_URL,
+    GLOBAL_BASE_URL,
+    MODEL_EXIT_VERDICTS,
+    _clip,
+)
+from skillm.backend.shelf_state import ShelfState, _single_line
+from skillm.backend.shelves import _expected_target, unshelve_skill
 from skillm.backend.trash import trash_available
 from skillm.backend.usage.progress import Progress
-from skillm.backend.vetted import check_vetted_copy
-from skillm.backend.vetted import vetted_path
-from skillm.core.errors import CliError
-from skillm.core.errors import KIND_NOT_FOUND
-from skillm.core.errors import KIND_OPERATION_FAILED
+from skillm.backend.vetted import check_vetted_copy, vetted_path
+from skillm.core.errors import KIND_NOT_FOUND, KIND_OPERATION_FAILED, CliError
 from skillm.core.output import scanner_text
-from skillm.dashboard.changes import ChangeRequest
-from skillm.dashboard.changes import ChangeResult
-from skillm.dashboard.changes import DASHBOARD_DESCRIPTION_MAX
-from skillm.dashboard.changes import ST_CONFIRM_REPLACE
-from skillm.dashboard.changes import ST_DONE
-from skillm.dashboard.changes import ST_FAILED
-from skillm.dashboard.changes import TIERS
-from skillm.dashboard.changes import _RESULT_ID_RE
-from skillm.dashboard.changes import _error_result
-from skillm.dashboard.changes import _optional_text
-from skillm.dashboard.changes import _refused
-from skillm.dashboard.changes import shelf_topics
+from skillm.dashboard.changes import (
+    _RESULT_ID_RE,
+    DASHBOARD_DESCRIPTION_MAX,
+    ST_CONFIRM_REPLACE,
+    ST_DONE,
+    ST_FAILED,
+    TIERS,
+    ChangeRequest,
+    ChangeResult,
+    _error_result,
+    _optional_text,
+    _refused,
+    shelf_topics,
+)
 
 # The Skills tab (R43 to R43c): its rows, its filters, and the question a shadowed
 # skill asks first
@@ -93,7 +85,7 @@ def _page_skill_row(row: dict[str, object]) -> None:
             lines = [_clip(str(line), _FINDING_CHARS) for line in scan[key]]
             if len(lines) > _FINDINGS_SHOWN:
                 extra = len(lines) - _FINDINGS_SHOWN
-                lines = lines[:_FINDINGS_SHOWN] + [f"... and {extra} more"]
+                lines = [*lines[:_FINDINGS_SHOWN], f"... and {extra} more"]
             scan[key] = lines
 
 

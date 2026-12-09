@@ -20,9 +20,9 @@ from typing import Any
 import pytest
 
 import seam
-from seam import skillm
-from conftest import write_skill
 import test_scan_gate
+from conftest import write_skill
+from seam import skillm
 from test_scan_gate import (
     action_log,
     add_lib_skill,
@@ -107,7 +107,7 @@ class TestArmsAgainstVerdict:
         [{}, {"haiku3": {}}, {"a": {"findings": [], "notes": []}}, {"a": arm("fine")}],
     )
     def test_an_arm_without_a_valid_verdict_is_refused(self, bad):
-        with pytest.raises(skillm.ScanToolError, match="verdict|arms"):
+        with pytest.raises(skillm.ScanToolError, match=r"verdict|arms"):
             skillm.parse_model_output(output("pass", bad), 0, EXPECTED)
 
 
@@ -364,7 +364,7 @@ BIDI = "‮⁦⁩‏؜"
 
 class TestScannerTextIsData:
     def test_every_control_is_a_visible_escape(self):
-        shown = skillm.scanner_text("a\nb\tc\x1b\x9b  " + BIDI)
+        shown = skillm.scanner_text("a\nb\tc\x1b\x9b  " + BIDI)  # noqa: RUF001
         assert shown.isascii() and shown.isprintable()
         assert "\\n" in shown and "\\x1b" in shown and "\\x9b" in shown
         assert "\\u2028" in shown and "\\u202e" in shown and "\\u2066" in shown
@@ -387,7 +387,7 @@ class TestScannerTextIsData:
             assert bad not in result.stderr
 
     def test_json_output_is_ascii_only(self, home, gate):
-        gate.judge("epsilon", verdict="warn", findings=["zażółć ‮  "])
+        gate.judge("epsilon", verdict="warn", findings=["zażółć ‮  "])  # noqa: RUF001
         result = install(home, "epsilon")
         assert result.stderr.isascii()
         assert error_of(result)["kind"] == "scan_flagged"
@@ -464,10 +464,10 @@ def _proj(home) -> Path:
 
 class TestActionLogLines:
     def test_a_line_separator_in_a_name_does_not_cut_a_record(self, home):
-        skillm.append_action_log("install", "a b\x85c\rd", "/f", "/t")
+        skillm.append_action_log("install", "a b\x85c\rd", "/f", "/t")  # noqa: RUF001
         skillm.append_action_log("install", "second", "/f", "/t")
         names = [r["skill"] for r in skillm.read_action_log()]
-        assert names == ["a b\x85c\rd", "second"]
+        assert names == ["a b\x85c\rd", "second"]  # noqa: RUF001
 
 
 # --- 9: R9a looks where the log says ---
@@ -818,8 +818,27 @@ class TestWindowsCommand:
 
     @pytest.mark.parametrize(
         "bad",
-        ['a"b', "50%", "a%PATH%b", "wow!", "a^b", "a\nb", "a\x1b[2J", "end\\", ""]
-        + ["a&b", "a|b", "$x", "a`b", "a;b", "a(b", "a'b", "@a", "a{b", "a b"],
+        [
+            'a"b',
+            "50%",
+            "a%PATH%b",
+            "wow!",
+            "a^b",
+            "a\nb",
+            "a\x1b[2J",
+            "end\\",
+            "",
+            "a&b",
+            "a|b",
+            "$x",
+            "a`b",
+            "a;b",
+            "a(b",
+            "a'b",
+            "@a",
+            "a{b",
+            "a b",
+        ],
     )
     def test_an_argument_without_a_safe_form_gives_no_line(self, windows, bad):
         assert skillm.render_command(["skillm", "install", "--", bad]) is None
@@ -831,13 +850,13 @@ class TestWindowsCommand:
     def test_the_hint_gives_the_arguments_as_json_when_no_line_is_safe(self, windows, monkeypatch):
         skill = skillm.Skill(name="50%off", path=Path("/x/y"), source="library", frontmatter={})
         monkeypatch.setattr(skillm, "find_all_by_name", lambda _n: [skill])
-        gate_ = skillm._ScanGate.__new__(skillm._ScanGate)  # noqa: SLF001
+        gate_ = skillm._ScanGate.__new__(skillm._ScanGate)
         gate_.skill = skill
         gate_.opts = skillm.TargetOptions()
         record = skillm.ModelScanRecord(
             "a" * 64, "warn", "b" * 64, "0.3.0", {}, "2026-12-05T00:00:00+00:00"
         )
-        lines = gate_._how_to_confirm(record)  # noqa: SLF001
+        lines = gate_._how_to_confirm(record)
         assert not any(ln.startswith("  skillm") for ln in lines)
         argv = json.loads(lines[-1].strip())
         assert argv[-2:] == ["--", "50%off"] and argv[0] == "skillm"
@@ -971,7 +990,7 @@ class TestRenderLimits:
     def test_a_long_arm_name_is_cut_and_each_list_is_capped(self):
         arms = {"n" * 65536: {"findings": ["f"] * 2000, "notes": ["n"] * 2000,
                               "incomplete_reason": None}}  # fmt: skip
-        for lines in (skillm._finding_lines(arms), skillm._note_lines(arms)):  # noqa: SLF001
+        for lines in (skillm._finding_lines(arms), skillm._note_lines(arms)):
             assert len(lines) <= 60
             assert sum(len(ln) + 1 for ln in lines) < 8192
             assert "more" in lines[-1]
@@ -985,13 +1004,13 @@ class TestRenderLimits:
             }
             for i in range(16)
         }
-        lines = skillm._note_lines(arms)  # noqa: SLF001
+        lines = skillm._note_lines(arms)
         assert sum(len(ln) + 1 for ln in lines) <= 64 * 1024 + 100
         assert "output cut" in lines[-1]
 
     def test_the_label_is_at_most_64_characters(self):
         arms = {"z" * 1000: {"findings": ["f"], "notes": [], "incomplete_reason": None}}
-        line = skillm._finding_lines(arms)[0]  # noqa: SLF001
+        line = skillm._finding_lines(arms)[0]
         assert len(line) < 64 + 80
 
     def test_a_big_result_gives_a_small_refusal(self, home, gate):

@@ -196,7 +196,7 @@ def files_of(root: Path) -> dict[str, str]:
 
 def make_writable(path: Path) -> None:
     """Test helper: undo a read-only tree so the test can tamper with it."""
-    for dirpath, dirnames, filenames in os.walk(path):
+    for dirpath, _dirnames, filenames in os.walk(path):
         os.chmod(dirpath, 0o755)
         for name in filenames:
             if not os.path.islink(Path(dirpath, name)):
@@ -677,8 +677,9 @@ class TestGitNames:
             ".g⁠it",  # word joiner
             ".git️",  # variation selector
             "᠋.git",  # Mongolian free variation selector
-            "．git",  # fullwidth dot (NFKC)
-            "．ＧＩＴ",  # fullwidth .GIT (NFKC)
+            # These fullwidth variants exercise NFKC normalization.
+            "．git",  # noqa: RUF001
+            "．ＧＩＴ",  # noqa: RUF001
             "\U000e0001.git",  # tag character
         ],
     )
@@ -780,7 +781,7 @@ class TestTreeConflicts:
                 ("100644", "SKILL.md", blob(clone, "x")),
             ],
         )
-        with pytest.raises(skillm.CopyError, match="appears twice|both a file or link"):
+        with pytest.raises(skillm.CopyError, match=r"appears twice|both a file or link"):
             scanned(skill)
         assert list(outside.iterdir()) == []
 
@@ -1106,7 +1107,7 @@ class TestScannedCopyLimits:
         fake.chmod(0o755)
         monkeypatch.setattr(skillm, "GIT_DEADLINE_SECONDS", 0.5)
         started = time.monotonic()
-        with pytest.raises(skillm.CopyError, match="did not finish within 0.5 seconds"):
+        with pytest.raises(skillm.CopyError, match=r"did not finish within 0.5 seconds"):
             scanned(clone / "skills" / "a")
         assert time.monotonic() - started < 20
         assert marker.exists()

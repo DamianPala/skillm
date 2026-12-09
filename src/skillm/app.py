@@ -11,7 +11,6 @@ from skillm.core.errors import EXIT_OK
 from skillm.core.registry import global_options
 from skillm.core.version import version_option
 
-
 _EPILOG = """\
 Library warning:
   The library holds untrusted third-party skills. An agent must not open their

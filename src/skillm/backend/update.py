@@ -3,46 +3,31 @@ import os
 import re
 import subprocess
 from collections.abc import Sequence
-from dataclasses import dataclass
-from dataclasses import field
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from skillm.backend.copies import make_scanned_copy
 from skillm.backend.discovery import _skill_priority
-from skillm.backend.frontmatter import Skill
-from skillm.backend.frontmatter import safe_folder_name
-from skillm.backend.fsutil import CopyError
-from skillm.backend.fsutil import GIT_DEADLINE_SECONDS
-from skillm.backend.fsutil import _is_git_name
-from skillm.backend.fsutil import lock_key
-from skillm.backend.git import _Deadline
-from skillm.backend.git import _git_env
-from skillm.backend.git import _git_out
+from skillm.backend.frontmatter import Skill, safe_folder_name
+from skillm.backend.fsutil import GIT_DEADLINE_SECONDS, CopyError, _is_git_name, lock_key
+from skillm.backend.git import _Deadline, _git_env, _git_out
 from skillm.backend.library import skills_in_folder
-from skillm.backend.links import SkillResult
-from skillm.backend.links import TargetOptions
-from skillm.backend.links import _log_change
-from skillm.backend.lock import LockFileError
-from skillm.backend.lock import VettedRecord
-from skillm.backend.lock import load_lock
+from skillm.backend.links import SkillResult, TargetOptions, _log_change
+from skillm.backend.lock import LockFileError, VettedRecord, load_lock
 from skillm.backend.paths import get_paths
-from skillm.backend.scan.gate import _stored_need
-from skillm.backend.scan.gate import scan_gate
-from skillm.backend.scan.rule import SkillHashError
-from skillm.backend.scan.rule import skill_hash
-from skillm.backend.snapshot import ScannedCopy
-from skillm.backend.snapshot import _check_git_metadata
-from skillm.backend.snapshot import _resolve_commit
+from skillm.backend.scan.gate import _stored_need, scan_gate
+from skillm.backend.scan.rule import SkillHashError, skill_hash
+from skillm.backend.snapshot import ScannedCopy, _check_git_metadata, _resolve_commit
 from skillm.backend.tools import find_tool
 from skillm.backend.vetted import vetted_path
-from skillm.core.errors import CliError
-from skillm.core.errors import KIND_INVALID_INPUT
-from skillm.core.errors import KIND_NOT_FOUND
-from skillm.core.errors import KIND_OPERATION_FAILED
-from skillm.core.errors import KIND_PRECONDITION_FAILED
-from skillm.core.output import log
-from skillm.core.output import require_yes
-from skillm.core.output import scanner_text
+from skillm.core.errors import (
+    KIND_INVALID_INPUT,
+    KIND_NOT_FOUND,
+    KIND_OPERATION_FAILED,
+    KIND_PRECONDITION_FAILED,
+    CliError,
+)
+from skillm.core.output import log, require_yes, scanner_text
 
 # --- Update (R31 to R31c) ---
 # `update_libraries` and the pieces under it take plain values, so a page or

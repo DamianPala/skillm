@@ -12,26 +12,34 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+
 from conftest import HomeEnv, write_skill
 from test_dashboard import Client, cli, running
 from test_dashboard_layout import fixture_of, needs_node, run_page
 from test_scan_gate import Gate, add_lib_skill
 
-CLOCK = r"""
+CLOCK = (
+    r"""
 let nowMs = 1000000;
 let seq = 0;
 let timers = [];
 Date.now = () => nowMs;
-globalThis.setTimeout = (fn, ms) => { timers.push({ id: ++seq, at: nowMs + (ms || 0), fn, every: 0 }); return seq; };
-globalThis.setInterval = (fn, ms) => { timers.push({ id: ++seq, at: nowMs + ms, fn, every: ms }); return seq; };
-globalThis.clearTimeout = globalThis.clearInterval = (id) => { timers = timers.filter((t) => t.id !== id); };
-const flush = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
-const advance = async (ms) => {
+"""
+    "globalThis.setTimeout = (fn, ms) => { timers.push({ id: ++seq, at: nowMs + "
+    "(ms || 0), fn, every: 0 }); return seq; };\n"
+    "globalThis.setInterval = (fn, ms) => { timers.push({ id: ++seq, at: nowMs + ms, "
+    "fn, every: ms }); return seq; };\n"
+    "globalThis.clearTimeout = globalThis.clearInterval = (id) => { timers = "
+    "timers.filter((t) => t.id !== id); };\n"
+    "const flush = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };\n"
+    r"""const advance = async (ms) => {
   const end = nowMs + ms;
   for (;;) {
-    const due = timers.filter((t) => t.at <= end).sort((a, b) => a.at - b.at || a.id - b.id)[0];
-    if (!due) break;
-    nowMs = due.at;
+"""
+    "    const due = timers.filter((t) => t.at <= end).sort((a, b) => a.at - b.at || "
+    "a.id - b.id)[0];\n"
+    "    if (!due) break;\n"
+    r"""    nowMs = due.at;
     if (due.every) due.at += due.every; else timers = timers.filter((t) => t !== due);
     await due.fn();
     await flush();
@@ -54,9 +62,12 @@ fetch = async (path) => {
   if (key in FIXTURE) return { ok: true, status: 200, json: async () => FIXTURE[key] };
   throw new Error('no fixture for ' + key);
 };
-const rowOf = (name) => byTag(app(), 'tr').find((r) => byClass(r, 'name').some((n) => textOf(n).startsWith(name)));
-const press = (name, label) => byTag(rowOf(name), 'button').find((b) => textOf(b) === label).click();
-const shown = (name) => {
+"""
+    "const rowOf = (name) => byTag(app(), 'tr').find((r) => byClass(r, 'name').some("
+    "(n) => textOf(n).startsWith(name)));\n"
+    "const press = (name, label) => byTag(rowOf(name), 'button').find(\n"
+    "  (b) => textOf(b) === label).click();\n"
+    r"""const shown = (name) => {
   const row = rowOf(name);
   const msg = byClass(row, 'msg')[0];
   return {
@@ -68,6 +79,7 @@ const shown = (name) => {
   };
 };
 """
+)
 
 REUSED = "stored scan reused, nothing sent, no cost"
 LONG_STEP = "one two three four five six seven eight nine ten eleven twelve thirteen"
@@ -185,8 +197,10 @@ class TestStepMinimum:
             ),
             """
             press('zeta', 'shelved'); await flush();
-            byTag(rowOf('zeta'), 'input').find((i) => i.placeholder === 'or a new topic').value = 'web';
-            press('zeta', 'Shelve'); await flush();
+"""
+            "            byTag(rowOf('zeta'), 'input').find((i) => i.placeholder === "
+            "'or a new topic').value = 'web';\n"
+            """            press('zeta', 'Shelve'); await flush();
             const placeholder = shown('zeta');
             progress = { running: true, text: 'step one' };
             await advance(500);
@@ -201,8 +215,9 @@ class TestStepMinimum:
             const waiting = shown('zeta');      // step two has had 1 s of its 2
             await advance(1000);
             const last = shown('zeta');
-            process.stdout.write(JSON.stringify({ placeholder, first, queued, second, waiting, last }));
-            """,
+"""
+            "            process.stdout.write(JSON.stringify({ placeholder, first, queued, second, "
+            "waiting, last }));\n",
         )
         assert seen["placeholder"]["step"] == "Checking the stored scan\u2026"
         assert seen["first"]["step"] == "step one"
@@ -260,7 +275,7 @@ class TestWorkingIndicator:
     def test_the_skills_panel_shows_the_same_working_row_r24e(
         self, served: Client, spec_home: HomeEnv
     ) -> None:
-        fixture, row = library_row(spec_home, served)
+        fixture, _ = library_row(spec_home, served)
         skill = next(r for r in fixture["/api/skills"]["skills"] if r["name"] == "zeta")
         final = "'zeta' is installed; stored scan reused, nothing sent"
         seen = run(

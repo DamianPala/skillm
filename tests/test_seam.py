@@ -10,6 +10,7 @@ from types import ModuleType
 from unittest.mock import patch
 
 import pytest
+
 import seam
 
 probe = seam.skillm
@@ -42,15 +43,17 @@ class TestRead:
         assert probe.only_a == 1
 
     def test_a_name_bound_to_different_objects_raises_naming_the_modules(self, two_modules):
+        attribute = "split"
         with pytest.raises(AttributeError) as caught:
-            probe.split
+            getattr(probe, attribute)
         message = str(caught.value)
         assert "'split'" in message
         assert "skillm._seam_a" in message and "skillm._seam_b" in message
 
     def test_a_missing_name_raises_naming_it(self, two_modules):
+        attribute = "nowhere_to_be_found"
         with pytest.raises(AttributeError, match="'nowhere_to_be_found'"):
-            probe.nowhere_to_be_found
+            getattr(probe, attribute)
         assert not hasattr(probe, "nowhere_to_be_found")
 
     def test_module_metadata_is_an_error_not_a_wrong_file(self):
@@ -183,6 +186,6 @@ class TestSourceAndCli:
         assert "def main(" in text  # the rest of the code is still there
 
     def test_cli_runs_the_code_under_test(self, spec_home):
-        assert seam.CLI == [sys.executable, "-m", "skillm"]
+        assert [sys.executable, "-m", "skillm"] == seam.CLI
         result = spec_home.run("--version")
         assert result.returncode == 0 and result.stdout.startswith("skillm")

@@ -1,52 +1,42 @@
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from skillm.backend.discovery import _repo_url
-from skillm.backend.discovery import _skill_priority
-from skillm.backend.discovery import estimate_tokens
-from skillm.backend.discovery import estimate_tokens_marked
-from skillm.backend.discovery import find_skill
-from skillm.backend.discovery import library_repo_name
-from skillm.backend.discovery import library_repo_origin
-from skillm.backend.discovery import scan_all_marked
-from skillm.backend.discovery import skill_repo_name
+from skillm.backend.discovery import (
+    _repo_url,
+    _skill_priority,
+    estimate_tokens,
+    estimate_tokens_marked,
+    find_skill,
+    library_repo_name,
+    library_repo_origin,
+    scan_all_marked,
+    skill_repo_name,
+)
 from skillm.backend.frontmatter import Skill
-from skillm.backend.fsutil import CopyError
-from skillm.backend.fsutil import _real
-from skillm.backend.fsutil import lock_key
-from skillm.backend.links import _is_link
-from skillm.backend.links import find_project_root
-from skillm.backend.lock import Lock
-from skillm.backend.lock import LockEntry
-from skillm.backend.lock import LockFileError
-from skillm.backend.lock import ModelScanRecord
-from skillm.backend.lock import RuleScanRecord
-from skillm.backend.lock import load_lock
-from skillm.backend.lookup import _folder_entries
-from skillm.backend.lookup import _scope_folders
-from skillm.backend.lookup import pick_skill
-from skillm.backend.paths import CHARS_PER_TOKEN
-from skillm.backend.paths import get_paths
-from skillm.backend.paths import home_short
-from skillm.backend.review import TIER_INSTALLED
-from skillm.backend.review import TIER_LIBRARY
-from skillm.backend.review import TIER_SHELVED
-from skillm.backend.review import _origin_of
-from skillm.backend.scan.gate import _data_line
-from skillm.backend.scan.gate import result_id
-from skillm.backend.scan.rule import _FINDINGS_SHOWN
-from skillm.backend.scan.rule import _as_text
-from skillm.backend.shelf_state import ShelfState
-from skillm.backend.shelf_state import load_shelf_state
+from skillm.backend.fsutil import CopyError, _real, lock_key
+from skillm.backend.links import _is_link, find_project_root
+from skillm.backend.lock import (
+    Lock,
+    LockEntry,
+    LockFileError,
+    ModelScanRecord,
+    RuleScanRecord,
+    load_lock,
+)
+from skillm.backend.lookup import _folder_entries, _scope_folders, pick_skill
+from skillm.backend.paths import CHARS_PER_TOKEN, get_paths, home_short
+from skillm.backend.review import TIER_INSTALLED, TIER_LIBRARY, TIER_SHELVED, _origin_of
+from skillm.backend.scan.gate import _data_line, result_id
+from skillm.backend.scan.rule import _FINDINGS_SHOWN, _as_text
+from skillm.backend.shelf_state import ShelfState, load_shelf_state
 from skillm.backend.usage.progress import Progress
 from skillm.backend.usage.readers import SHELF_PREFIX
-from skillm.backend.vetted import check_vetted_copy
-from skillm.backend.vetted import vetted_path
+from skillm.backend.vetted import check_vetted_copy, vetted_path
 from skillm.core.errors import CliError
 from skillm.core.output import scanner_text
-
 
 # Report data shared by list, info and doctor
 
@@ -100,10 +90,8 @@ def _tier_of(skill: Skill, clone: str, ctx: _ReportContext) -> tuple[str, str | 
     holds one of them, else library."""
     targets = {_real(skill.path)}
     if clone:
-        try:
+        with suppress(CopyError):
             targets.add(_real(vetted_path(clone, skill.name)))
-        except CopyError:
-            pass
     folders = sorted({f for t in targets for f in ctx.installs.get(t, [])})
     if folders:
         return TIER_INSTALLED, None, folders
@@ -397,7 +385,7 @@ def _scope_text(label: str, rows: list[dict[str, Any]]) -> list[str]:
         return [f"{label}:", f"  No skills installed {where}.", ""]
     names = [_short(r["name"]) + (" [broken]" if r["broken"] else "") for r in rows]
     tiers = [_tier_label(r) for r in rows]
-    nw, tw = max(len(n) for n in names), max(len(t) for t in tiers + ["TIER"])
+    nw, tw = max(len(n) for n in names), max(len(t) for t in [*tiers, "TIER"])
     lines = [f"{label}:", ""]
     lines.append(f"  {'SKILL':<{nw}}  {'TIER':<{tw}}  {'IDLE_TK':>7}  {'ACTIVE_TK':>9}  FOLDER")
     for name, tier, r in zip(names, tiers, rows, strict=True):

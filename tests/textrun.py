@@ -9,6 +9,7 @@ import os
 import subprocess
 
 import pytest
+
 import seam
 from conftest import HomeEnv
 

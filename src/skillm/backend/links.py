@@ -4,29 +4,33 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
-from dataclasses import field
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from skillm.backend.discovery import _skill_priority
-from skillm.backend.discovery import estimate_tokens
-from skillm.backend.discovery import find_all_by_name
-from skillm.backend.discovery import skill_repo_name
+from skillm.backend.discovery import (
+    _skill_priority,
+    estimate_tokens,
+    find_all_by_name,
+    skill_repo_name,
+)
 from skillm.backend.frontmatter import Skill
-from skillm.backend.paths import AGENT_CONFIGS
-from skillm.backend.paths import _agent_global_dir
-from skillm.backend.paths import append_action_log
-from skillm.backend.paths import get_paths
-from skillm.backend.paths import home_short
-from skillm.backend.paths import read_action_log
-from skillm.core.errors import CliError
-from skillm.core.errors import KIND_CONFLICT
-from skillm.core.errors import KIND_INVALID_INPUT
-from skillm.core.errors import KIND_NOT_FOUND
-from skillm.core.errors import KIND_OPERATION_FAILED
-from skillm.core.errors import KIND_PRECONDITION_FAILED
+from skillm.backend.paths import (
+    AGENT_CONFIGS,
+    _agent_global_dir,
+    append_action_log,
+    get_paths,
+    home_short,
+    read_action_log,
+)
+from skillm.core.errors import (
+    KIND_CONFLICT,
+    KIND_INVALID_INPUT,
+    KIND_NOT_FOUND,
+    KIND_OPERATION_FAILED,
+    KIND_PRECONDITION_FAILED,
+    CliError,
+)
 from skillm.core.output import log
-
 
 # --- Utilities ---
 
@@ -477,9 +481,8 @@ def _logged_install_folders() -> tuple[list[Path], list[str]]:
     folders: list[Path] = []
     for record in records:
         folder = record.get("folder")
-        if record.get("action") == "install" and isinstance(folder, str):
-            if os.path.isabs(folder):
-                folders.append(Path(os.path.normpath(folder)))
+        if record.get("action") == "install" and isinstance(folder, str) and os.path.isabs(folder):
+            folders.append(Path(os.path.normpath(folder)))
     return folders, []
 
 

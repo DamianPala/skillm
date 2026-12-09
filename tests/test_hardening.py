@@ -9,9 +9,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from seam import skillm
-from conftest import HomeEnv
 
+from conftest import HomeEnv
+from seam import skillm
 
 # --- Repo rule 4: programs by absolute path ---
 

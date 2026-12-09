@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from seam import skillm
 from conftest import HomeEnv, _git, write_skill
+from seam import skillm
 from test_cli_standard import last_stderr_object
 
 NEEDS_GIT = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")

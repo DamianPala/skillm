@@ -7,6 +7,7 @@ No test opens a browser, reaches the network or touches the real home.
 from collections.abc import Iterator
 
 import pytest
+
 from conftest import HomeEnv, write_skill
 from test_dashboard import Client, cli, running
 from test_dashboard_layout import fixture_of, needs_node, run_page
@@ -20,10 +21,11 @@ def served(spec_home: HomeEnv) -> Iterator[Client]:
 
 # --- R45a, D111: the default sort ---
 
-NAMES = r"""
-const names = () => byTag(app(), 'tr').filter((r) => byClass(r, 'namecol').some((c) => c.tagName === 'TD'))
-  .map((r) => textOf(byClass(r, 'name')[0]));
-"""
+NAMES = (
+    "\nconst names = () => byTag(app(), 'tr').filter((r) => "
+    "byClass(r, 'namecol').some((c) => c.tagName === 'TD'))\n"
+    "  .map((r) => textOf(byClass(r, 'name')[0]));\n"
+)
 
 
 class TestDefaultSort:

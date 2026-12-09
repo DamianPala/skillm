@@ -5,6 +5,7 @@ import stat
 import sys
 import threading
 import unicodedata
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -415,10 +416,8 @@ def _atomic_write(path: Path, text: str, mode: int) -> None:
             os.fsync(handle.fileno())
         os.replace(tmp, path)
     except BaseException:
-        try:
+        with suppress(OSError):
             tmp.unlink()
-        except OSError:
-            pass
         raise
 
 

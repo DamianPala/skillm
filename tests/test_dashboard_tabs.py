@@ -18,8 +18,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from seam import skillm
+
 from conftest import HomeEnv, write_skill
+from seam import skillm
 from test_dashboard import (
     Client,
     action_log,
@@ -823,7 +824,7 @@ class TestHealthTab:
         status, result = served.post("/api/uninstall", control_body(doc["controls"][index]))
         assert status == 200 and result["status"] == "done", result
         assert "zeta" not in skillm.load_shelf_state().entries  # type: ignore[union-attr]
-        assert not [c for c in checks(health(served), "broken_link")]
+        assert not list(checks(health(served), "broken_link"))
 
     def test_only_a_broken_link_in_an_install_folder_can_be_removed(
         self, served: Client, spec_home: HomeEnv
@@ -1127,7 +1128,7 @@ class TestLibraryMoveNamesWhatItRemoves:
         cli(spec_home, "shelve", "gamma", "--shelf", "web")
         gone = click(served, "gamma", "library")
         assert any(n.startswith("removed the shelf entry for ") for n in gone["notes"])
-        assert any("taken off the shelf 'web'" == n for n in gone["notes"])
+        assert any(n == "taken off the shelf 'web'" for n in gone["notes"])
 
     def test_a_link_to_another_source_under_the_name_is_named_too(
         self, served: Client, spec_home: HomeEnv, gate: Gate

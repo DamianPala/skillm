@@ -1,58 +1,56 @@
 import os
 import shutil
 from collections.abc import Sequence
-from dataclasses import dataclass
-from dataclasses import field
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from skillm.backend.discovery import _group_by_name
-from skillm.backend.discovery import _scan_all_raw
-from skillm.backend.discovery import find_skill
-from skillm.backend.discovery import managed_folder_problems
-from skillm.backend.frontmatter import Skill
-from skillm.backend.frontmatter import safe_folder_name
-from skillm.backend.fsutil import _is_git_name
-from skillm.backend.fsutil import _remove_tree
-from skillm.backend.fsutil import _same_folder
-from skillm.backend.library import _install_one
-from skillm.backend.library import _is_inside
-from skillm.backend.library import keep_own_skill
-from skillm.backend.links import SkillResult
-from skillm.backend.links import TargetOptions
-from skillm.backend.links import _is_link
-from skillm.backend.links import _log_change
-from skillm.backend.links import resolve_scope
-from skillm.backend.links import uninstall_from_folders
-from skillm.backend.paths import get_paths
-from skillm.backend.paths import home_short
-from skillm.backend.review import Leftover
-from skillm.backend.review import TIER_INSTALLED
-from skillm.backend.review import TIER_LIBRARY
-from skillm.backend.review import TIER_SHELVED
-from skillm.backend.review import find_leftovers
-from skillm.backend.review import read_untrusted_json
+from skillm.backend.discovery import (
+    _group_by_name,
+    _scan_all_raw,
+    find_skill,
+    managed_folder_problems,
+)
+from skillm.backend.frontmatter import Skill, safe_folder_name
+from skillm.backend.fsutil import _is_git_name, _remove_tree, _same_folder
+from skillm.backend.library import _install_one, _is_inside, keep_own_skill
+from skillm.backend.links import (
+    SkillResult,
+    TargetOptions,
+    _is_link,
+    _log_change,
+    resolve_scope,
+    uninstall_from_folders,
+)
+from skillm.backend.paths import get_paths, home_short
+from skillm.backend.review import (
+    TIER_INSTALLED,
+    TIER_LIBRARY,
+    TIER_SHELVED,
+    Leftover,
+    find_leftovers,
+    read_untrusted_json,
+)
 from skillm.backend.scan.gate import require_library_yes
 from skillm.backend.scan.release import release_vetted_copies
-from skillm.backend.shelf_state import ShelfState
-from skillm.backend.shelf_state import ShelveRequest
-from skillm.backend.shelf_state import _TOPIC_RE
-from skillm.backend.shelf_state import load_shelf_state
-from skillm.backend.shelves import _expected_target
-from skillm.backend.shelves import _interrupted
-from skillm.backend.shelves import check_topic_name
-from skillm.backend.shelves import shelve_skill
-from skillm.backend.shelves import unshelve_skill
-from skillm.backend.trash import link_free_problem
-from skillm.backend.trash import trash_available
-from skillm.backend.trash import trash_path
+from skillm.backend.shelf_state import _TOPIC_RE, ShelfState, ShelveRequest, load_shelf_state
+from skillm.backend.shelves import (
+    _expected_target,
+    _interrupted,
+    check_topic_name,
+    shelve_skill,
+    unshelve_skill,
+)
+from skillm.backend.trash import link_free_problem, trash_available, trash_path
 from skillm.backend.update import _tree_digest
 from skillm.backend.usage.readers import SHELF_PREFIX
-from skillm.core.errors import CliError
-from skillm.core.errors import KIND_CONFLICT
-from skillm.core.errors import KIND_INVALID_INPUT
-from skillm.core.errors import KIND_NOT_FOUND
-from skillm.core.errors import KIND_OPERATION_FAILED
-from skillm.core.errors import KIND_PRECONDITION_FAILED
+from skillm.core.errors import (
+    KIND_CONFLICT,
+    KIND_INVALID_INPUT,
+    KIND_NOT_FOUND,
+    KIND_OPERATION_FAILED,
+    KIND_PRECONDITION_FAILED,
+    CliError,
+)
 
 # --- Apply (R27 to R27d) ---
 # `build_apply_plan` and `run_apply` take plain values, so the page's undo and

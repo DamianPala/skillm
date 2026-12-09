@@ -3,13 +3,10 @@ from pathlib import Path
 
 from skillm.backend.discovery import managed_folder_problems
 from skillm.backend.fsutil import _below
-from skillm.backend.paths import Paths
-from skillm.backend.paths import get_paths
-from skillm.backend.paths import home_short
+from skillm.backend.paths import Paths, get_paths, home_short
 from skillm.backend.shelves import regenerate_shelves
 from skillm.backend.trash import link_free_problem
 from skillm.core.output import log
-
 
 # --- Migration (R48) ---
 
@@ -59,9 +56,10 @@ def _split_link_folders(
 def _repoint_plan(
     moves: list[tuple[Path, Path]], folders: list[tuple[Path, Path]]
 ) -> list[tuple[Path, Path]]:
-    """(link, new target) for the links directly in `folders` whose target lies in a
-    moved old folder and whose new target exists, a link counting as existing (F2). Read-only: a link is judged
-    by its own target text and nothing is followed."""
+    "(link, new target) for the links directly in `folders` whose target lies in a\n"
+    "    moved old folder and whose new target exists, a link counting as existing (F2). "
+    "Read-only: a link is judged\n"
+    "    by its own target text and nothing is followed."
     plan: list[tuple[Path, Path]] = []
     for folder, base in folders:
         if not folder.is_dir():

@@ -24,9 +24,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
 import seam
-from seam import skillm
 from conftest import HomeEnv, write_skill
+from seam import skillm
 from test_scan_gate import Gate, add_lib_skill, commit_lib, lock_entry, record_of
 
 TOKEN_HEADER = "X-Skillm-Token"
@@ -1248,7 +1249,7 @@ class TestLimits:
                 try:
                     sock.sendall(bytes([byte]))
                     closed = sock.recv(1) == b""
-                except socket.timeout:
+                except TimeoutError:
                     pass  # nothing came back yet: still open
                 except OSError:
                     closed = True
@@ -1402,7 +1403,7 @@ class TestOneChangeAtATime:
             answers: list[tuple[int, dict[str, Any]]] = []
             assert app.change_lock.acquire(timeout=5)  # a change is running
             writer = threading.Thread(
-                target=lambda b=body, p=path: answers.append(served.post(p, b))
+                target=lambda b=body, p=path, result=answers: result.append(served.post(p, b))
             )
             writer.start()
             time.sleep(0.4)

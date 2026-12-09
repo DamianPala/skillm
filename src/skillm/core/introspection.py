@@ -1,4 +1,4 @@
-"""The Click-derived command index and details (D5–D8, I1)."""
+"""The Click-derived command index and details (D5-D8, I1)."""
 
 import json
 import sys
@@ -8,6 +8,7 @@ import click
 
 from skillm import __version__
 from skillm.core.errors import (
+    _FALLBACK_META,
     COMMAND_META,
     EXIT_CODES,
     EXIT_OK,
@@ -17,7 +18,6 @@ from skillm.core.errors import (
     STANDARD_NAME,
     STANDARD_VERSION,
     TOOL_FORMAT_DEFAULTS,
-    _FALLBACK_META,
     CliError,
 )
 from skillm.core.registry import GlobalOption

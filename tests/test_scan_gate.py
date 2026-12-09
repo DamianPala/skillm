@@ -11,15 +11,15 @@ import os
 import shutil
 import subprocess
 import sys
-from pathlib import Path
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 import seam
-from seam import skillm
 from conftest import HomeEnv, _git, write_skill
+from seam import skillm
 from test_cli_standard import last_stderr_object
 from textrun import run_text
 

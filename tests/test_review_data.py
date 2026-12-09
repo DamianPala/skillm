@@ -8,16 +8,17 @@ and sessions come from usage_fixtures or are written inline.
 import json
 import os
 import shutil
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
-from seam import skillm
+
 import usage_fixtures
 from conftest import HomeEnv, write_skill
+from seam import skillm
 
-UTC = timezone.utc
+UTC = UTC
 NOW = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
 
 

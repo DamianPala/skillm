@@ -5,9 +5,9 @@ import json
 from typing import Any
 
 import pytest
-from test_cli_standard import last_stderr_object
 
 from seam import skillm
+from test_cli_standard import last_stderr_object
 
 JSON_COMMANDS = (
     "install",

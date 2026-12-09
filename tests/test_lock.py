@@ -26,15 +26,15 @@ ARMS = {
 
 
 def model_args(**over: Any) -> dict[str, Any]:
-    args: dict[str, Any] = dict(
-        skill_sha256=H1,
-        verdict="warn",
-        prompt_hash=H2,
-        skilljudge_version="0.3.0",
-        arms=ARMS,
-        fingerprint=FP,
-        commit="c0ffee",
-    )
+    args: dict[str, Any] = {
+        "skill_sha256": H1,
+        "verdict": "warn",
+        "prompt_hash": H2,
+        "skilljudge_version": "0.3.0",
+        "arms": ARMS,
+        "fingerprint": FP,
+        "commit": "c0ffee",
+    }
     args.update(over)
     return args
 
@@ -216,9 +216,8 @@ class TestLockFileTrust:
         os.symlink(real, path)
         with pytest.raises(skillm.LockFileError, match="link is refused"):
             skillm.load_lock()
-        with pytest.raises(skillm.LockFileError):
-            with skillm.locked_lock():
-                pass
+        with pytest.raises(skillm.LockFileError), skillm.locked_lock():
+            pass
 
     @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no fifo")
     def test_a_special_file_is_refused_without_blocking_item13(self, bare_home):
@@ -520,7 +519,7 @@ class TestRecords:
         assert skillm.incomplete_is_storable(arms) is storable
 
 
-def model(verdict, sha="s", prompt="p", version="v", confirmed=None, fp="fp"):
+def model(verdict, *, sha="s", prompt="p", version="v", confirmed=None, fp="fp"):
     return skillm.ModelScanRecord(sha, verdict, prompt, version, {}, "t", None, confirmed, fp)
 
 
@@ -647,8 +646,16 @@ class TestSkillHash:
             ("print('[]')", "no usable JSON"),
             ("print(json.dumps({'skill_sha256': 'a'}))", "no usable JSON"),
             ("", "no usable JSON"),
-            ("print(json.dumps({'skill_sha256': 1, 'prompt_hash': 'b', 'version': 'c'}))", "invalid"),
-            ("print(json.dumps({'skill_sha256': 'a', 'prompt_hash': 'b', 'version': 'c'}))", "invalid"),
+            (
+                "print(json.dumps({'skill_sha256': 1, "
+                "'prompt_hash': 'b', 'version': 'c'}))",
+                "invalid",
+            ),
+            (
+                "print(json.dumps({'skill_sha256': 'a', "
+                "'prompt_hash': 'b', 'version': 'c'}))",
+                "invalid",
+            ),
         ],
     )  # fmt: skip
     def test_unusable_output_fails(self, only_stub, tmp_path, body, needle):

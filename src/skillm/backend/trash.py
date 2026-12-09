@@ -3,11 +3,9 @@ import stat
 import subprocess
 from pathlib import Path
 
-from skillm.backend.paths import get_paths
-from skillm.backend.paths import home_short
+from skillm.backend.paths import get_paths, home_short
 from skillm.backend.tools import find_tool
 from skillm.core.output import log
-
 
 # --- Trash and folder names ---
 

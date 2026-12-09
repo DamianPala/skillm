@@ -10,15 +10,17 @@ import json
 import shutil
 import subprocess
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
+
 from conftest import HomeEnv, write_skill
 from test_dashboard import Client, cli, running
 
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="no node to run it")
 
-FAKE_DOM = r"""
+FAKE_DOM = (
+    r"""
 class Text { constructor(t) { this.isText = true; this.text = String(t); } }
 class Node {
   constructor(tag) {
@@ -28,8 +30,10 @@ class Node {
     this.style = { setProperty() {} };
   }
   set textContent(v) { this.children = [new Text(v)]; }
-  get textContent() { return this.children.map((k) => (k.isText ? k.text : k.textContent)).join(''); }
-  append(...kids) {
+"""
+    "  get textContent() { return this.children.map((k) => "
+    "(k.isText ? k.text : k.textContent)).join(''); }\n"
+    r"""  append(...kids) {
     for (const k of kids) {
       const n = typeof k === 'string' ? new Text(k) : k;
       if (!n.isText) n.parent = this;
@@ -53,9 +57,12 @@ class Node {
   get clientWidth() { return this.className.split(' ').includes('skl-line') ? 30 : 0; }
   get scrollWidth() { return visibleLength(this); }
 }
-function walk(n, out = []) { out.push(n); for (const k of n.children || []) if (!k.isText) walk(k, out); return out; }
-function byClass(n, cls) { return walk(n).filter((x) => x.className.split(' ').includes(cls)); }
-function byTag(n, tag) { return walk(n).filter((x) => x.tagName === tag.toUpperCase()); }
+"""
+    "function walk(n, out = []) { out.push(n); for (const k of n.children || []) "
+    "if (!k.isText) walk(k, out); return out; }\n"
+    "function byClass(n, cls) { return walk(n).filter((x) => x.className.split(' ').includes(\n"
+    "  cls)); }\n"
+    r"""function byTag(n, tag) { return walk(n).filter((x) => x.tagName === tag.toUpperCase()); }
 function textOf(n) { return n.textContent; }
 function visibleLength(n) {
   if (n.isText) return n.text.length;
@@ -95,10 +102,13 @@ async function fetch(path) {
   if (!(key in FIXTURE)) throw new Error('no fixture for ' + key);
   return { ok: true, status: 200, json: async () => FIXTURE[key] };
 }
-const tick = async () => { for (let i = 0; i < 30; i++) await new Promise((r) => setTimeout(r, 0)); };
-const tab = (name) => tabs.find((t) => t.dataset.tab === name);
-const app = () => document.getElementById('app');
 """
+    "const tick = async () => { for (let i = 0; i < 30; i++) await new Promise((r) => "
+    "setTimeout(r, 0)); };\n"
+    "const tab = (name) => tabs.find((t) => t.dataset.tab === name);\n"
+    r"""const app = () => document.getElementById('app');
+"""
+)
 
 
 def page_script(client: Client) -> str:
@@ -160,9 +170,11 @@ class TestDescriptionCutAndExpand:
             const row = () => byTag(app(), 'tr').find((r) => textOf(r).includes('wordy'));
             const toggle = () => byTag(row(), 'button').find((b) => b.attrs['aria-expanded']);
             const shown = () => byClass(row(), 'dline').map(textOf).join('|');
-            const before = { text: textOf(row()), line: shown(), expanded: toggle().attrs['aria-expanded'],
-              tag: toggle().tagName, type: toggle().type };
-            toggle().click();
+            const before = { text: textOf(row()), line: shown(),
+              expanded: toggle().attrs['aria-expanded'],
+"""
+            "              tag: toggle().tagName, type: toggle().type };\n"
+            """            toggle().click();
             const after = { text: textOf(row()), expanded: toggle().attrs['aria-expanded'] };
             toggle().click();
             const closed = { text: textOf(row()), expanded: toggle().attrs['aria-expanded'] };
@@ -232,9 +244,14 @@ class TestShelvesTable:
             const grab = () => {
               const table = byTag(box(), 'table')[0];
               return { rows: byTag(table, 'tr').map(cells),
-                warn: byTag(table, 'td').filter((c) => c.className.includes('warnings')).map(textOf),
-                before: walk(app()).indexOf(box()) < walk(app()).indexOf(document.getElementById('table') || document.getElementById('skill-table')),
-                links: byTag(box(), 'a').length, header: byClass(hdr, 'shelves').length };
+"""
+            "                warn: byTag(table, 'td').filter((c) => "
+            "c.className.includes('warnings'))\n"
+            ".map(textOf),\n"
+            "                before: walk(app()).indexOf(box()) < walk(app()).indexOf("
+            "document.getElementById('table') || document.getElementById('skill-table')),\n"
+            """                links: byTag(box(), 'a').length,
+                header: byClass(hdr, 'shelves').length };
             };
             const review = grab();
             tab('skills').click(); await tick();
@@ -267,8 +284,11 @@ class TestShelvesTable:
             """
             const cell = () => byClass(document.getElementById('shelves-box'), 'skl')[0];
             const more = () => byClass(cell(), 'shelf-more')[0];
-            const state = () => ({ text: textOf(cell()), more: textOf(more()), hidden: more().hidden,
-              expanded: more().attrs['aria-expanded'], label: more().attrs['aria-label'],
+"""
+            "            const state = () => ({ text: textOf(cell()), more: textOf(more()), "
+            "hidden: more().hidden,\n"
+            """              expanded: more().attrs['aria-expanded'],
+              label: more().attrs['aria-label'],
               line: byClass(cell(), 'skl-line').length });
             const closed = state();
             more().click();
@@ -305,8 +325,11 @@ class TestShelvesTable:
             const names = () => byTag(document.getElementById('rows'), 'tr')
               .map((r) => textOf(byClass(r, 'name')[0].children[0]));
             const bar = byClass(app(), 'filters')[0];
-            const kids = bar.children.map((k) => k.tagName + ':' + (k.attrs['aria-label'] || textOf(k).slice(0, 20)));
-            const select = byTag(bar, 'select').find((s) => s.attrs['aria-label'] === 'shelf');
+"""
+            "            const kids = bar.children.map((k) => k.tagName + ':' + "
+            "(k.attrs['aria-label'] || textOf(k).slice(0, 20)));\n"
+            """            const select = byTag(bar, 'select').find((s) =>
+              s.attrs['aria-label'] === 'shelf');
             const options = byTag(select, 'option').map((o) => [o.value, textOf(o)]);
             const all = names().length;
             select.value = 'web'; select.fire('change');
@@ -315,7 +338,10 @@ class TestShelvesTable:
             const none = names();
             const selected = byClass(document.getElementById('shelves-box'), 'sel').length;
             select.value = ''; select.fire('change');
-            process.stdout.write(JSON.stringify({ kids, options, all, web, none, selected, back: names().length }));
+"""
+            "            process.stdout.write(JSON.stringify({ kids, options, all, web, none, "
+            "selected, back: names().length }));\n"
+            """
             """,
         )
         order = [k for k in seen["kids"] if k.startswith(("SELECT:shelf", "LABEL"))]
@@ -381,7 +407,7 @@ def listing_line(harness: str, name: str, **extra: Any) -> dict[str, Any]:
 class TestListingLines:
     """One line per harness in the header, from the logs' newest sessions (R24c)."""
 
-    LINES = [
+    LINES: ClassVar[list[dict[str, Any]]] = [
         listing_line(
             "claude",
             "Claude Code",
@@ -560,8 +586,10 @@ class TestSkillsTab:
             const tiers = () => byTag(document.getElementById('skill-rows'), 'tr')
               .map((r) => byClass(r, 'tiers')[0] ? byTag(byClass(r, 'tiers')[0], 'button')
                 .filter((b) => b.attrs['aria-pressed'] === 'true').map(textOf)[0] : 'blocked');
-            const counter = () => textOf(byTag(app(), 'span').find((s) => / of \\d+$/.test(textOf(s))));
-            const heads = byTag(app(), 'th').map(textOf);
+"""
+            "            const counter = () => textOf(byTag(app(), 'span').find((s) => "
+            "/ of \\d+$/.test(textOf(s))));\n"
+            """            const heads = byTag(app(), 'th').map(textOf);
             const first = { names: names(), tiers: tiers(), counter: counter(), heads,
               count: textOf(document.getElementById('c-skills')) };
             byTag(app(), 'th').find((h) => textOf(h).startsWith('Tokens')).children[0].click();
@@ -573,7 +601,9 @@ class TestSkillsTab:
         order = [t for t in first["tiers"] if t != "blocked"]
         assert order == sorted(order, key=["installed", "shelved", "library"].index)
         assert first["tiers"][0] == "installed" and "shelved" in first["tiers"]
-        installed = [n for n, t in zip(first["names"], first["tiers"]) if t == "installed"]
+        installed = [
+            n for n, t in zip(first["names"], first["tiers"], strict=True) if t == "installed"
+        ]
         assert installed == sorted(installed)
         assert first["counter"] == f"{len(first['names'])} of {len(first['names'])}"
         assert first["count"] == str(len(first["names"]))

@@ -1,83 +1,76 @@
 import json
 import os
 import re
-from collections.abc import Iterator
-from collections.abc import Mapping
-from collections.abc import Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
-from dataclasses import field
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from skillm.backend.apply import ACT_LEFTOVER
-from skillm.backend.apply import _rescue_copy
-from skillm.backend.discovery import _skill_priority
-from skillm.backend.discovery import find_all_by_name
-from skillm.backend.discovery import find_skill
-from skillm.backend.discovery import library_repo_name
-from skillm.backend.discovery import skill_repo_name
-from skillm.backend.frontmatter import Skill
-from skillm.backend.frontmatter import safe_folder_name
-from skillm.backend.fsutil import CopyError
-from skillm.backend.fsutil import _atomic_write
-from skillm.backend.fsutil import _same_folder
-from skillm.backend.fsutil import lock_key
-from skillm.backend.library import _install_one
-from skillm.backend.library import keep_own_skill
-from skillm.backend.links import LINK_FAILED
-from skillm.backend.links import LINK_NOT_A_LINK
-from skillm.backend.links import TargetOptions
-from skillm.backend.links import _link_text
-from skillm.backend.links import _log_change
-from skillm.backend.links import resolve_scope
-from skillm.backend.links import uninstall_from_folders
-from skillm.backend.lock import LockFileError
-from skillm.backend.lock import load_lock
-from skillm.backend.paths import get_paths
-from skillm.backend.paths import home_short
-from skillm.backend.review import NOTES_VERSION
-from skillm.backend.review import TIER_INSTALLED
-from skillm.backend.review import TIER_LEFTOVER
-from skillm.backend.review import TIER_LIBRARY
-from skillm.backend.review import TIER_SHELVED
-from skillm.backend.review import _Place
-from skillm.backend.review import _install_places
-from skillm.backend.review import _leftover_places
-from skillm.backend.review import _place_priority
-from skillm.backend.review import _shelf_places
-from skillm.backend.review import find_leftovers
-from skillm.backend.review import read_notes
-from skillm.backend.scan.gate import _finding_lines
-from skillm.backend.scan.gate import _note_lines
-from skillm.backend.scan.gate import result_id
+from skillm.backend.apply import ACT_LEFTOVER, _rescue_copy
+from skillm.backend.discovery import (
+    _skill_priority,
+    find_all_by_name,
+    find_skill,
+    library_repo_name,
+    skill_repo_name,
+)
+from skillm.backend.frontmatter import Skill, safe_folder_name
+from skillm.backend.fsutil import CopyError, _atomic_write, _same_folder, lock_key
+from skillm.backend.library import _install_one, keep_own_skill
+from skillm.backend.links import (
+    LINK_FAILED,
+    LINK_NOT_A_LINK,
+    TargetOptions,
+    _link_text,
+    _log_change,
+    resolve_scope,
+    uninstall_from_folders,
+)
+from skillm.backend.lock import LockFileError, load_lock
+from skillm.backend.paths import get_paths, home_short
+from skillm.backend.review import (
+    NOTES_VERSION,
+    TIER_INSTALLED,
+    TIER_LEFTOVER,
+    TIER_LIBRARY,
+    TIER_SHELVED,
+    _install_places,
+    _leftover_places,
+    _Place,
+    _place_priority,
+    _shelf_places,
+    find_leftovers,
+    read_notes,
+)
+from skillm.backend.scan.gate import _finding_lines, _note_lines, result_id
 from skillm.backend.scan.release import release_vetted_copies
 from skillm.backend.scan.rule import _read_skill_md_below
-from skillm.backend.shelf_state import SHELF_DESCRIPTION_LIMIT
-from skillm.backend.shelf_state import SHELF_FORM_CLAUDE
-from skillm.backend.shelf_state import SHELF_FORM_SHARED
-from skillm.backend.shelf_state import ShelfState
-from skillm.backend.shelf_state import ShelveRequest
-from skillm.backend.shelf_state import _TOPIC_RE
-from skillm.backend.shelf_state import live_entries
-from skillm.backend.shelf_state import load_shelf_state
-from skillm.backend.shelf_state import shelf_description
-from skillm.backend.shelves import _expected_target
-from skillm.backend.shelves import shelve_skill
-from skillm.backend.shelves import unshelve_skill
-from skillm.backend.trash import trash_available
-from skillm.backend.trash import trash_path
+from skillm.backend.shelf_state import (
+    _TOPIC_RE,
+    SHELF_DESCRIPTION_LIMIT,
+    SHELF_FORM_CLAUDE,
+    SHELF_FORM_SHARED,
+    ShelfState,
+    ShelveRequest,
+    live_entries,
+    load_shelf_state,
+    shelf_description,
+)
+from skillm.backend.shelves import _expected_target, shelve_skill, unshelve_skill
+from skillm.backend.trash import trash_available, trash_path
 from skillm.backend.update import _tree_digest
 from skillm.backend.usage.readers import SHELF_PREFIX
-from skillm.core.errors import CliError
-from skillm.core.errors import KIND_CONFLICT
-from skillm.core.errors import KIND_OPERATION_FAILED
-from skillm.core.errors import KIND_SCAN_BLOCKED
-from skillm.core.errors import KIND_SCAN_FLAGGED
-from skillm.core.errors import RunContext
-from skillm.core.errors import run_context
-from skillm.core.errors import set_run_context
-from skillm.core.output import log
-from skillm.core.output import scanner_text
+from skillm.core.errors import (
+    KIND_CONFLICT,
+    KIND_OPERATION_FAILED,
+    KIND_SCAN_BLOCKED,
+    KIND_SCAN_FLAGGED,
+    CliError,
+    RunContext,
+    run_context,
+    set_run_context,
+)
+from skillm.core.output import log, scanner_text
 
 # --- Dashboard ---
 # The page server (R23, R23b) and every change the Review tab can make (R24 to R24h,

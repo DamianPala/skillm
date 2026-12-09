@@ -1,12 +1,10 @@
 import logging
 from pathlib import Path
 
-from skillm.backend.migration import _refuse_unsafe_managed_folders
-from skillm.backend.migration import migrate_old_layout
+from skillm.backend.migration import _refuse_unsafe_managed_folders, migrate_old_layout
 from skillm.backend.paths import set_sources_dir
 from skillm.backend.trash import require_trash
-from skillm.core.errors import refuse_unsupported_dry_run
-from skillm.core.errors import run_context
+from skillm.core.errors import refuse_unsupported_dry_run, run_context
 
 
 def prepare_command(

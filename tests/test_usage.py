@@ -4,15 +4,15 @@ import json
 import os
 import shutil
 from collections.abc import Iterator
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from seam import skillm
+
 import usage_fixtures
 from conftest import HomeEnv
+from seam import skillm
 
-UTC = timezone.utc
 NAMES = ["alpha", "beta", "gamma", "delta", "epsilon"]
 
 
@@ -103,7 +103,7 @@ class TestCodexSessions:
         assert counts["delta"].codex == 0  # only in the injected instructions
 
     def test_catalog_sweep_counts_no_read_but_keeps_a_mention(self, usage_home: HomeEnv) -> None:
-        data, counts = _count(usage_home, NAMES + ["skill-03"])
+        data, counts = _count(usage_home, [*NAMES, "skill-03"])
         assert counts["skill-03"].uses == 0
         assert counts["epsilon"].codex == 1  # the owner's own $epsilon
         assert data.stats.catalog_sweeps == 1

@@ -1,89 +1,82 @@
 from collections.abc import Sequence
 from pathlib import Path
 
-from skillm.backend.apply import ApplyItem
-from skillm.backend.apply import ApplyOptions
-from skillm.backend.apply import build_apply_plan
-from skillm.backend.apply import run_apply
-from skillm.backend.discovery import classify_source
-from skillm.backend.discovery import library_repo_name
-from skillm.backend.doctor import _doctor_text
-from skillm.backend.doctor import doctor_document
-from skillm.backend.doctor import doctor_items
-from skillm.backend.frontmatter import Skill
-from skillm.backend.frontmatter import safe_folder_name
-from skillm.backend.fsutil import CopyError
-from skillm.backend.fsutil import _is_git_name
-from skillm.backend.fsutil import lock_key
-from skillm.backend.library import _add_git
-from skillm.backend.library import _add_local
-from skillm.backend.library import _add_url
-from skillm.backend.library import _drop_clone_extras
-from skillm.backend.library import _failure_error
-from skillm.backend.library import _find_removable
-from skillm.backend.library import _in_use
-from skillm.backend.library import _install_one
-from skillm.backend.library import _removal_roots
-from skillm.backend.library import _repeat_flags
-from skillm.backend.library import _report
-from skillm.backend.library import _uninstall_one
-from skillm.backend.library import skills_in_folder
-from skillm.backend.links import LINK_COPIED
-from skillm.backend.links import LINK_INSTALLED
-from skillm.backend.links import LINK_REMOVED
-from skillm.backend.links import LINK_REPLACED
-from skillm.backend.links import LINK_WOULD_INSTALL
-from skillm.backend.links import LINK_WOULD_REMOVE
-from skillm.backend.links import LINK_WOULD_REPLACE
-from skillm.backend.links import SkillResult
-from skillm.backend.links import TargetOptions
-from skillm.backend.links import _link_lines
-from skillm.backend.links import resolve_scope
-from skillm.backend.links import resolve_skill
-from skillm.backend.lock import LockFileError
-from skillm.backend.lock import load_lock
+from skillm.backend.apply import ApplyItem, ApplyOptions, build_apply_plan, run_apply
+from skillm.backend.discovery import classify_source, library_repo_name
+from skillm.backend.doctor import _doctor_text, doctor_document, doctor_items
+from skillm.backend.frontmatter import Skill, safe_folder_name
+from skillm.backend.fsutil import CopyError, _is_git_name, lock_key
+from skillm.backend.library import (
+    _add_git,
+    _add_local,
+    _add_url,
+    _drop_clone_extras,
+    _failure_error,
+    _find_removable,
+    _in_use,
+    _install_one,
+    _removal_roots,
+    _repeat_flags,
+    _report,
+    _uninstall_one,
+    skills_in_folder,
+)
+from skillm.backend.links import (
+    LINK_COPIED,
+    LINK_INSTALLED,
+    LINK_REMOVED,
+    LINK_REPLACED,
+    LINK_WOULD_INSTALL,
+    LINK_WOULD_REMOVE,
+    LINK_WOULD_REPLACE,
+    SkillResult,
+    TargetOptions,
+    _link_lines,
+    resolve_scope,
+    resolve_skill,
+)
+from skillm.backend.lock import LockFileError, load_lock
 from skillm.backend.lookup import lookup_path
-from skillm.backend.paths import append_action_log
-from skillm.backend.paths import get_paths
-from skillm.backend.reports import _info_text
-from skillm.backend.reports import _installed_text
-from skillm.backend.reports import _skills_text
-from skillm.backend.reports import installed_document
-from skillm.backend.reports import skill_info
-from skillm.backend.reports import skills_document
+from skillm.backend.paths import append_action_log, get_paths
+from skillm.backend.reports import (
+    _info_text,
+    _installed_text,
+    _skills_text,
+    installed_document,
+    skill_info,
+    skills_document,
+)
 from skillm.backend.review import dashboard_document
-from skillm.backend.scan.gate import require_library_yes
-from skillm.backend.scan.gate import result_id
-from skillm.backend.scan.release import _confirm_problem
-from skillm.backend.scan.release import _confirm_report
-from skillm.backend.scan.release import _confirm_store
-from skillm.backend.scan.release import _other_stored_result
-from skillm.backend.scan.release import release_vetted_copies
+from skillm.backend.scan.gate import require_library_yes, result_id
+from skillm.backend.scan.release import (
+    _confirm_problem,
+    _confirm_report,
+    _confirm_store,
+    _other_stored_result,
+    release_vetted_copies,
+)
 from skillm.backend.shelf_state import ShelveRequest
-from skillm.backend.shelves import shelve_skill
-from skillm.backend.shelves import unshelve_skill
-from skillm.backend.trash import require_trash
-from skillm.backend.trash import trash_path
-from skillm.backend.update import SKILL_KEPT
-from skillm.backend.update import _clone_lines
-from skillm.backend.update import _update_failures
-from skillm.backend.update import update_libraries
-from skillm.backend.update import update_targets
-from skillm.backend.usage.progress import Progress
-from skillm.backend.usage.progress import stderr_progress_sink
+from skillm.backend.shelves import shelve_skill, unshelve_skill
+from skillm.backend.trash import require_trash, trash_path
+from skillm.backend.update import (
+    SKILL_KEPT,
+    _clone_lines,
+    _update_failures,
+    update_libraries,
+    update_targets,
+)
+from skillm.backend.usage.progress import Progress, stderr_progress_sink
 from skillm.backend.usage.readers import SHELF_PREFIX
-from skillm.core.errors import CliError
-from skillm.core.errors import EXIT_OK
-from skillm.core.errors import KIND_INVALID_INPUT
-from skillm.core.errors import KIND_ISSUES_FOUND
-from skillm.core.errors import KIND_OPERATION_FAILED
-from skillm.core.errors import KIND_PRECONDITION_FAILED
-from skillm.core.errors import run_context
-from skillm.core.output import emit_result
-from skillm.core.output import fail
-from skillm.core.output import log
-from skillm.core.output import require_yes
-from skillm.core.output import scanner_text
+from skillm.core.errors import (
+    EXIT_OK,
+    KIND_INVALID_INPUT,
+    KIND_ISSUES_FOUND,
+    KIND_OPERATION_FAILED,
+    KIND_PRECONDITION_FAILED,
+    CliError,
+    run_context,
+)
+from skillm.core.output import emit_result, fail, log, require_yes, scanner_text
 
 
 def cmd_install(
@@ -169,7 +162,7 @@ def cmd_add(*, source: str, force: bool) -> int:
     return _add_local(source, force)
 
 
-def cmd_remove(*, name: str) -> int:
+def cmd_remove(*, name: str) -> int:  # noqa: C901  # split next commit
     """Remove a source link or a library clone, refusing while it is in use (R50)."""
     found = None
     if safe_folder_name(name) and not _is_git_name(name):
@@ -257,7 +250,7 @@ def _shelve_repeat_flags(
     return tuple(flags)
 
 
-def cmd_shelve(
+def cmd_shelve(  # noqa: PLR0913  # convert to unpacked values next commit
     *,
     skill: str,
     shelf: str,

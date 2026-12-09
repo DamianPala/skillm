@@ -3,6 +3,7 @@
 import json
 import subprocess
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -141,7 +142,7 @@ class TestRunner:
 
 
 class TestParserRegistry:
-    EXPECTED = {
+    EXPECTED: ClassVar[set[str]] = {
         "path", "list", "info", "install", "uninstall", "confirm", "shelve", "unshelve", "add",
         "remove", "update", "apply", "doctor", "schema", "dashboard",
     }  # fmt: skip
@@ -197,7 +198,7 @@ class TestDroppedCommands:
         assert f"No such command {name!r}" in result.stderr
 
 
-def test_D112_bash_completion(bare_home):
+def test_d112_bash_completion(bare_home):
     env = dict(bare_home.env, COMP_WORDS="skillm li", COMP_CWORD="1")
     completed = subprocess.run(
         bare_home.argv(),

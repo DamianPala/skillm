@@ -3,41 +3,32 @@ import shlex
 from dataclasses import replace
 from pathlib import Path
 
-from skillm.backend.discovery import _scan_all_raw
-from skillm.backend.discovery import _skill_priority
-from skillm.backend.discovery import find_all_by_name
-from skillm.backend.discovery import find_skill
-from skillm.backend.discovery import library_repo_name
-from skillm.backend.discovery import skill_repo_name
-from skillm.backend.frontmatter import SOURCE_PROJECT
-from skillm.backend.frontmatter import Skill
-from skillm.backend.frontmatter import safe_folder_name
-from skillm.backend.fsutil import CopyError
-from skillm.backend.fsutil import _is_git_name
-from skillm.backend.fsutil import _real
-from skillm.backend.fsutil import _same_folder
-from skillm.backend.fsutil import lock_key
+from skillm.backend.discovery import (
+    _scan_all_raw,
+    _skill_priority,
+    find_all_by_name,
+    find_skill,
+    library_repo_name,
+    skill_repo_name,
+)
+from skillm.backend.frontmatter import SOURCE_PROJECT, Skill, safe_folder_name
+from skillm.backend.fsutil import CopyError, _is_git_name, _real, _same_folder, lock_key
 from skillm.backend.links import find_project_root
-from skillm.backend.lock import LockFileError
-from skillm.backend.lock import ModelScanRecord
-from skillm.backend.lock import load_lock
-from skillm.backend.lock import model_scan_cleared
-from skillm.backend.paths import IGNORED_DIRS
-from skillm.backend.paths import get_paths
-from skillm.backend.scan.gate import _finding_lines
-from skillm.backend.scan.gate import result_id
-from skillm.backend.shelf_state import ShelfState
-from skillm.backend.shelf_state import load_shelf_state
-from skillm.backend.vetted import check_vetted_copy
-from skillm.backend.vetted import vetted_path
-from skillm.core.errors import CliError
-from skillm.core.errors import KIND_NOT_FOUND
-from skillm.core.errors import KIND_NOT_INSTALLED
-from skillm.core.errors import KIND_OPERATION_FAILED
-from skillm.core.errors import KIND_SCAN_BLOCKED
-from skillm.core.errors import KIND_SCAN_FLAGGED
-from skillm.core.errors import KIND_VETTED_CHANGED
-from skillm.core.errors import KIND_VETTED_MISSING
+from skillm.backend.lock import LockFileError, ModelScanRecord, load_lock, model_scan_cleared
+from skillm.backend.paths import IGNORED_DIRS, get_paths
+from skillm.backend.scan.gate import _finding_lines, result_id
+from skillm.backend.shelf_state import ShelfState, load_shelf_state
+from skillm.backend.vetted import check_vetted_copy, vetted_path
+from skillm.core.errors import (
+    KIND_NOT_FOUND,
+    KIND_NOT_INSTALLED,
+    KIND_OPERATION_FAILED,
+    KIND_SCAN_BLOCKED,
+    KIND_SCAN_FLAGGED,
+    KIND_VETTED_CHANGED,
+    KIND_VETTED_MISSING,
+    CliError,
+)
 from skillm.core.output import scanner_text
 
 # --- Reports: path, list, info, doctor ---

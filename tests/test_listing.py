@@ -12,8 +12,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from seam import skillm
+
 from conftest import HomeEnv, _zstd_compress, write_skill
+from seam import skillm
 from test_dashboard import Client, cli, running
 
 

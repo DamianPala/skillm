@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+
 import seam
 from conftest import HomeEnv
 from test_dashboard import Client, cli, running

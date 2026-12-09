@@ -1,49 +1,47 @@
 import json
 import os
 import stat
-from collections.abc import Mapping
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from skillm.backend.discovery import _clone_of
-from skillm.backend.discovery import _group_by_name
-from skillm.backend.discovery import _scan_all_raw
-from skillm.backend.discovery import find_skill
-from skillm.backend.discovery import managed_folder_problems
-from skillm.backend.discovery import scan_tree
-from skillm.backend.discovery import skill_repo_name
+from skillm.backend.discovery import (
+    _clone_of,
+    _group_by_name,
+    _scan_all_raw,
+    find_skill,
+    managed_folder_problems,
+    scan_tree,
+    skill_repo_name,
+)
 from skillm.backend.frontmatter import Skill
-from skillm.backend.fsutil import CopyError
-from skillm.backend.fsutil import _Dir
-from skillm.backend.fsutil import _real
+from skillm.backend.fsutil import CopyError, _Dir, _real
 from skillm.backend.links import _is_link
 from skillm.backend.lock import LockEntry
-from skillm.backend.lookup import _PICKED_NOTE
-from skillm.backend.lookup import _clone_link_fix
-from skillm.backend.lookup import _folder_entries
-from skillm.backend.lookup import _plain_name
-from skillm.backend.lookup import _scope_folders
-from skillm.backend.lookup import _shelved_fix
-from skillm.backend.paths import get_paths
-from skillm.backend.paths import home_short
-from skillm.backend.reports import _ReportContext
-from skillm.backend.reports import _report_context
-from skillm.backend.reports import _short
+from skillm.backend.lookup import (
+    _PICKED_NOTE,
+    _clone_link_fix,
+    _folder_entries,
+    _plain_name,
+    _scope_folders,
+    _shelved_fix,
+)
+from skillm.backend.paths import get_paths, home_short
+from skillm.backend.reports import _report_context, _ReportContext, _short
 from skillm.backend.review import find_leftovers
 from skillm.backend.scan.gate import render_command
 from skillm.backend.scan.rule import _clip
-from skillm.backend.shelf_state import SHELF_DESCRIPTION_LIMIT
-from skillm.backend.shelf_state import SHELF_FORM_CLAUDE
-from skillm.backend.shelf_state import SHELF_FORM_SHARED
-from skillm.backend.shelf_state import ShelfState
-from skillm.backend.shelf_state import live_entries
-from skillm.backend.shelf_state import shelf_description
+from skillm.backend.shelf_state import (
+    SHELF_DESCRIPTION_LIMIT,
+    SHELF_FORM_CLAUDE,
+    SHELF_FORM_SHARED,
+    ShelfState,
+    live_entries,
+    shelf_description,
+)
 from skillm.backend.usage.readers import SHELF_PREFIX
-from skillm.backend.vetted import _open_vetted_root
-from skillm.backend.vetted import check_vetted_copy
-from skillm.backend.vetted import vetted_path
+from skillm.backend.vetted import _open_vetted_root, check_vetted_copy, vetted_path
 
 # doctor (R22, R22a, R32a, R44)
 

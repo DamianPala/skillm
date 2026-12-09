@@ -108,7 +108,7 @@ def build_claude_transcripts(home: Path) -> None:
     )
 
 
-def build_codex_sessions(home: Path, compress) -> None:  # noqa: ANN001
+def build_codex_sessions(home: Path, compress) -> None:
     """Plain and compressed sessions, a catalog sweep and a ten-skill session."""
     day = home / ".codex" / "sessions" / "2026" / "12" / "05"
     day.mkdir(parents=True, exist_ok=True)

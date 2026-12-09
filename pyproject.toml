@@ -28,3 +28,20 @@ dev = ["pytest==9.2.0", "pytest-xdist==3.8.0", "pyright==1.1.414"]
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "N", "UP", "B", "C4", "SIM", "RUF", "C90", "PLR0913", "PLR0917"]
+preview = true
+explicit-preview-rules = true
+mccabe.max-complexity = 8
+pylint.max-args = 8
+pylint.max-positional-args = 5
+
+[tool.ruff.lint.isort]
+force-single-line = false
+known-first-party = ["skillm"]

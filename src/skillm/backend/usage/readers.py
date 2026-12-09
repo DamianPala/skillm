@@ -4,27 +4,16 @@ import os
 import re
 import stat
 import subprocess
-from collections.abc import Callable
-from collections.abc import Generator
-from collections.abc import Iterable
-from collections.abc import Iterator
-from collections.abc import Mapping
-from collections.abc import Sequence
-from dataclasses import dataclass
-from dataclasses import field
-from datetime import datetime
-from datetime import timezone
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
-from typing import Self
+from typing import Any, Self
 
-from skillm.backend.discovery import idle_tokens
-from skillm.backend.discovery import library_chain_problem
+from skillm.backend.discovery import idle_tokens, library_chain_problem
 from skillm.backend.frontmatter import Skill
 from skillm.backend.fsutil import _atomic_write
-from skillm.backend.paths import CHARS_PER_TOKEN
-from skillm.backend.paths import Paths
-from skillm.backend.paths import get_paths
+from skillm.backend.paths import CHARS_PER_TOKEN, Paths, get_paths
 from skillm.backend.tools import find_tool
 from skillm.backend.usage.progress import Progress
 from skillm.core.output import log
@@ -132,7 +121,7 @@ class SkillUsage:
 
 
 def _aware(when: datetime) -> datetime:
-    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+    return when if when.tzinfo else when.replace(tzinfo=UTC)
 
 
 def _parse_time(value: object) -> datetime | None:
@@ -220,7 +209,7 @@ class _SessionFile:
     @property
     def modified(self) -> datetime:
         """The time a line without a timestamp gets: the file's modification time."""
-        return datetime.fromtimestamp(self.mtime_ns / 1e9, tz=timezone.utc)
+        return datetime.fromtimestamp(self.mtime_ns / 1e9, tz=UTC)
 
     @property
     def key(self) -> str:
@@ -453,19 +442,19 @@ def _read_claude_transcript(path: Path, modified: datetime) -> _FileRead | None:
     parsed until a session id is found, the rest only when `_claude_wanted` says so.
     """
     found: dict[str, datetime] = {}
-    session = ""
+    session = [""]
     stats = UsageStats()
     wanted = _claude_wanted if USAGE_LINE_FILTER else None
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
-            for obj in _json_objects(handle, stats, wanted, lambda: not session):
-                session = session or _claude_session_id(obj)
+            for obj in _json_objects(handle, stats, wanted, lambda: not session[0]):
+                session[0] = session[0] or _claude_session_id(obj)
                 when = _line_time(obj, modified)
                 for name in _claude_line_names(obj):
                     _note(found, name, when)
     except OSError:
         return None
-    return _FileRead(session or path.stem, list(found.items()), stats.bad_lines)
+    return _FileRead(session[0] or path.stem, list(found.items()), stats.bad_lines)
 
 
 def iter_claude_uses(
@@ -487,14 +476,14 @@ def iter_claude_uses(
 # Codex sessions
 
 
-def _zstd_module():  # noqa: ANN202 - the module only exists on Python 3.14+
+def _zstd_module():
     try:
         return importlib.import_module("compression.zstd")
     except ImportError:
         return None
 
 
-def _zstd_module_lines(zstd, path: Path) -> Iterator[str]:  # noqa: ANN001
+def _zstd_module_lines(zstd, path: Path) -> Iterator[str]:
     with zstd.open(path, "rt", encoding="utf-8", errors="replace") as handle:
         try:
             yield from handle

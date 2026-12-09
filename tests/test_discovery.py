@@ -7,8 +7,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from conftest import HomeEnv, write_skill
 
+from conftest import HomeEnv, write_skill
 from seam import skillm
 
 
@@ -180,8 +180,19 @@ def _local_repo(tmp: Path) -> Path:
     subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
     subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@e.invalid"]
-        + ["-C", str(repo), "commit", "-q", "-m", "i"],
+        [
+            "git",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@e.invalid",
+            "-C",
+            str(repo),
+            "commit",
+            "-q",
+            "-m",
+            "i",
+        ],
         check=True,
     )
     return repo
@@ -664,7 +675,7 @@ class TestMigration:
         assert not list(shared.glob(".*skillm-tmp"))
 
     def test_relative_shelf_link_resolves_from_the_old_shelf(self, bare_home: HomeEnv):
-        old_lib, old_shelf = _old_layout(bare_home)
+        _, old_shelf = _old_layout(bare_home)
         (old_shelf / "rel").symlink_to("../_library/lib/delta")
         assert skillm.migrate_old_layout() == 0
         moved = bare_home.skillm_dir / "shelf" / "rel"

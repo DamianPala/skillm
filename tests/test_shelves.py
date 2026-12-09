@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from seam import skillm
 from conftest import HomeEnv, write_skill
+from seam import skillm
 from test_cli_standard import conforms, last_stderr_object
 from textrun import run_text
 
@@ -670,7 +670,7 @@ class TestInterrupted:
         assert result.kind == skillm.KIND_OPERATION_FAILED
         assert "again" in (result.hint or "")
         assert len(seen) == fail_on
-        for f, was in zip(files, old):
+        for f, was in zip(files, old, strict=True):
             text = f.read_text()
             assert text == was or "alpha" in text  # whole old or whole new
             assert text.startswith("---\n") and text.endswith("\n")

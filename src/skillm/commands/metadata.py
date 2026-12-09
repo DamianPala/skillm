@@ -1,11 +1,7 @@
 from skillm.backend.apply import DECISION_TIERS
 from skillm.backend.reports import CLONE_LINK
-from skillm.backend.review import TIER_INSTALLED
-from skillm.backend.review import TIER_LIBRARY
-from skillm.backend.review import TIER_SHELVED
-from skillm.core.errors import CommandMeta
-from skillm.core.errors import TEXT_FORMAT_DEFAULTS
-from skillm.core.errors import register_command_meta
+from skillm.backend.review import TIER_INSTALLED, TIER_LIBRARY, TIER_SHELVED
+from skillm.core.errors import TEXT_FORMAT_DEFAULTS, CommandMeta, register_command_meta
 
 # --- CLI standard layer: command table ---
 # One register_command_meta call per command. A slice that rewrites a command to

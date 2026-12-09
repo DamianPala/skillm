@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from seam import skillm
 from conftest import HomeEnv
+from seam import skillm
 
 
 class TestGitIsFoundInAbsolutePathEntriesOnly:

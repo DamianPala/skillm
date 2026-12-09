@@ -14,10 +14,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import HomeEnv, _git, write_skill
-from test_cli_standard import conforms, last_stderr_object
 
+from conftest import HomeEnv, _git, write_skill
 from seam import skillm
+from test_cli_standard import conforms, last_stderr_object
 
 ESC = "\x1b"
 

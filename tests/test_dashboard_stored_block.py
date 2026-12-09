@@ -12,6 +12,7 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+
 from conftest import HomeEnv
 from test_dashboard import Client, running
 from test_dashboard_tabs import click, row_of

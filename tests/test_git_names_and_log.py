@@ -3,8 +3,9 @@
 import json
 
 import pytest
-from seam import skillm
+
 from conftest import HomeEnv, write_skill
+from seam import skillm
 
 GIT_SPELLINGS = [".git", ".git.", "git~1", "GIT~1", ".g\u200bit", "g\u200bit~1"]
 

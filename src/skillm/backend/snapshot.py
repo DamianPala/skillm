@@ -3,33 +3,30 @@ import re
 import stat
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass
-from dataclasses import field
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from skillm.backend.fsutil import COPY_MAX_BYTES
-from skillm.backend.fsutil import COPY_MAX_DEPTH
-from skillm.backend.fsutil import COPY_MAX_ENTRIES
-from skillm.backend.fsutil import COPY_MAX_FILES
-from skillm.backend.fsutil import COPY_MAX_PATH
-from skillm.backend.fsutil import CopyError
-from skillm.backend.fsutil import _CHUNK
-from skillm.backend.fsutil import _Dir
-from skillm.backend.fsutil import _LINK_HOPS
-from skillm.backend.fsutil import _LINK_TEXT_MAX
-from skillm.backend.fsutil import _O_BINARY
-from skillm.backend.fsutil import _O_NOFOLLOW
-from skillm.backend.fsutil import _is_git_name
-from skillm.backend.fsutil import _portable_problem
-from skillm.backend.fsutil import _remove_tree
-from skillm.backend.fsutil import _write_all
-from skillm.backend.git import _BAD_CONFIG_KEYS
-from skillm.backend.git import _Deadline
-from skillm.backend.git import _git_out
-from skillm.backend.git import _git_popen
+from skillm.backend.fsutil import (
+    _CHUNK,
+    _LINK_HOPS,
+    _LINK_TEXT_MAX,
+    _O_BINARY,
+    _O_NOFOLLOW,
+    COPY_MAX_BYTES,
+    COPY_MAX_DEPTH,
+    COPY_MAX_ENTRIES,
+    COPY_MAX_FILES,
+    COPY_MAX_PATH,
+    CopyError,
+    _Dir,
+    _is_git_name,
+    _portable_problem,
+    _remove_tree,
+    _write_all,
+)
+from skillm.backend.git import _BAD_CONFIG_KEYS, _Deadline, _git_out, _git_popen
 from skillm.backend.paths import get_paths
 from skillm.backend.tools import _kill
-
 
 # Scanned copy (R34, R10f, R10g)
 

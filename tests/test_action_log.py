@@ -2,7 +2,7 @@
 
 import json
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from seam import skillm
 
@@ -13,7 +13,7 @@ def _lines(path):
 
 class TestAppendActionLog:
     def test_writes_one_json_line_with_the_fields(self, bare_home):
-        when = datetime(2026, 12, 5, 12, 30, 0, tzinfo=timezone.utc)
+        when = datetime(2026, 12, 5, 12, 30, 0, tzinfo=UTC)
         skillm.append_action_log(
             "install",
             "alpha",
@@ -48,7 +48,7 @@ class TestAppendActionLog:
     def test_default_time_is_utc_now(self, bare_home):
         skillm.append_action_log("install", "a", "f", "t")
         stamp = _lines(skillm.get_paths().action_log)[0]["time"]
-        assert datetime.fromisoformat(stamp).utcoffset() == timezone.utc.utcoffset(None)
+        assert datetime.fromisoformat(stamp).utcoffset() == UTC.utcoffset(None)
 
     def test_non_ascii_names_survive(self, bare_home):
         skillm.append_action_log("install", "zażółć", "f", "t")

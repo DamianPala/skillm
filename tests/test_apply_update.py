@@ -17,10 +17,9 @@ from unittest import mock
 import pytest
 
 import seam
-from seam import skillm
 from conftest import HomeEnv, _git, write_skill
+from seam import skillm
 from test_cli_standard import conforms, last_stderr_object
-from textrun import run_text
 from test_scan_gate import (
     Gate,
     action_log,
@@ -29,6 +28,7 @@ from test_scan_gate import (
     nothing_installed,
     vetted_of,
 )
+from textrun import run_text
 
 IN = "installed"
 SH = "shelved"
@@ -875,7 +875,7 @@ class TestUpdateRules:
         up.change({"delta/SKILL.md": skill_text("delta")})
         head, before = up.head(), snapshot(home)
         monkeypatch.setattr(skillm, "fetch_git_update", lambda c: (False, "no route"))
-        code, out, err = run_update(capsys, "lib", "--yes")
+        code, _, err = run_update(capsys, "lib", "--yes")
         assert code == 1
         assert "lib" in err and "no route" in err
         assert up.head() == head

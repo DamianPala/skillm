@@ -1,59 +1,54 @@
 import os
-from dataclasses import dataclass
-from dataclasses import field
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from skillm.backend.discovery import _clone_of
-from skillm.backend.discovery import find_all_by_name
-from skillm.backend.discovery import find_skill
-from skillm.backend.discovery import library_repo_name
+from skillm.backend.discovery import _clone_of, find_all_by_name, find_skill, library_repo_name
 from skillm.backend.frontmatter import Skill
-from skillm.backend.fsutil import CopyError
-from skillm.backend.fsutil import _below
-from skillm.backend.fsutil import _real
-from skillm.backend.fsutil import _same_folder
-from skillm.backend.links import LINK_NOT_A_LINK
-from skillm.backend.links import LinkResult
-from skillm.backend.links import SkillResult
-from skillm.backend.links import _LINK_FAILURE_KINDS
-from skillm.backend.links import _is_link
-from skillm.backend.links import _link_lines
-from skillm.backend.links import _log_change
-from skillm.backend.links import install_into_folders
-from skillm.backend.links import resolve_scope
-from skillm.backend.links import resolve_skill
-from skillm.backend.links import uninstall_from_folders
-from skillm.backend.paths import get_paths
-from skillm.backend.paths import home_short
-from skillm.backend.scan.gate import prepare_outcome
-from skillm.backend.scan.gate import require_library_yes
-from skillm.backend.scan.gate import scan_preview
+from skillm.backend.fsutil import CopyError, _below, _real, _same_folder
+from skillm.backend.links import (
+    _LINK_FAILURE_KINDS,
+    LINK_NOT_A_LINK,
+    LinkResult,
+    SkillResult,
+    _is_link,
+    _link_lines,
+    _log_change,
+    install_into_folders,
+    resolve_scope,
+    resolve_skill,
+    uninstall_from_folders,
+)
+from skillm.backend.paths import get_paths, home_short
+from skillm.backend.scan.gate import prepare_outcome, require_library_yes, scan_preview
 from skillm.backend.scan.release import release_vetted_copies
-from skillm.backend.shelf_state import SHELF_DESCRIPTION_LIMIT
-from skillm.backend.shelf_state import ShelfEntry
-from skillm.backend.shelf_state import ShelfFile
-from skillm.backend.shelf_state import ShelfState
-from skillm.backend.shelf_state import ShelveRequest
-from skillm.backend.shelf_state import _SHELF_ACTIVE_CHARS
-from skillm.backend.shelf_state import _SHELF_SKILL_NAME_RE
-from skillm.backend.shelf_state import _TOPIC_RE
-from skillm.backend.shelf_state import _shelf_install_folders
-from skillm.backend.shelf_state import _single_line
-from skillm.backend.shelf_state import check_shelf_sizes
-from skillm.backend.shelf_state import live_entries
-from skillm.backend.shelf_state import load_shelf_state
-from skillm.backend.shelf_state import render_shelf
-from skillm.backend.shelf_state import save_shelf_state
-from skillm.backend.shelf_state import write_shelves
+from skillm.backend.shelf_state import (
+    _SHELF_ACTIVE_CHARS,
+    _SHELF_SKILL_NAME_RE,
+    _TOPIC_RE,
+    SHELF_DESCRIPTION_LIMIT,
+    ShelfEntry,
+    ShelfFile,
+    ShelfState,
+    ShelveRequest,
+    _shelf_install_folders,
+    _single_line,
+    check_shelf_sizes,
+    live_entries,
+    load_shelf_state,
+    render_shelf,
+    save_shelf_state,
+    write_shelves,
+)
 from skillm.backend.usage.readers import SHELF_PREFIX
 from skillm.backend.vetted import vetted_path
-from skillm.core.errors import CliError
-from skillm.core.errors import KIND_CONFLICT
-from skillm.core.errors import KIND_INVALID_INPUT
-from skillm.core.errors import KIND_NOT_FOUND
-from skillm.core.errors import KIND_OPERATION_FAILED
-from skillm.core.output import _CONTROL_CHARS
-from skillm.core.output import log
+from skillm.core.errors import (
+    KIND_CONFLICT,
+    KIND_INVALID_INPUT,
+    KIND_NOT_FOUND,
+    KIND_OPERATION_FAILED,
+    CliError,
+)
+from skillm.core.output import _CONTROL_CHARS, log
 
 
 @dataclass
@@ -384,7 +379,7 @@ def _plan_shelve(
     )
 
 
-def shelve_skill(req: ShelveRequest, *, dry_run: bool = False) -> ShelfChange | CliError:
+def shelve_skill(req: ShelveRequest, *, dry_run: bool = False) -> ShelfChange | CliError:  # noqa: C901  # split next commit
     """Put one skill on a topic shelf (R11, R11a to R11e, R14, R37, R38)."""
     checked = _checked_request(req)
     if isinstance(checked, CliError):

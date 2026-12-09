@@ -5,33 +5,29 @@ import re
 import shutil
 import sqlite3
 import tempfile
-from collections.abc import Callable
-from collections.abc import Mapping
-from collections.abc import Sequence
-from contextlib import closing
-from dataclasses import dataclass
-from dataclasses import replace
-from datetime import datetime
-from datetime import timezone
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import closing, suppress
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from skillm.backend.paths import CHARS_PER_TOKEN
-from skillm.backend.paths import get_paths
-from skillm.backend.review import TIER_INSTALLED
-from skillm.backend.review import read_untrusted_json
-from skillm.backend.usage.readers import CC_SESSION_ID_KEY
-from skillm.backend.usage.readers import CODEX_SESSION_GLOBS
-from skillm.backend.usage.readers import CX_CONTENT_KEY
-from skillm.backend.usage.readers import CX_PAYLOAD_KEY
-from skillm.backend.usage.readers import CX_TEXT_KEY
-from skillm.backend.usage.readers import EVENT_TIME_KEY
-from skillm.backend.usage.readers import SHELF_PREFIX
-from skillm.backend.usage.readers import _SessionFile
-from skillm.backend.usage.readers import _codex_lines
-from skillm.backend.usage.readers import _parse_time
-from skillm.backend.usage.readers import _session_files
+from skillm.backend.paths import CHARS_PER_TOKEN, get_paths
+from skillm.backend.review import TIER_INSTALLED, read_untrusted_json
+from skillm.backend.usage.readers import (
+    CC_SESSION_ID_KEY,
+    CODEX_SESSION_GLOBS,
+    CX_CONTENT_KEY,
+    CX_PAYLOAD_KEY,
+    CX_TEXT_KEY,
+    EVENT_TIME_KEY,
+    SHELF_PREFIX,
+    _codex_lines,
+    _parse_time,
+    _session_files,
+    _SessionFile,
+)
 
 # --- Skill listings (R24c, R28) ---
 # What each harness loads of the owner's skills, read from the listing text it logged
@@ -90,7 +86,9 @@ def _split_entries(text: str, entry_re: re.Pattern[str]) -> tuple[list[ListingEn
     if not starts:
         return [], len(text)
     ends = [m.start() for m in starts[1:]] + [len(text)]
-    entries = [ListingEntry(m.group("name"), end - m.start()) for m, end in zip(starts, ends)]
+    entries = [
+        ListingEntry(m.group("name"), end - m.start()) for m, end in zip(starts, ends, strict=True)
+    ]
     return entries, starts[0].start()
 
 
@@ -219,10 +217,9 @@ def _antigravity_newest_row(path: Path) -> tuple[Any, ...] | None:
     with tempfile.TemporaryDirectory(prefix="skillm-antigravity-") as work:
         copy = Path(work) / path.name
         wal = path.with_name(path.name + "-wal")
-        try:  # the log first: a checkpoint between the two copies then only repeats it
+        # Copy the log first: a checkpoint between copies then only repeats it.
+        with suppress(FileNotFoundError):
             shutil.copyfile(wal, copy.with_name(copy.name + "-wal"))
-        except FileNotFoundError:
-            pass  # no log, or the app folded it into the database and removed it
         shutil.copyfile(path, copy)
         connection = sqlite3.connect(f"file:{quote(str(copy))}?mode=ro", uri=True)
         try:
@@ -259,7 +256,7 @@ def _read_antigravity_copy(path: Path) -> LoggedListing | None:
     entries, _ = _split_entries(_antigravity_list(data), _AG_ENTRY_RE)
     if not entries:
         return None
-    modified = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+    modified = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
     return LoggedListing(entries, len(AG_LISTING_MARKER) + 1, path.stem, modified)
 
 
