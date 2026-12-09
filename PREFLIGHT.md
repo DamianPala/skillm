@@ -109,7 +109,7 @@ Decisions: name skillm · licence MIT · history filter-repo · maturity experim
 | B11 | PASS | wheel and sdist listed; LICENSE inside, no tests or notes |
 | B12 | PASS | command table matches skillm schema |
 | B13 | PASS | carried from be26547 |
-| B14 | DEFERRED after the owner's upload (agent runs it after the tag push) |  |
+| B14 | PASS | installed from the public tag, release page and links live |
 | B15 | PASS | carried from be26547 |
 | B16 | PASS | contributor checks in AGENTS.md ran green on the candidate |
 | L01 | PASS | help on 14 commands exit 0; --bogus exit 2 with hint |
@@ -120,5 +120,5 @@ Decisions: name skillm · licence MIT · history filter-repo · maturity experim
 | L09 | PASS | carried from be26547 |
 | L10 | N/A no registry upload | carried from be26547 |
 | L11 | N/A no publish job | carried from be26547 |
-| L12 | DEFERRED after the owner's upload (agent runs it after the tag push) |  |
+| L12 | PASS | uv tool install from git tag v0.2.0, primary task ok |
 | L21 | FINDINGS 1 resolved | git missing gives one clear message |
