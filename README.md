@@ -122,7 +122,6 @@ See [the reference manual](docs/reference.md#dashboard-and-usage-tracking) for s
 - **Shelves work in global scope only**: topic shelves are generated per machine for global scope, not per `--project`.
 - **Instruction-file shortcuts need an app that reads them**: apps without instruction files (such as Claude Desktop or ChatGPT desktop) cannot use `$skill-name` under [For agents](#for-agents).
 - **No whole-library scan**: `skillm` scans third-party skills only when you install, shelve, or update them, never across the whole library at once.
-- **`add` and `remove` print text under `--json`**: both commands output plain text even when `--json` is passed (see [Output and exit codes](docs/reference.md#output-and-exit-codes)).
 
 ## Docs
 

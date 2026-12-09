@@ -151,12 +151,11 @@ Sometimes `--go` removes a real folder with no source repository behind it (a co
 
 Most commands print human-readable text at a terminal and JSON when stdout is not a terminal.
 Pass `--json` to request JSON output at a terminal.
-Four commands behave differently:
+Three commands behave differently:
 
 - **`path`**: prints one folder path on TTY and non-TTY stdout, and returns a JSON object when `--json` is passed.
 - **`dashboard`**: serves the web page and prints its address on TTY and non-TTY stdout, and prints Review JSON only when `--json` is passed.
 - **`schema`**: always prints JSON, even at a terminal.
-- **`add` and `remove`**: currently print plain text even under `--json`.
 
 Mutation results include a boolean `changed`. A successful `--dry-run` returns `changed: false`, a `targets` array and `requires_confirmation`, which says whether execution without `--yes` would stop for confirmation.
 
@@ -167,6 +166,18 @@ Mutation results include a boolean `changed`. A successful `--dry-run` returns `
 - **`unshelve`** lists the shelf entry, its link and any vetted copies that would be released.
 - **`update`** lists clones to move and the skills named by the confirmation gate.
 - **`apply --go`** lists the planned changes and any library confirmation targets.
+- **`add`** lists the path of the source link or library folder it would create or replace.
+- **`remove`** lists the path it would send to trash, the vetted copy paths it would remove, and the lock keys it would drop.
+
+`add --json` reports the original `source`, its `kind` (`local`, `git`, or `url`), the `entry` (name and absolute path), and the `skills` found after execution.
+When `--force` replaces an entry, `replaced` gives its name and path.
+The preview omits `skills` and performs no network or DNS requests.
+Adding an existing entry without `--force` fails.
+
+`remove --json` reports the `entry` (name and absolute path), `trashed` paths, `vetted_copies` paths, and `lock_entries` keys.
+In a preview these fields describe the planned removal.
+If an installed or shelved skill blocks removal, both modes exit with code `1` and list the skills under `error.context.skills_in_use`.
+Both commands report `requires_confirmation: false` on successful previews.
 
 When stdout gets JSON (`--json`, or a JSON default with stdout not a terminal) or stderr is not a terminal, errors are written as one JSON object on the last line of stderr.
 
