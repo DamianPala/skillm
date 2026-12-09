@@ -697,7 +697,7 @@ class TestReinstall:
         ):
             assert served.post("/api/reinstall", body)[0] == 400, body
 
-    def test_the_function_runs_without_argparse_and_only_with_the_clicks_yes(
+    def test_reinstall_vetted_copy_requires_click_yes(
         self, spec_home: HomeEnv, gate: Gate
     ) -> None:
         vetted_row(spec_home, "zeta")

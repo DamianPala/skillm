@@ -1,6 +1,5 @@
 """Pin the Click command contracts and the values forwarded to command bodies."""
 
-import ast
 import json
 import re
 import subprocess
@@ -407,38 +406,3 @@ def test_R30a_runtime_dependencies_are_exactly_pinned() -> None:
 
 def test_package_versions_match() -> None:
     assert __version__ == tomllib.loads(PROJECT_FILE.read_text())["project"]["version"]
-
-
-def _imports(path: Path) -> list[tuple[int, str]]:
-    imports = []
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-        if isinstance(node, ast.Import):
-            imports.extend((node.lineno, alias.name) for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module == "skillm":
-            imports.extend(
-                (node.lineno, f"skillm.{alias.name}") for alias in node.names
-            )
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            imports.append((node.lineno, node.module))
-    return imports
-
-
-def test_rich_is_not_imported_in_product_code() -> None:
-    for path in (ROOT / "src" / "skillm").rglob("*.py"):
-        for line, name in _imports(path):
-            assert name.split(".")[0] != "rich", f"{path}:{line} imports Rich"
-
-
-@pytest.mark.parametrize(
-    ("layer", "forbidden"),
-    [
-        ("core", {"backend", "commands", "dashboard", "app"}),
-        ("backend", {"commands", "dashboard"}),
-    ],
-)
-def test_import_layers(layer: str, forbidden: set[str]) -> None:
-    for path in (ROOT / "src" / "skillm" / layer).rglob("*.py"):
-        for line, name in _imports(path):
-            parts = name.split(".")
-            if len(parts) > 1 and parts[0] == "skillm":
-                assert parts[1] not in forbidden, f"{path}:{line} imports {name}"

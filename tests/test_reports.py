@@ -259,7 +259,7 @@ class TestPathFinds:
         assert [s.source for s in candidates] == ["library"]
         assert vetted.is_dir()
 
-    def test_lookup_path_needs_no_argparse(self, spec_home):
+    def test_lookup_path_finds_own_skill_directly(self, spec_home):
         found = skillm.lookup_path("alpha")
         assert not isinstance(found, skillm.CliError)
         skill, folder = found
@@ -557,7 +557,7 @@ class TestListJson:
         _, doc = run_json(spec_home, "list", "nothing-matches")
         assert doc["skills"] == []
 
-    def test_functions_need_no_argparse(self, spec_home):
+    def test_skill_documents_build_without_cli_dispatch(self, spec_home):
         doc = skillm.skills_document("gamma")
         assert [r["name"] for r in doc["skills"]] == ["gamma"]  # type: ignore[index]
         assert skillm.installed_document()["project_root"] is None
@@ -821,7 +821,7 @@ class TestInfo:
         out = self._text(capsys, "beta")
         assert "Also available (1):" in out and "--from lib" in out
 
-    def test_skill_info_needs_no_argparse(self, spec_home):
+    def test_skill_info_builds_document_without_cli_dispatch(self, spec_home):
         doc = skillm.skill_info("alpha")
         assert not isinstance(doc, skillm.CliError)
         assert doc["name"] == "alpha"
@@ -892,7 +892,7 @@ class TestDoctorBasics:
         assert note["group"] == "duplicates"
         assert "own" in note["message"] and "lib" in note["message"]
 
-    def test_functions_need_no_argparse(self, spec_home):
+    def test_doctor_document_builds_without_cli_dispatch(self, spec_home):
         items = skillm.doctor_items()
         assert all(isinstance(i, skillm.DoctorItem) for i in items)
         doc = skillm.doctor_document(items)

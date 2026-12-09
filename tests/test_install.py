@@ -258,7 +258,7 @@ class TestAgentFlag:
         assert not (spec_home.home / ".agents" / "skills").exists()
         assert not (spec_home.home / ".codex" / "skills").exists()
 
-    def test_resolve_scope_refuses_codex_without_the_parser(self, spec_home: HomeEnv):
+    def test_resolve_scope_refuses_codex_as_agent(self, spec_home: HomeEnv):
         err = skillm.resolve_scope(project=False, agent="codex")
         assert isinstance(err, skillm.CliError) and err.exit_code == 2
 
@@ -515,7 +515,7 @@ class TestSeam:
         )
         assert seen == [("delta", True)]
 
-    def test_install_into_folders_runs_without_argparse(
+    def test_install_into_folders_links_directly(
         self, spec_home: HomeEnv, tmp_path: Path
     ):
         folders = [tmp_path / "a", tmp_path / "b"]
@@ -531,7 +531,7 @@ class TestSeam:
         )
         assert not (tmp_path / "c").exists()
 
-    def test_uninstall_from_folders_runs_without_argparse(
+    def test_uninstall_from_folders_reports_removed_and_absent_links(
         self, spec_home: HomeEnv, tmp_path: Path
     ):
         folders = [tmp_path / "a", tmp_path / "b"]
