@@ -15,6 +15,11 @@ import pytest
 
 from conftest import HomeEnv, _git, write_skill
 from seam import skillm
+from skillm.backend import discovery, migration, reports, shelf_state, shelves
+from skillm.backend import doctor as skillm_doctor
+from skillm.commands import actions
+from skillm.core import errors
+from skillm.dashboard import skills_tab
 
 
 @pytest.fixture(autouse=True)
@@ -58,7 +63,7 @@ class TestCloneLink:
         self, spec_home: HomeEnv, capsys: pytest.CaptureFixture[str]
     ):
         _clone_link_delta(spec_home)
-        assert skillm.cmd_doctor() == 1
+        assert actions.cmd_doctor() == 1
         out = capsys.readouterr().out
         assert "[links] clone link: global" in out and "skills/delta" in out
         assert "fix: skillm install delta" in out
@@ -87,8 +92,8 @@ class TestCloneLink:
 
     def test_a_shelf_link_into_a_clone_is_fixed_by_shelving(self, spec_home: HomeEnv):
         folder = spec_home.library / "lib" / "delta"
-        skillm.save_shelf_state(
-            skillm.ShelfState({"delta": skillm.ShelfEntry("delta", str(folder), "misc")})
+        shelf_state.save_shelf_state(
+            shelf_state.ShelfState({"delta": shelf_state.ShelfEntry("delta", str(folder), "misc")})
         )
         _link(folder, spec_home.skillm_dir / "shelf", "delta")
         (item,) = _items(_doctor(spec_home)[1], "clone_link")
@@ -122,8 +127,8 @@ class TestCloneLink:
 
     def test_the_health_tab_has_the_same_item_and_no_control(self, spec_home: HomeEnv):
         _clone_link_delta(spec_home)
-        health: dict[str, Any] = dict(skillm.health_document())
-        doctor = skillm.doctor_document(skillm.doctor_items())
+        health: dict[str, Any] = dict(skills_tab.health_document())
+        doctor = skillm_doctor.doctor_document(skillm_doctor.doctor_items())
         assert health["checks"] == doctor["checks"]
         at = [i["code"] for i in health["checks"]].index("clone_link")
         assert health["controls"][at] is None
@@ -143,7 +148,7 @@ class TestCloneLinkInReports:
         assert installed["link"] == "clone"
         info = json.loads(spec_home.run("info", "delta", "--json").stdout)
         assert info["skill"]["link"] == "clone"
-        tab_doc: dict[str, Any] = dict(skillm.skills_document())
+        tab_doc: dict[str, Any] = dict(reports.skills_document())
         tab = next(r for r in tab_doc["skills"] if r["name"] == "delta")
         assert tab["link"] == "clone"
 
@@ -155,19 +160,19 @@ class TestCloneLinkInReports:
 
     def test_a_shelved_clone_link_is_marked(self, spec_home: HomeEnv):
         folder = spec_home.library / "lib" / "delta"
-        skillm.save_shelf_state(
-            skillm.ShelfState({"delta": skillm.ShelfEntry("delta", str(folder), "misc")})
+        shelf_state.save_shelf_state(
+            shelf_state.ShelfState({"delta": shelf_state.ShelfEntry("delta", str(folder), "misc")})
         )
         assert self._row(spec_home, "list")["link"] == "clone"
         assert self._row(spec_home, "list", "--installed")["link"] == "clone"
 
     def test_text_forms_say_so(self, spec_home: HomeEnv, capsys: pytest.CaptureFixture[str]):
         _clone_link_delta(spec_home)
-        skillm.cmd_list(query=None, installed=False)
+        actions.cmd_list(query=None, installed=False)
         assert "linked to its clone" in capsys.readouterr().out
-        skillm.cmd_list(query=None, installed=True)
+        actions.cmd_list(query=None, installed=True)
         assert "clone link" in capsys.readouterr().out
-        skillm.cmd_info(skill="delta", from_repo=None)
+        actions.cmd_info(skill="delta", from_repo=None)
         assert "linked to its clone" in capsys.readouterr().out
 
     def test_path_refuses_and_names_the_link_and_the_fix(self, spec_home: HomeEnv):
@@ -203,7 +208,7 @@ class TestNotASkill:
         plain = spec_home.home / "plain"
         plain.mkdir()
         _link(plain, spec_home.home / ".agents" / "skills", "plain")
-        assert skillm.cmd_doctor() == 0
+        assert actions.cmd_doctor() == 0
         assert "[links] not a skill" in capsys.readouterr().out
 
     def test_claude_code_own_real_folders_are_not_flagged(self, spec_home: HomeEnv):
@@ -232,7 +237,7 @@ class TestMigrationThenDoctor:
         write_skill(old / "lib" / "delta", "delta", "old delta")
         entry = _link(old / "lib" / "delta", bare_home.home / ".agents" / "skills", "delta")
         (bare_home.home / ".claude").mkdir()
-        assert skillm.migrate_old_layout() == 0
+        assert migration.migrate_old_layout() == 0
         assert os.readlink(entry) == str(bare_home.library / "lib" / "delta")
         assert not old.exists()
         code, doc = _doctor(bare_home)
@@ -253,8 +258,8 @@ def _add_zeta(env: HomeEnv) -> Path:
 
 def _shelved_in_clone(env: HomeEnv, clone_folder: Path) -> Path:
     """The prototype layout after R48: the shelf entry and its link point at the clone."""
-    skillm.save_shelf_state(
-        skillm.ShelfState({"zeta": skillm.ShelfEntry("zeta", str(clone_folder), "misc")})
+    shelf_state.save_shelf_state(
+        shelf_state.ShelfState({"zeta": shelf_state.ShelfEntry("zeta", str(clone_folder), "misc")})
     )
     return _link(clone_folder, env.skillm_dir / "shelf", "zeta")
 
@@ -287,8 +292,8 @@ class TestTheFixesRepairTheLink:
         assert result.returncode == 0, result.stderr
         vetted = (spec_home.skillm_dir / "vetted" / "lib" / "zeta").resolve()
         assert os.path.realpath(shelf_link) == str(vetted)
-        state = skillm.load_shelf_state()
-        assert isinstance(state, skillm.ShelfState)
+        state = shelf_state.load_shelf_state()
+        assert isinstance(state, shelf_state.ShelfState)
         assert state.entries["zeta"].topic == "misc"
         assert os.path.realpath(state.entries["zeta"].folder) == str(vetted)
         code, doc = _doctor(spec_home)
@@ -298,41 +303,43 @@ class TestTheFixesRepairTheLink:
         _shelved_in_clone(spec_home, _add_zeta(spec_home))
         result = spec_home.run("install", "zeta", "--yes")
         assert result.returncode == 0, result.stderr
-        state = skillm.load_shelf_state()
-        assert isinstance(state, skillm.ShelfState)
+        state = shelf_state.load_shelf_state()
+        assert isinstance(state, shelf_state.ShelfState)
         assert "zeta" not in state.entries
 
     def test_another_folder_still_clashes_with_a_shelf_entry(self, spec_home: HomeEnv):
         """The R11b clash stays for a folder that is no vetted copy of the same skill."""
         _add_zeta(spec_home)
         other = write_skill(spec_home.sources / "zeta", "zeta", "Own zeta")
-        skillm.save_shelf_state(
-            skillm.ShelfState({"zeta": skillm.ShelfEntry("zeta", str(other), "misc")})
+        shelf_state.save_shelf_state(
+            shelf_state.ShelfState({"zeta": shelf_state.ShelfEntry("zeta", str(other), "misc")})
         )
-        error = skillm._folder_clash(
-            skillm.load_shelf_state().entries["zeta"],  # type: ignore[union-attr]
+        error = shelves._folder_clash(
+            shelf_state.load_shelf_state().entries["zeta"],  # type: ignore[union-attr]
             "zeta",
             spec_home.skillm_dir / "vetted" / "lib" / "zeta",
         )
-        assert error is not None and error.kind == skillm.KIND_CONFLICT
+        assert error is not None and error.kind == errors.KIND_CONFLICT
 
     def test_a_vetted_copy_from_another_clone_still_clashes(self, spec_home: HomeEnv):
         """R11b: only the vetted copy from the entry's own clone counts as its folder."""
-        entry = skillm.ShelfEntry("zeta", str(_add_zeta(spec_home)), "misc")
+        entry = shelf_state.ShelfEntry("zeta", str(_add_zeta(spec_home)), "misc")
         other = spec_home.skillm_dir / "vetted" / "other" / "zeta"
-        assert skillm._folder_clash(entry, "zeta", other) is not None
+        assert shelves._folder_clash(entry, "zeta", other) is not None
 
     def test_a_refused_scan_leaves_the_clone_entry_and_its_link(self, spec_home: HomeEnv):
         """R10, R35: the scan gate runs before the shelf entry or its link moves."""
         clone_folder = (spec_home.library / "lib" / "delta").resolve()
-        skillm.save_shelf_state(
-            skillm.ShelfState({"delta": skillm.ShelfEntry("delta", str(clone_folder), "misc")})
+        shelf_state.save_shelf_state(
+            shelf_state.ShelfState(
+                {"delta": shelf_state.ShelfEntry("delta", str(clone_folder), "misc")}
+            )
         )
         link = _link(clone_folder, spec_home.skillm_dir / "shelf", "delta")
         result = spec_home.run("shelve", "delta", "--shelf", "misc", "--yes")
         assert result.returncode != 0  # the stub rule scanner refuses delta
-        state = skillm.load_shelf_state()
-        assert isinstance(state, skillm.ShelfState)
+        state = shelf_state.load_shelf_state()
+        assert isinstance(state, shelf_state.ShelfState)
         assert os.path.realpath(state.entries["delta"].folder) == str(clone_folder)
         assert os.path.realpath(link) == str(clone_folder)
 
@@ -368,8 +375,8 @@ class TestDoctorAndListAgree:
                 name,
             )
         calls: list[str] = []
-        real = skillm.find_all_by_name
+        real = discovery.find_all_by_name
         monkeypatch.setattr(skillm, "find_all_by_name", lambda n: calls.append(n) or real(n))
-        items = skillm.doctor_items()
+        items = skillm_doctor.doctor_items()
         assert [i.code for i in items].count("clone_link") == 2
         assert calls == []

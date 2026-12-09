@@ -6,6 +6,10 @@ from unittest.mock import patch
 import pytest
 
 from seam import skillm
+from skillm.backend import discovery, frontmatter, git, links
+from skillm.backend import paths as skillm_paths
+from skillm.commands import actions
+from skillm.core import errors
 
 # --- Helpers ---
 
@@ -48,7 +52,7 @@ def make_skill(
 @pytest.fixture
 def skills_env(bare_home):
     """Empty fake home (see conftest) with the sources folder created."""
-    paths = skillm.get_paths()
+    paths = skillm_paths.get_paths()
     paths.sources.mkdir(parents=True)
     return {
         "root": bare_home.scratch,
@@ -66,99 +70,99 @@ def skills_env(bare_home):
 class TestParseFrontmatter:
     def test_valid(self):
         content = "---\nname: my-skill\ndescription: A skill\n---\n# Content"
-        fm = skillm.parse_frontmatter(content)
+        fm = frontmatter.parse_frontmatter(content)
         assert fm == {"name": "my-skill", "description": "A skill"}
 
     def test_no_frontmatter(self):
-        assert skillm.parse_frontmatter("# Just a heading") == {}
+        assert frontmatter.parse_frontmatter("# Just a heading") == {}
 
     def test_empty_string(self):
-        assert skillm.parse_frontmatter("") == {}
+        assert frontmatter.parse_frontmatter("") == {}
 
     def test_value_with_colon(self):
         content = "---\nurl: https://example.com\n---\n"
-        fm = skillm.parse_frontmatter(content)
+        fm = frontmatter.parse_frontmatter(content)
         assert fm["url"] == "https://example.com"
 
     def test_extra_whitespace(self):
         content = "---  \n  name  :  spaced  \n---\n"
-        fm = skillm.parse_frontmatter(content)
+        fm = frontmatter.parse_frontmatter(content)
         assert fm["name"] == "spaced"
 
     def test_empty_value(self):
         content = "---\nname:\n---\n"
-        fm = skillm.parse_frontmatter(content)
+        fm = frontmatter.parse_frontmatter(content)
         assert fm["name"] == ""
 
     def test_multiple_colons_in_value(self):
         content = '---\ndescription: "foo: bar: baz"\n---\n'
-        fm = skillm.parse_frontmatter(content)
+        fm = frontmatter.parse_frontmatter(content)
         assert fm["description"] == '"foo: bar: baz"'
 
     def test_multiline_content_after(self):
         content = "---\nname: x\n---\nBody line 1\nBody line 2"
-        fm = skillm.parse_frontmatter(content)
+        fm = frontmatter.parse_frontmatter(content)
         assert fm == {"name": "x"}
 
 
 class TestClassifySource:
     def test_https_url(self):
-        assert skillm.classify_source("https://github.com/user/repo.git") == (
+        assert discovery.classify_source("https://github.com/user/repo.git") == (
             "git",
             "https://github.com/user/repo.git",
         )
 
     def test_git_protocol(self):
-        assert skillm.classify_source("git://example.com/repo") == (
+        assert discovery.classify_source("git://example.com/repo") == (
             "git",
             "git://example.com/repo",
         )
 
     def test_ssh_url(self):
-        assert skillm.classify_source("ssh://git@github.com/user/repo") == (
+        assert discovery.classify_source("ssh://git@github.com/user/repo") == (
             "git",
             "ssh://git@github.com/user/repo",
         )
 
     def test_dot_git_suffix_without_protocol(self):
         # "user/repo.git" ends with .git -> classified as git, not github
-        assert skillm.classify_source("user/repo.git") == ("git", "user/repo.git")
+        assert discovery.classify_source("user/repo.git") == ("git", "user/repo.git")
 
     def test_github_shorthand(self):
-        assert skillm.classify_source("vercel-labs/agent-skills") == (
+        assert discovery.classify_source("vercel-labs/agent-skills") == (
             "github",
             "https://github.com/vercel-labs/agent-skills.git",
         )
 
     def test_github_shorthand_with_dots(self):
-        assert skillm.classify_source("owner/my.repo") == (
+        assert discovery.classify_source("owner/my.repo") == (
             "github",
             "https://github.com/owner/my.repo.git",
         )
 
     def test_local_relative_path(self):
-        assert skillm.classify_source("./my-skill") == ("local", "./my-skill")
+        assert discovery.classify_source("./my-skill") == ("local", "./my-skill")
 
     def test_local_absolute_path(self):
-        assert skillm.classify_source("/home/user/skills") == (
+        assert discovery.classify_source("/home/user/skills") == (
             "local",
             "/home/user/skills",
         )
 
     def test_single_name_is_local(self):
-        assert skillm.classify_source("my-skill") == ("local", "my-skill")
+        assert discovery.classify_source("my-skill") == ("local", "my-skill")
 
     def test_deep_path_is_local(self):
-        assert skillm.classify_source("a/b/c") == ("local", "a/b/c")
+        assert discovery.classify_source("a/b/c") == ("local", "a/b/c")
 
     def test_url_ending_with_md(self):
-        assert skillm.classify_source("https://example.com/skill/network.md") == (
+        assert discovery.classify_source("https://example.com/skill/network.md") == (
             "url",
             "https://example.com/skill/network.md",
         )
 
     def test_url_without_md_is_git(self):
-        assert skillm.classify_source("https://example.com/repo") == (
+        assert discovery.classify_source("https://example.com/repo") == (
             "git",
             "https://example.com/repo",
         )
@@ -166,28 +170,28 @@ class TestClassifySource:
 
 class TestRepoNameFromUrl:
     def test_https_with_git(self):
-        assert skillm.repo_name_from_url("https://github.com/user/repo.git") == "repo"
+        assert git.repo_name_from_url("https://github.com/user/repo.git") == "repo"
 
     def test_https_without_git(self):
-        assert skillm.repo_name_from_url("https://github.com/user/repo") == "repo"
+        assert git.repo_name_from_url("https://github.com/user/repo") == "repo"
 
     def test_trailing_slash(self):
-        assert skillm.repo_name_from_url("https://github.com/user/repo/") == "repo"
+        assert git.repo_name_from_url("https://github.com/user/repo/") == "repo"
 
     def test_trailing_slash_with_git(self):
-        assert skillm.repo_name_from_url("https://github.com/user/repo.git/") == "repo"
+        assert git.repo_name_from_url("https://github.com/user/repo.git/") == "repo"
 
     def test_bare_name(self):
-        assert skillm.repo_name_from_url("repo.git") == "repo"
+        assert git.repo_name_from_url("repo.git") == "repo"
 
 
 class TestHomeShort:
     def test_replaces_home(self, bare_home):
-        result = skillm.home_short(bare_home.home / "foo" / "bar")
+        result = skillm_paths.home_short(bare_home.home / "foo" / "bar")
         assert result == "~/foo/bar"
 
     def test_no_home_prefix(self, bare_home):
-        result = skillm.home_short(Path("/tmp/foo"))
+        result = skillm_paths.home_short(Path("/tmp/foo"))
         assert result == "/tmp/foo"
 
 
@@ -199,17 +203,17 @@ class TestHomeShort:
 class TestEstimateTokens:
     def test_basic(self, tmp_path, skills_env):
         skill_dir = make_skill(tmp_path / "t", name="test-skill", description="A short description")
-        s = skillm.find_skill(skill_dir)
+        s = discovery.find_skill(skill_dir)
         assert s is not None
-        idle, active = skillm.estimate_tokens(s)
+        idle, active = discovery.estimate_tokens(s)
         assert idle > 0
         assert active > idle
 
     def test_no_skill_md(self, tmp_path):
         d = tmp_path / "empty"
         d.mkdir()
-        s = skillm.Skill(name="empty", path=d)
-        idle, active = skillm.estimate_tokens(s)
+        s = frontmatter.Skill(name="empty", path=d)
+        idle, active = discovery.estimate_tokens(s)
         assert idle == 0
         assert active == 0
 
@@ -221,11 +225,11 @@ class TestEstimateTokens:
             f"---\nname: long\ndescription: {'a' * 200}\n---\n{'content ' * 500}",
             encoding="utf-8",
         )
-        s_short = skillm.find_skill(short)
-        s_long = skillm.find_skill(long_dir)
+        s_short = discovery.find_skill(short)
+        s_long = discovery.find_skill(long_dir)
         assert s_short is not None and s_long is not None
-        _, active_short = skillm.estimate_tokens(s_short)
-        _, active_long = skillm.estimate_tokens(s_long)
+        _, active_short = discovery.estimate_tokens(s_short)
+        _, active_long = discovery.estimate_tokens(s_long)
         assert active_long > active_short
 
 
@@ -234,7 +238,7 @@ class TestFindSkill:
         skill_dir = make_skill(
             tmp_path / "test-skill", name="test-skill", description="A test skill"
         )
-        s = skillm.find_skill(skill_dir)
+        s = discovery.find_skill(skill_dir)
         assert s is not None
         assert s.name == "test-skill"
         assert s.description == "A test skill"
@@ -243,19 +247,19 @@ class TestFindSkill:
     def test_no_skill_md(self, tmp_path):
         d = tmp_path / "empty"
         d.mkdir()
-        assert skillm.find_skill(d) is None
+        assert discovery.find_skill(d) is None
 
     def test_name_falls_back_to_dirname(self, tmp_path, skills_env):
         skill_dir = tmp_path / "dirname-skill"
         skill_dir.mkdir()
         (skill_dir / "SKILL.md").write_text('---\ndescription: "test"\n---\n', encoding="utf-8")
-        s = skillm.find_skill(skill_dir)
+        s = discovery.find_skill(skill_dir)
         assert s is not None
         assert s.name == "dirname-skill"
 
     def test_strips_quoted_description(self, tmp_path, skills_env):
         skill_dir = make_skill(tmp_path / "q", name="q", description="quoted desc")
-        s = skillm.find_skill(skill_dir)
+        s = discovery.find_skill(skill_dir)
         assert s is not None
         assert s.description == "quoted desc"
 
@@ -263,20 +267,20 @@ class TestFindSkill:
         skill_dir = make_skill(tmp_path / "h", name="h", description="h")
         (skill_dir / "scripts").mkdir()
         (skill_dir / "references").mkdir()
-        s = skillm.find_skill(skill_dir)
+        s = discovery.find_skill(skill_dir)
         assert s is not None
         assert s.helpers == ["references", "scripts"]
 
     def test_no_helpers(self, tmp_path, skills_env):
         skill_dir = make_skill(tmp_path / "h", name="h", description="h")
-        s = skillm.find_skill(skill_dir)
+        s = discovery.find_skill(skill_dir)
         assert s is not None
         assert s.helpers == []
 
     def test_library_source(self, skills_env):
         lib = skills_env["library_dir"]
         skill_dir = make_skill(lib / "ext-skill", name="ext-skill", description="ext")
-        s = skillm.find_skill(skill_dir)
+        s = discovery.find_skill(skill_dir)
         assert s is not None
         assert s.source == "library"
 
@@ -287,7 +291,7 @@ class TestScanTree:
         make_skill(sd / "a", name="a", description="skill a")
         make_skill(sd / "b", name="b", description="skill b")
 
-        result = skillm.scan_tree(sd)
+        result = discovery.scan_tree(sd)
         assert {s.name for s in result} == {"a", "b"}
 
     def test_finds_nested_skills(self, skills_env):
@@ -297,7 +301,7 @@ class TestScanTree:
         make_skill(pack / "s1", name="s1", description="s1")
         make_skill(pack / "s2", name="s2", description="s2")
 
-        result = skillm.scan_tree(sd)
+        result = discovery.scan_tree(sd)
         assert {s.name for s in result} == {"s1", "s2"}
 
     def test_stops_at_skill_md(self, skills_env):
@@ -306,7 +310,7 @@ class TestScanTree:
         parent = make_skill(sd / "parent", name="parent", description="parent")
         make_skill(parent / "child", name="child", description="child")
 
-        result = skillm.scan_tree(sd)
+        result = discovery.scan_tree(sd)
         # Only parent found, child not scanned
         assert {s.name for s in result} == {"parent"}
 
@@ -314,7 +318,7 @@ class TestScanTree:
         sd = skills_env["skills_dir"]
         make_skill(sd / ".hidden", name="hidden", description="hidden")
 
-        result = skillm.scan_tree(sd)
+        result = discovery.scan_tree(sd)
         assert len(result) == 0
 
     def test_ignores_known_dirs(self, skills_env):
@@ -322,7 +326,7 @@ class TestScanTree:
         for name in ("__pycache__", "node_modules", ".venv", "_router", "_dev"):
             make_skill(sd / name, name=name, description=name)
 
-        result = skillm.scan_tree(sd)
+        result = discovery.scan_tree(sd)
         assert len(result) == 0
 
     def test_respects_max_depth(self, skills_env):
@@ -332,15 +336,15 @@ class TestScanTree:
         make_skill(deep, name="deep", description="deep")
 
         # max_depth=2: sd -> l1(0) -> l2(1) -> l3(2) -> SKILL.md found
-        result2 = skillm.scan_tree(sd, max_depth=2)
+        result2 = discovery.scan_tree(sd, max_depth=2)
         assert len(result2) == 1
 
         # max_depth=1: sd -> l1(0) -> l2(1) -> stop
-        result1 = skillm.scan_tree(sd, max_depth=1)
+        result1 = discovery.scan_tree(sd, max_depth=1)
         assert len(result1) == 0
 
     def test_nonexistent_dir(self):
-        result = skillm.scan_tree(Path("/nonexistent"))
+        result = discovery.scan_tree(Path("/nonexistent"))
         assert result == []
 
     def test_sorted_output(self, skills_env):
@@ -348,7 +352,7 @@ class TestScanTree:
         make_skill(sd / "z-skill", name="z-skill", description="z")
         make_skill(sd / "a-skill", name="a-skill", description="a")
 
-        result = skillm.scan_tree(sd)
+        result = discovery.scan_tree(sd)
         # scan_tree iterates sorted(base.iterdir()), so dirs are alphabetical
         assert result[0].name == "a-skill"
         assert result[1].name == "z-skill"
@@ -363,7 +367,7 @@ class TestScanAll:
         p2.mkdir(parents=True)
         (p2 / "SKILL.md").write_text('---\nname: dupe\ndescription: "longer"\n---\n' + "A" * 500)
 
-        result = skillm.scan_all()
+        result = discovery.scan_all()
         dupes = [s for s in result if s.name == "dupe"]
         assert len(dupes) == 1
         assert dupes[0].description == "longer"
@@ -373,7 +377,7 @@ class TestScanAll:
         make_skill(sd / "a", name="a", description="a")
         make_skill(sd / "b", name="b", description="b")
 
-        result = skillm.scan_all()
+        result = discovery.scan_all()
         assert len(result) == 2
 
 
@@ -384,11 +388,11 @@ class TestFindProjectRoot:
         (tmp_path / "sub" / ".git").mkdir()
         monkeypatch.chdir(project)
 
-        assert skillm.find_project_root() == tmp_path / "sub"
+        assert links.find_project_root() == tmp_path / "sub"
 
     def test_returns_none_at_home(self, bare_home, monkeypatch):
         monkeypatch.chdir(bare_home.home)
-        assert skillm.find_project_root() is None
+        assert links.find_project_root() is None
 
     def test_finds_nearest_git(self, tmp_path, monkeypatch):
         (tmp_path / "outer" / ".git").mkdir(parents=True)
@@ -397,7 +401,7 @@ class TestFindProjectRoot:
         cwd.mkdir(parents=True)
         monkeypatch.chdir(cwd)
 
-        assert skillm.find_project_root() == tmp_path / "outer" / "inner"
+        assert links.find_project_root() == tmp_path / "outer" / "inner"
 
 
 # ============================================================
@@ -407,7 +411,7 @@ class TestFindProjectRoot:
 
 class TestCmdList:
     def test_empty(self, skills_env, capsys):
-        ret = skillm.cmd_list(query=None, installed=False)
+        ret = actions.cmd_list(query=None, installed=False)
         assert ret == 0
         assert "No skills found" in capsys.readouterr().out
 
@@ -416,7 +420,7 @@ class TestCmdList:
         make_skill(sd / "alpha", name="alpha", description="Alpha skill")
         make_skill(sd / "beta", name="beta", description="Beta skill")
 
-        ret = skillm.cmd_list(query=None, installed=False)
+        ret = actions.cmd_list(query=None, installed=False)
         assert ret == 0
         out = capsys.readouterr().out
         assert "alpha" in out
@@ -427,7 +431,7 @@ class TestCmdList:
         sd = skills_env["skills_dir"]
         make_skill(sd / "alpha", name="alpha", description="Alpha skill")
 
-        skillm.cmd_list(query=None, installed=False)
+        actions.cmd_list(query=None, installed=False)
         out = capsys.readouterr().out
         assert "idle" not in out.split("Total:")[1]
         assert "active" not in out.split("Total:")[1]
@@ -437,7 +441,7 @@ class TestCmdList:
         make_skill(sd / "alpha", name="alpha", description="Alpha skill")
         make_skill(sd / "beta", name="beta", description="Beta skill")
 
-        ret = skillm.cmd_list(query="alpha", installed=False)
+        ret = actions.cmd_list(query="alpha", installed=False)
         assert ret == 0
         out = capsys.readouterr().out
         assert "alpha" in out
@@ -448,7 +452,7 @@ class TestCmdList:
         sd = skills_env["skills_dir"]
         make_skill(sd / "x", name="x", description="Uses tailwind CSS")
 
-        skillm.cmd_list(query="tailwind", installed=False)
+        actions.cmd_list(query="tailwind", installed=False)
         out = capsys.readouterr().out
         assert "x" in out
         assert "Total: 1" in out
@@ -457,7 +461,7 @@ class TestCmdList:
         sd = skills_env["skills_dir"]
         make_skill(sd / "alpha", name="alpha", description="Alpha skill")
 
-        ret = skillm.cmd_list(query="zzz", installed=False)
+        ret = actions.cmd_list(query="zzz", installed=False)
         assert ret == 0
         assert "No skills matching" in capsys.readouterr().out
 
@@ -465,7 +469,7 @@ class TestCmdList:
         sd = skills_env["skills_dir"]
         make_skill(sd / "x", name="x", description="A" * 100)
 
-        skillm.cmd_list(query=None, installed=False)
+        actions.cmd_list(query=None, installed=False)
         out = capsys.readouterr().out
         assert "..." in out
 
@@ -474,7 +478,7 @@ class TestCmdList:
         make_skill(sd / "pack1" / "dupe", name="dupe", description="first version")
         make_skill(sd / "pack2" / "dupe", name="dupe", description="second version")
 
-        skillm.cmd_list(query=None, installed=False)
+        actions.cmd_list(query=None, installed=False)
         out = capsys.readouterr().out
         assert "dupe" in out
         assert "--from pack1" in out and "--from pack2" in out
@@ -484,7 +488,7 @@ class TestCmdList:
         sd = skills_env["skills_dir"]
         make_skill(sd / "TailWind", name="TailWind", description="CSS framework")
 
-        skillm.cmd_list(query="tailwind", installed=False)
+        actions.cmd_list(query="tailwind", installed=False)
         assert "TailWind" in capsys.readouterr().out
 
     def test_installed_shows_global(self, skills_env, capsys):
@@ -496,7 +500,7 @@ class TestCmdList:
         (global_dir / "my-skill").symlink_to(skill)
 
         with patch.object(skillm, "find_project_root", return_value=None):
-            ret = skillm.cmd_list(query=None, installed=True)
+            ret = actions.cmd_list(query=None, installed=True)
 
         assert ret == 0
         out = capsys.readouterr().out
@@ -518,7 +522,7 @@ class TestCmdList:
         (global_dir / "my-skill").symlink_to(skill)
 
         with patch.object(skillm, "find_project_root", return_value=project):
-            ret = skillm.cmd_list(query=None, installed=True)
+            ret = actions.cmd_list(query=None, installed=True)
 
         assert ret == 0
         out = capsys.readouterr().out
@@ -533,7 +537,7 @@ class TestCmdList:
         (link_dir / "broken").symlink_to("/nonexistent")
 
         with patch.object(skillm, "find_project_root", return_value=project):
-            skillm.cmd_list(query=None, installed=True)
+            actions.cmd_list(query=None, installed=True)
 
         out = capsys.readouterr().out
         assert "[broken]" in out
@@ -546,10 +550,10 @@ class TestSkillPriority:
         lib.mkdir(parents=True)
         owned = make_skill(sd / "x", name="x", description="owned")
         library = make_skill(lib / "repo" / "x", name="x", description="library")
-        owned_skill = skillm.find_skill(owned)
-        lib_skill = skillm.find_skill(library)
+        owned_skill = discovery.find_skill(owned)
+        lib_skill = discovery.find_skill(library)
         assert owned_skill and lib_skill
-        assert skillm._skill_priority(owned_skill) < skillm._skill_priority(lib_skill)
+        assert discovery._skill_priority(owned_skill) < discovery._skill_priority(lib_skill)
 
     def test_longer_skill_wins_within_library(self, skills_env):
         lib = skills_env["library_dir"]
@@ -558,10 +562,10 @@ class TestSkillPriority:
         long_path = lib / "repo-b" / "x"
         long_path.mkdir(parents=True)
         (long_path / "SKILL.md").write_text("---\nname: x\n---\n" + "A" * 1000)
-        short_skill = skillm.find_skill(short)
-        long_skill = skillm.find_skill(long_path)
+        short_skill = discovery.find_skill(short)
+        long_skill = discovery.find_skill(long_path)
         assert short_skill and long_skill
-        assert skillm._skill_priority(long_skill) < skillm._skill_priority(short_skill)
+        assert discovery._skill_priority(long_skill) < discovery._skill_priority(short_skill)
 
 
 class TestFindAllByName:
@@ -572,11 +576,11 @@ class TestFindAllByName:
         make_skill(sd / "x", name="x", description="owned")
         make_skill(lib / "repo-a" / "x", name="x", description="lib-a")
         make_skill(lib / "repo-b" / "x", name="x", description="lib-b")
-        results = skillm.find_all_by_name("x")
+        results = discovery.find_all_by_name("x")
         assert len(results) == 3
 
     def test_returns_empty_for_missing(self, skills_env):
-        assert skillm.find_all_by_name("nope") == []
+        assert discovery.find_all_by_name("nope") == []
 
 
 class TestScanAllPriority:
@@ -586,7 +590,7 @@ class TestScanAllPriority:
         lib.mkdir(parents=True)
         make_skill(sd / "x", name="x", description="owned")
         make_skill(lib / "repo" / "x", name="x", description="library")
-        results = skillm.scan_all()
+        results = discovery.scan_all()
         matched = [s for s in results if s.name == "x"]
         assert len(matched) == 1
         assert matched[0].source == "local"
@@ -598,7 +602,7 @@ class TestScanAllPriority:
         long_path = lib / "repo-b" / "x"
         long_path.mkdir(parents=True)
         (long_path / "SKILL.md").write_text("---\nname: x\n---\n" + "A" * 1000)
-        results = skillm.scan_all()
+        results = discovery.scan_all()
         matched = [s for s in results if s.name == "x"]
         assert len(matched) == 1
         assert "repo-b" in str(matched[0].path)
@@ -614,7 +618,7 @@ class TestCmdInfo:
             extras={"license": "MIT"},
         )
 
-        ret = skillm.cmd_info(skill="my-skill", from_repo=None)
+        ret = actions.cmd_info(skill="my-skill", from_repo=None)
         assert ret == 0
         out = capsys.readouterr().out
         assert "my-skill" in out
@@ -624,7 +628,7 @@ class TestCmdInfo:
         assert "Installed:" in out
 
     def test_not_found(self, skills_env):
-        assert skillm.cmd_info(skill="nope", from_repo=None) == 1
+        assert actions.cmd_info(skill="nope", from_repo=None) == 1
 
     def test_with_helpers(self, skills_env, capsys):
         sd = skills_env["skills_dir"]
@@ -632,7 +636,7 @@ class TestCmdInfo:
         (s / "scripts").mkdir()
         (s / "assets").mkdir()
 
-        skillm.cmd_info(skill="h", from_repo=None)
+        actions.cmd_info(skill="h", from_repo=None)
         out = capsys.readouterr().out
         assert "assets" in out
         assert "scripts" in out
@@ -641,7 +645,7 @@ class TestCmdInfo:
         sd = skills_env["skills_dir"]
         make_skill(sd / "loc", name="loc", description="local skill")
 
-        skillm.cmd_info(skill="loc", from_repo=None)
+        actions.cmd_info(skill="loc", from_repo=None)
         out = capsys.readouterr().out
         assert "local" in out
 
@@ -653,7 +657,7 @@ class TestCmdInfo:
         long_path.mkdir(parents=True)
         (long_path / "SKILL.md").write_text("---\nname: x\n---\n" + "A" * 1000)
 
-        ret = skillm.cmd_info(skill="x", from_repo=None)
+        ret = actions.cmd_info(skill="x", from_repo=None)
         assert ret == 0
         out = capsys.readouterr().out
         assert "Installed:" in out
@@ -667,7 +671,7 @@ class TestCmdInfo:
         make_skill(sd / "x", name="x", description="owned version")
         make_skill(lib / "repo" / "x", name="x", description="library version")
 
-        skillm.cmd_info(skill="x", from_repo=None)
+        actions.cmd_info(skill="x", from_repo=None)
         out = capsys.readouterr().out
         assert "Installed:" in out
         assert "Also available" in out
@@ -678,7 +682,7 @@ class TestCmdInfo:
         make_skill(lib / "repo-a" / "x", name="x", description="version A")
         make_skill(lib / "repo-b" / "x", name="x", description="version B")
 
-        ret = skillm.cmd_info(skill="x", from_repo="repo-a")
+        ret = actions.cmd_info(skill="x", from_repo="repo-a")
         assert ret == 0
         out = capsys.readouterr().out
         assert "repo-a" in out
@@ -690,20 +694,20 @@ class TestCmdInfo:
         lib.mkdir(parents=True)
         make_skill(lib / "repo-a" / "x", name="x", description="version A")
 
-        assert skillm.cmd_info(skill="x", from_repo="nope") == 1
+        assert actions.cmd_info(skill="x", from_repo="nope") == 1
 
 
 class TestResolveSkill:
     def test_unique_skill_resolves(self, skills_env):
         sd = skills_env["skills_dir"]
         make_skill(sd / "x", name="x", description="only one")
-        result = skillm.resolve_skill("x", None)
-        assert not isinstance(result, skillm.CliError)
+        result = links.resolve_skill("x", None)
+        assert not isinstance(result, errors.CliError)
         assert result.name == "x"
 
     def test_not_found(self, skills_env):
-        result = skillm.resolve_skill("nope", None)
-        assert isinstance(result, skillm.CliError)
+        result = links.resolve_skill("nope", None)
+        assert isinstance(result, errors.CliError)
         assert result.kind == "not_found"
 
     def test_ambiguous_returns_none(self, skills_env):
@@ -711,8 +715,8 @@ class TestResolveSkill:
         lib.mkdir(parents=True)
         make_skill(lib / "repo-a" / "x", name="x", description="a")
         make_skill(lib / "repo-b" / "x", name="x", description="b")
-        result = skillm.resolve_skill("x", None)
-        assert isinstance(result, skillm.CliError)
+        result = links.resolve_skill("x", None)
+        assert isinstance(result, errors.CliError)
         assert result.kind == "conflict"
 
     def test_from_repo_disambiguates(self, skills_env):
@@ -720,16 +724,16 @@ class TestResolveSkill:
         lib.mkdir(parents=True)
         make_skill(lib / "repo-a" / "x", name="x", description="a")
         make_skill(lib / "repo-b" / "x", name="x", description="b")
-        result = skillm.resolve_skill("x", "repo-b")
-        assert not isinstance(result, skillm.CliError)
+        result = links.resolve_skill("x", "repo-b")
+        assert not isinstance(result, errors.CliError)
         assert "repo-b" in str(result.path)
 
     def test_from_repo_wrong_name(self, skills_env):
         lib = skills_env["library_dir"]
         lib.mkdir(parents=True)
         make_skill(lib / "repo-a" / "x", name="x", description="a")
-        result = skillm.resolve_skill("x", "nonexistent-repo")
-        assert isinstance(result, skillm.CliError)
+        result = links.resolve_skill("x", "nonexistent-repo")
+        assert isinstance(result, errors.CliError)
         assert result.kind == "not_found"
 
     def test_owned_not_ambiguous_with_library(self, skills_env):
@@ -739,15 +743,15 @@ class TestResolveSkill:
         make_skill(sd / "x", name="x", description="owned")
         make_skill(lib / "repo" / "x", name="x", description="lib")
         # owned + library = 2 matches, still ambiguous
-        result = skillm.resolve_skill("x", None)
-        assert isinstance(result, skillm.CliError)
+        result = links.resolve_skill("x", None)
+        assert isinstance(result, errors.CliError)
         assert result.kind == "conflict"
 
 
 class TestCmdDoctor:
     def _run_doctor(self, skills_env, project=None):
         with patch.object(skillm, "find_project_root", return_value=project):
-            return skillm.cmd_doctor()
+            return actions.cmd_doctor()
 
     def test_clean(self, skills_env, capsys):
         sd = skills_env["skills_dir"]
