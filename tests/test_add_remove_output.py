@@ -8,6 +8,8 @@ import send2trash
 
 from conftest import HomeEnv, _git, write_skill
 from seam import skillm
+from skillm import app as app_module
+from skillm.backend import library as library_module
 from skillm.core.errors import COMMAND_META
 from test_cli_standard import conforms, last_stderr_object
 from test_mutation_output import assert_preview, assert_real, result
@@ -88,11 +90,11 @@ def test_add_git_r4_r4c_r5a(bare_home: HomeEnv, monkeypatch, capsys):
     before = home_bytes(bare_home)
     with monkeypatch.context() as mp:
         mp.setattr(skillm, "fetch_git_clone", lambda *_: pytest.fail("preview cloned a repository"))
-        assert skillm.main([*args, "--dry-run"]) == 0
+        assert app_module.main([*args, "--dry-run"]) == 0
     preview = json.loads(capsys.readouterr().out)
     assert home_bytes(bare_home) == before
     monkeypatch.setattr(skillm, "fetch_git_clone", clone_local)
-    assert skillm.main(args) == 0
+    assert app_module.main(args) == 0
     actual = json.loads(capsys.readouterr().out)
     entry = bare_home.library / "repo"
     assert_add_pair(preview, actual, "acme/repo", "git", entry)
@@ -205,12 +207,12 @@ def test_force_add_reports_the_old_entry_when_fetch_fails_f4b(
         monkeypatch.setattr(skillm, "fetch_git_clone", lambda *_: (False, "clone failed"))
     else:
         source = "https://example.invalid/delta.md"
-        name = skillm.url_slug(source)
+        name = library_module.url_slug(source)
         write_skill(spec_home.library / name / "delta", "delta", "old download")
         monkeypatch.setattr(skillm, "fetch_url_text", lambda *_: (None, "HTTP 404"))
     entry = spec_home.library / name
 
-    assert skillm.main(["add", source, "--force", "--json"]) == 1
+    assert app_module.main(["add", source, "--force", "--json"]) == 1
     output = capsys.readouterr()
     assert output.out == ""
     error = last_stderr_object(output.err)["error"]
@@ -243,7 +245,7 @@ def test_remove_reports_dropped_extras_when_trash_fails_f4b(
     spec_home: HomeEnv, clone_extras: tuple[Path, Path], failing_trash: None, capsys
 ):
     copy, lock = clone_extras
-    assert skillm.main(["remove", "lib", "--json"]) == 1
+    assert app_module.main(["remove", "lib", "--json"]) == 1
     output = capsys.readouterr()
     assert output.out == ""
     error = last_stderr_object(output.err)["error"]
@@ -261,7 +263,7 @@ def test_add_trash_failure_emits_one_error_without_completed_f4b(
 ):
     source = write_skill(spec_home.home / "own", "new", "replacement")
     before = home_bytes(spec_home)
-    assert skillm.main(["add", str(source), "--force", "--json"]) == 1
+    assert app_module.main(["add", str(source), "--force", "--json"]) == 1
     output = capsys.readouterr()
     assert output.out == ""
     error = last_stderr_object(output.err)["error"]
@@ -282,7 +284,7 @@ def test_remove_reports_the_trashed_clone_when_the_action_log_fails_f4b(
     copy, lock = clone_extras
     entry = spec_home.library / "lib"
 
-    assert skillm.main(["remove", "lib", "--json"]) == 1
+    assert app_module.main(["remove", "lib", "--json"]) == 1
     output = capsys.readouterr()
     assert output.out == ""
     error = last_stderr_object(output.err)["error"]
@@ -305,7 +307,7 @@ def test_remove_reports_dropped_copies_when_saving_the_lock_fails_f4b(
     copy, lock = clone_extras
     before = lock.read_bytes()
 
-    assert skillm.main(["remove", "lib", "--json"]) == 1
+    assert app_module.main(["remove", "lib", "--json"]) == 1
     output = capsys.readouterr()
     assert output.out == ""
     error = last_stderr_object(output.err)["error"]
