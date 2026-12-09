@@ -45,7 +45,12 @@ def _confirm_options() -> list[click.Option]:
             help="confirm a stored warn or incomplete result this run reuses, then go on; "
             "write --confirm=ID to confirm only the result with that id",
         ),
-        click.Option(["--confirm-result", "confirm_id"], type=ResultId(), hidden=True),
+        click.Option(
+            ["--confirm-result", "confirm_id"],
+            type=ResultId(),
+            hidden=True,
+            help="confirm only the stored warn or incomplete result with this ID",
+        ),
     ]
 
 

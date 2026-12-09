@@ -158,6 +158,10 @@ class TestIndex:
             if name in {"install", "shelve"}:
                 # The value-bearing form is intentionally excluded from human help.
                 assert hidden == {"confirm-result"}
+                flag = next(f for f in detail["flags"] if f["name"] == "confirm-result")
+                assert flag["description"] == (
+                    "confirm only the stored warn or incomplete result with this ID"
+                )  # I1a
                 argv = [name, "alpha", "--dry-run", "--confirm-result", "0123456789ab"]
                 if name == "shelve":
                     argv.extend(["--shelf", "test"])

@@ -730,5 +730,5 @@ def test_the_help_text_of_every_command(command: str, bare_home: HomeEnv) -> Non
         detail = json.loads((GOLDEN / "schema" / f"{command}.json").read_text())
         squeezed = "".join(help_text.split())
         for param in detail.get("args", []) + detail.get("flags", []):
-            if param["description"] != "==SUPPRESS==":
+            if param["name"] != "confirm-result":
                 assert "".join(param["description"].split()) in squeezed, param["name"]

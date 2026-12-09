@@ -53,7 +53,7 @@
       "type": "boolean"
     },
     {
-      "description": "==SUPPRESS==",
+      "description": "confirm only the stored warn or incomplete result with this ID",
       "name": "confirm-result",
       "required": false,
       "type": "string"
