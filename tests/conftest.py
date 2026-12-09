@@ -29,6 +29,8 @@ from send2trash.util import preprocess_paths
 
 import seam
 from seam import skillm
+from skillm.backend import paths as paths_module
+from skillm.core import errors as errors_module
 
 # Env variables that move skill folders, pick keys or redirect the trash.
 CLEARED_ENV = (
@@ -355,9 +357,9 @@ def _isolated_home(bare_home: HomeEnv, tmp_path_factory: pytest.TempPathFactory)
 
 @pytest.fixture(autouse=True)
 def _fresh_run_context() -> Iterator[None]:
-    skillm.set_run_context(skillm.RunContext())
+    errors_module.set_run_context(errors_module.RunContext())
     yield
-    skillm.set_run_context(skillm.RunContext())
+    errors_module.set_run_context(errors_module.RunContext())
 
 
 def trash_route_problem(path: Path, root: Path) -> str | None:
@@ -383,7 +385,7 @@ def _home_guard(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     `monkeypatch.undo()` or a thread that outlives its test would otherwise reach the
     real home or the real trash. The trash runs Send2Trash's freedesktop code, never GIO."""
     root = tmp_path_factory.getbasetemp().resolve()
-    real = skillm.get_paths
+    real = paths_module.get_paths
     real_trash = send2trash.send2trash
 
     def guarded() -> Any:
