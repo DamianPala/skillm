@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from seam import skillm
+from skillm.backend import paths as paths_api
 
 
 def _real_home() -> Path:
@@ -30,7 +31,7 @@ def _signature(path: Path) -> tuple[int, int] | None:
 
 class TestGetPaths:
     def test_derived_from_home(self, bare_home):
-        paths = skillm.get_paths()
+        paths = paths_api.get_paths()
         home = bare_home.home
         assert paths.home == home
         assert paths.sources == home / ".agents" / "sources"
@@ -46,33 +47,33 @@ class TestGetPaths:
             assert part.parent == paths.skillm
 
     def test_follows_home_changes_at_call_time(self, tmp_path, monkeypatch):
-        first = skillm.get_paths()
+        first = paths_api.get_paths()
         monkeypatch.setenv("HOME", str(tmp_path / "other"))
-        second = skillm.get_paths()
+        second = paths_api.get_paths()
         assert second.home == tmp_path / "other"
         assert second.skillm == tmp_path / "other" / ".agents" / "_skillm"
         assert first.home != second.home
 
     def test_claude_config_dir_moves_the_claude_folder(self, tmp_path, monkeypatch):
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cc"))
-        paths = skillm.get_paths()
+        paths = paths_api.get_paths()
         assert paths.claude_skills == tmp_path / "cc" / "skills"
         assert paths.claude_config == tmp_path / "cc"
 
     def test_codex_home_moves_codex(self, tmp_path, monkeypatch):
         monkeypatch.setenv("CODEX_HOME", str(tmp_path / "cx"))
-        assert skillm.get_paths().codex_home == tmp_path / "cx"
+        assert paths_api.get_paths().codex_home == tmp_path / "cx"
 
     def test_skills_dir_override_moves_only_sources(self, tmp_path, monkeypatch):
         monkeypatch.setattr(skillm, "_sources_override", None)
-        skillm.set_sources_dir(tmp_path / "elsewhere")
-        paths = skillm.get_paths()
+        paths_api.set_sources_dir(tmp_path / "elsewhere")
+        paths = paths_api.get_paths()
         assert paths.sources == tmp_path / "elsewhere"
         assert paths.skillm == paths.home / ".agents" / "_skillm"
         assert paths.library == paths.skillm / "library"
 
     def test_old_layout_places(self, bare_home):
-        paths = skillm.get_paths()
+        paths = paths_api.get_paths()
         assert paths.old_library == bare_home.home / ".agents" / "_library"
         assert paths.old_shelf == bare_home.home / ".agents" / "shelf"
 
@@ -82,17 +83,17 @@ class TestAgentDirsUsePaths:
         config = tmp_path / "cc"
         config.mkdir()
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
-        assert skillm._agent_global_dir("claude-code") == config / "skills"
+        assert paths_api._agent_global_dir("claude-code") == config / "skills"
 
     def test_codex_folder_honours_codex_home(self, tmp_path, monkeypatch):
         codex = tmp_path / "cx"
         codex.mkdir()
         monkeypatch.setenv("CODEX_HOME", str(codex))
-        assert skillm._agent_global_dir("codex") == codex / "skills"
+        assert paths_api._agent_global_dir("codex") == codex / "skills"
 
     def test_windsurf_follows_the_fake_home(self, bare_home):
         expected = bare_home.home / ".codeium" / "windsurf" / "skills"
-        assert skillm._agent_global_dir("windsurf") == expected
+        assert paths_api._agent_global_dir("windsurf") == expected
 
 
 class TestRealHomeUntouched:
@@ -102,17 +103,17 @@ class TestRealHomeUntouched:
         Only that one path is stat'ed, never listed or read.
         """
         real = REAL_HOME / ".agents" / "_skillm"
-        assert skillm.get_paths().skillm != real
+        assert paths_api.get_paths().skillm != real
         before = _signature(real)
 
-        skillm.append_action_log("install", "alpha", tmp_path, tmp_path)
+        paths_api.append_action_log("install", "alpha", tmp_path, tmp_path)
         extra = tmp_path / "extra"
         extra.mkdir()
         for args in (("list",), ("doctor",), ("add", str(extra)), ("remove", "extra")):
             spec_home.run(*args)
 
         assert _signature(real) == before
-        assert skillm.get_paths().action_log.is_file()
+        assert paths_api.get_paths().action_log.is_file()
 
     def test_signature_sees_a_new_folder(self, tmp_path):
         folder = tmp_path / "x"
