@@ -323,7 +323,9 @@ def fetch_url_text(url: str, *, timeout: float = 60) -> tuple[str | None, str]:
     except (OSError, http.client.HTTPException, ValueError) as error:
         if isinstance(error, TimeoutError) or time.monotonic() >= deadline:
             return None, f"download timed out after {timeout:g} seconds"
-        return None, scanner_text(str(error).strip() or "download failed")
+        # http.client quotes a malformed status line whole (up to 64 KiB of server text).
+        text = str(error).strip() or "download failed"
+        return None, scanner_text(text if len(text) <= 200 else f"{text[:200]}...")
 
 
 # Git, hardened: the clone's own metadata is not trusted (R34)

@@ -76,6 +76,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/exact.md": lambda: self._send(200, b"x" * _LIMIT),
             "/invalid.md": lambda: self._send(200, b"\xff"),
             "/slow.md": self._slow,
+            "/garbage.md": lambda: self.wfile.write(b"X" * 60000 + b"\r\n\r\n"),
         }
         if self.path in routes:
             routes[self.path]()
@@ -111,8 +112,10 @@ class _Handler(BaseHTTPRequestHandler):
     def _slow(self) -> None:
         self.send_response(200)
         self.end_headers()
+        # Bounded, so a client without a total deadline fails the test instead of hanging.
+        stop = time.monotonic() + 2
         with suppress(OSError):
-            while not self.server.release.wait(0.05):
+            while time.monotonic() < stop and not self.server.release.wait(0.05):
                 self.wfile.write(b"x")
 
 
@@ -238,6 +241,14 @@ def test_f7_download_errors(
             None,
             message,
         )
+
+
+def test_f7_a_malformed_status_line_is_not_echoed_whole(
+    pinned: None, tls_context: ssl.SSLContext
+) -> None:
+    with _serve(tls_context) as server:
+        text, error = skillm.fetch_url_text(f"http://{_HOST}:{server.server_port}/garbage.md")
+    assert text is None and error == "X" * 200 + "..."
 
 
 def test_f7_exactly_one_mib_is_allowed(pinned: None, tls_context: ssl.SSLContext) -> None:
