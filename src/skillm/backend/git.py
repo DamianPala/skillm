@@ -72,6 +72,17 @@ _GIT_CREDENTIAL_HELPER = r"""!f() {
 }; f"""
 
 
+def git_credentials_problem(url: str) -> str | None:
+    """Refuse HTTPS credentials the helper protocol cannot carry, before any change."""
+    if _HTTP_USERINFO.match(url) is None:
+        return None
+    parsed = urlsplit(url)
+    userinfo = url_unquote(parsed.username or "") + url_unquote(parsed.password or "")
+    if any(char in userinfo for char in "\r\n\0"):
+        return "Git credentials cannot contain NUL or line breaks"
+    return None
+
+
 def _git_clone_origin(url: str, env: dict[str, str]) -> str:
     """Keep passwords out of the origin passed to Git and scope HTTPS credentials."""
     if ssh := _SSH_PASSWORD.match(url):
@@ -86,8 +97,8 @@ def _git_clone_origin(url: str, env: dict[str, str]) -> str:
     parsed = urlsplit(url)
     username = url_unquote(parsed.username or "")
     password = url_unquote(parsed.password or "")
-    if any(char in username + password for char in "\r\n\0"):
-        raise ValueError("Git credentials cannot contain NUL or line breaks")
+    if problem := git_credentials_problem(url):
+        raise ValueError(problem)
 
     authority = urlsplit(origin).netloc
     env.update(

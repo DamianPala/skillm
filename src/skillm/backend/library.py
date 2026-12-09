@@ -24,6 +24,7 @@ from skillm.backend.git import (
     download_url_problem,
     fetch_git_clone,
     fetch_url_text,
+    git_credentials_problem,
     redact_source_error,
     redact_url_userinfo,
     repo_name_from_url,
@@ -314,6 +315,8 @@ def _git_entry_name(url: str) -> str:
         except ValueError as err:
             detail = redact_source_error(str(err), url)
             raise CliError(KIND_OPERATION_FAILED, f"git clone failed: {detail}") from err
+    if problem := git_credentials_problem(url):
+        raise CliError(KIND_OPERATION_FAILED, f"git clone failed: {problem}")
     name = repo_name_from_url(url)
     if not safe_folder_name(name):
         raise CliError(

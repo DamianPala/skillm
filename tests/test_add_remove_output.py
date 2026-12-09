@@ -187,6 +187,7 @@ def refusal_pair(home: HomeEnv, args: tuple[str, ...], kind: str, code: int) -> 
         (("add", "https://example.invalid/team/lib.git"), "conflict", 1),
         (("add", "file:///bad/repo.git"), "invalid_input", 2),
         (("add", "https://example.invalid:bad/repo.git"), "operation_failed", 1),
+        (("add", "https://a:b%0Ac@example.invalid/lib.git", "--force"), "operation_failed", 1),
         (("add", "https://example.invalid:bad/skill.md"), "operation_failed", 1),
         (("add", "ftp://example.invalid/skill.md"), "precondition_failed", 1),
         (("add", "https:///skill.md"), "operation_failed", 1),
