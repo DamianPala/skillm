@@ -339,6 +339,20 @@ class TestAddUrl:
             "https://example.com/a-b.md"
         )
 
+    def test_r53c_credentials_do_not_change_the_library_entry(
+        self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
+    ):
+        url = "https://example.com:8443/skills/a.md"
+        first = url.replace("://", "://alice:first%40token@")
+        rotated = url.replace("://", "://other:rotated%40token@")
+        self._serve(monkeypatch, "---\nname: served\ndescription: fixture\n---\n")
+
+        assert action_commands.cmd_add(source=first, force=False) == 0
+        entry = bare_home.library / library_backend.url_slug(url)
+        assert (entry / "served" / "SKILL.md").is_file()
+        assert library_backend.plan_add(rotated, force=True).entry == entry
+        assert list(bare_home.library.iterdir()) == [entry]
+
     def test_download_is_saved_in_the_library_as_third_party(
         self, bare_home: HomeEnv, monkeypatch: pytest.MonkeyPatch
     ):

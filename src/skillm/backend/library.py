@@ -237,13 +237,14 @@ def _uninstall_one(name: str, scope: InstallScope, dry_run: bool) -> SkillResult
 def url_slug(url: str) -> str:
     """Library folder name for a downloaded skill: host and path, plus a short hash.
 
-    The same URL always gives the same name; the hash of the whole URL keeps two
-    URLs that spell alike after the cleanup (`/a/b.md`, `/a-b.md`) apart.
+    Hash the URL without userinfo so rotating credentials keeps the same name.
+    The hash keeps URLs that spell alike after cleanup (`/a/b.md`, `/a-b.md`) apart.
     """
     parsed = urlparse(url)
     text = re.sub(r"\.md$", "", f"{parsed.hostname or ''}{parsed.path}", flags=re.IGNORECASE)
     words = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:60].strip("-")
-    key = f"{parsed.scheme}://{parsed.netloc}{parsed.path}?{parsed.query}"
+    authority = parsed.netloc.rpartition("@")[2]
+    key = f"{parsed.scheme}://{authority}{parsed.path}?{parsed.query}"
     return f"{words or 'skill'}-{hashlib.sha256(key.encode()).hexdigest()[:8]}"
 
 
