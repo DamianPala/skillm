@@ -333,7 +333,7 @@ def _plan_remote_entry(kind: str, url: str) -> Path:
                 KIND_PRECONDITION_FAILED, f"Only http and https URLs can be downloaded: {shown}"
             )
         if problem == _HTTP_CREDENTIALS_PROBLEM:
-            raise CliError(KIND_OPERATION_FAILED, f"Download failed: {problem}")
+            raise CliError(KIND_PRECONDITION_FAILED, f"Download failed: {problem}")
         detail = redact_source_error(problem, url)
         raise CliError(KIND_OPERATION_FAILED, f"Download failed: {shown} ({detail})")
     if problem := download_proxy_problem(url):

@@ -211,7 +211,7 @@ def test_o26_add_refuses_http_credentials_before_download(
         assert credentials not in output.err
         errors.append(last_stderr_object(output.err)["error"])
     assert errors[0] == errors[1]
-    assert errors[0]["kind"] == "operation_failed"
+    assert errors[0]["kind"] == "precondition_failed"
     assert "Use https" in errors[0]["message"]
     assert home_bytes(bare_home) == before
 
