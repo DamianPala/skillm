@@ -1,12 +1,32 @@
 # skillm
 
-`skillm` is a command-line skill manager that installs, shelves, scans, and audits skills for AI coding agents (Claude Code, Codex, and Antigravity).
-Every installed skill puts its name and description into every session of every agent, used or not.
-`skillm` assigns each skill to `installed`, `shelved`, or `library`, tracks usage and token cost, and scans third-party skills before any agent loads them.
+See which agent skills you use and what each one costs in every session, then shelve or remove the rest from a local dashboard.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-review-dark.png">
+  <img alt="skillm dashboard, Review tab: listing tokens per app with Claude Code at 94 % of its budget, three topic shelves, and a table of skills with tier buttons, a suggested tier, uses in Claude Code and Codex, last use, state and estimated tokens" src="docs/images/dashboard-review-light.png">
+</picture>
+
+`skillm` is a command-line skill manager with a local web dashboard for Claude Code, Codex, and Antigravity.
 Status: experimental (version 0.1.0), tested on Linux only.
 
+## Why it exists
+
+Every installed skill puts its name and description into every session of every agent, used or not.
+Claude Code's listing budget is 30 000 characters by default (about 7 500 tokens), and it cuts the entries past it.
+`skillm` shows what each app loads, counts which skills Claude Code and Codex call, and puts each skill in one of three tiers:
+
+| Tier | What your agent sees |
+|---|---|
+| `installed` | Name and description in every session |
+| `shelved` | Only its name (and an optional short hint) on a generated topic shelf such as `shelf-writing`, loaded on demand |
+| `library` | Nothing (isolated from all agents) |
+
+A shelf is a generated skill installed like any other, so agents can still pick shelved skills on their own.
+
 ## Install
+
+### 1. Install the tool
 
 ```bash
 uv tool install git+https://github.com/DamianPala/skillm
@@ -14,58 +34,71 @@ uv tool install git+https://github.com/DamianPala/skillm
 
 The `skillm` package on PyPI is a different project; install this one from GitHub as shown.
 
-Remove it with `uv tool uninstall skillm`. Uninstall or unshelve your skills first if you want the links gone; its state stays in `~/.agents/_skillm/` until you delete that folder.
+### 2. For agents
+
+Add these two lines to your agent's global instruction file (such as `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, or your agent's equivalent):
+
+```markdown
+- `$skill-name` → run `skillm path skill-name` and load `SKILL.md` from the folder it prints
+- never pass `--yes` to `skillm` before the owner says yes in this conversation
+```
+
+The first line lets you call any installed or shelved skill by name, and the second tells agents not to approve installs or paid scans for you.
+This works in Claude Code and Codex only (see [Limits](#limits)).
 
 ## Quick start
 
-Inspect every skill your agents already load and see its estimated token cost without changing any files:
+List the skills your agents already load, register a folder of your own skills and install one, then open the dashboard:
 
 ```bash
-skillm list --installed
-```
-
-To manage your own local skills without scanners or an API key, register a folder and install one skill:
-
-```bash
-skillm add ~/path/to/my-skills
+skillm list --installed          # estimated token cost of each; changes no files
+skillm add ~/path/to/my-skills   # your own skills need no scanner or API key
 skillm install code-notes
+skillm dashboard
 ```
 
-## Requirements
+The dashboard serves the page on `127.0.0.1` and prints its address with a per-run secret token.
+Your skill folders stay as they are until you click a tier or fix button, and **Done** in the page or `Ctrl+C` stops the server.
 
-- **Core**: Python 3.12+, `git`, and `uv`; `uv tool install` brings the package's pinned `click`, `rich`, and `Send2Trash` dependencies.
-- **Third-party scanning**: `uvx` (runs `cisco-ai-skill-scanner==2.3.2`) and [`skilljudge`](https://github.com/DamianPala/skilljudge) 0.3.0+ (`uv tool install git+https://github.com/DamianPala/skilljudge`) with `OPENROUTER_API_KEY` set in your environment.
-- **Codex usage on Python 3.12 or 3.13**: `zstdcat` to read compressed `.jsonl.zst` session logs (Python 3.14 reads them natively).
+## The dashboard
 
-## Tiers and shelves
+The header shows how many listing tokens Claude Code, Codex, and Antigravity load, read from each app's newest session.
+Each line splits skills installed by `skillm`, shelves, and entries it does not manage, and Claude Code's line adds its budget with a warning from 90 %.
 
-`skillm` separates skills into three tiers to keep your agent prompt small:
+- **Review**: one row per skill with its uses in Claude Code and Codex (Antigravity usage is not counted), last use, state, estimated tokens, a suggested tier, and your note. Tier buttons move a skill, with an undo.
+- **Skills**: every known skill, library included, with its source, last scan result, vetted copy, and tokens idle and active.
+- **Health**: the problems `skillm doctor` finds, with a fix button where one exists.
 
-| Tier | What your agent sees |
+<img alt="Health tab with one problem, a broken link in ~/.claude/skills, an Uninstall button and the matching skillm uninstall command" src="docs/images/dashboard-health.png">
+
+The suggestion follows the state: `active` (used in the last 90 days) stays installed, `dormant` (used before that) goes to `shelved`, and `unused` (never used) goes to `library`.
+A skill installed in the last 7 days is `new` and gets no suggestion.
+
+See [the reference manual](docs/reference.md#dashboard-and-usage-tracking) for session readers, the usage cache, the listing budget, and `--json` output.
+
+## Safety model
+
+Third-party skills are untrusted, so `skillm add owner/repo` clones them into a library under `~/.agents/_skillm/` that no agent reads.
+Installing or shelving a library skill copies its files to a temporary folder and runs two scans:
+
+1. **Rule scan**: the pinned `cisco-ai-skill-scanner` via `uvx`, failing on medium severity or higher.
+2. **Model scan**: `skilljudge` 0.3.0+ reads the skill as text and returns one verdict through OpenRouter.
+
+| Verdict | Result |
 |---|---|
-| `installed` | Name and description in every session |
-| `shelved` | Only its name (and optional short hint) on a generated topic shelf (`shelf-web`, `shelf-writing`), loaded on demand |
-| `library` | Nothing (isolated from all agents) |
+| `pass` | Creates a read-only vetted copy and installs or shelves the skill |
+| `warn` | Shows the concerns and waits for your explicit `--confirm` |
+| `block` | Refuses the skill (`--confirm` cannot override it) |
+| `incomplete` | Could not judge the whole skill (for example oversize or unreadable) and waits for `--confirm` |
 
-A shelf is a generated skill installed like any other, so agents can pick shelved skills on their own.
-Move a skill onto a topic shelf, bring it back, or inspect all installed tiers:
+Install folders and shelves point only to the vetted copy, never to the git clone.
+`skillm update` fetches clones and re-scans only the skills whose files changed before it swaps the copy.
 
-```bash
-skillm shelve web-lookup --shelf web --hint "live web search"
-skillm unshelve web-lookup
-skillm list --installed
-```
-
-On disk, `skillm` writes symlinks into `~/.agents/skills` (Codex and Antigravity) and `~/.claude/skills` when `~/.claude` exists.
-It stores its own state, library clones, and vetted copies under `~/.agents/_skillm/`, and links your own repositories under `~/.agents/sources`.
-It never writes `~/.codex/skills` or agent settings files.
-Removed folders go to the system trash through Send2Trash: freedesktop trash on Linux, Trash on macOS, and the Recycle Bin on Windows.
-To revert, run `skillm uninstall <skill>` or `skillm unshelve <skill>`.
-See [the reference manual](docs/reference.md#where-things-live) for the full layout, `--project` installs, and shelf mechanics.
-
-## Third-party skills and scanning
-
-Add third-party repositories or single `.md` skill files to the isolated library with `skillm add`:
+Nothing third-party is installed and no scan is paid without your yes.
+For library skills, `install`, `shelve`, `apply --go`, and `confirm` need `--yes`, and so does `update` when an installed or shelved skill changed.
+A click in the dashboard counts as that yes.
+`install`, `shelve`, `apply --go`, and `update` run a paid OpenRouter scan (about 0.22 cents per skill) for uncached library skills.
+`--dry-run` previews a change without scanning, and `--eu` sends model scans to `https://eu.openrouter.ai`.
 
 ```bash
 skillm add owner/skills-repo
@@ -73,86 +106,61 @@ skillm install release-notes --dry-run
 skillm install release-notes --yes
 ```
 
-Installing or shelving a library skill copies its files into a temporary folder and runs two scans:
+<img alt="Skills tab filtered to six third-party skills: two with a pass verdict and a vetted copy, one warn with its findings and Confirm and go on button, one block with its findings and no tier buttons, two not scanned yet" src="docs/images/dashboard-skills.png">
 
-1. **Rule scan**: runs the pinned rule-based scanner via `uvx` and fails on medium severity or higher.
-2. **Model scan**: `skilljudge` 0.3.0+ reads the skill as text and returns one verdict through OpenRouter.
+See [the reference manual](docs/reference.md#scan-gate-and-confirmation) for `--confirm`, `skillm confirm`, stored-scan reuse, `--force`, and the exact `--yes` rules.
 
-| Verdict | Result |
+## Commands
+
+| Command | What it does |
 |---|---|
-| `pass` | Creates a read-only vetted copy and installs or shelves the skill |
-| `warn` | Flags concerns and waits for your explicit `--confirm` |
-| `block` | Refuses the skill (`--confirm` cannot override it) |
-| `incomplete` | Could not judge the whole skill (for example oversize or unreadable) and waits for `--confirm` |
+| `skillm dashboard` | Serve the dashboard on `127.0.0.1` |
+| `skillm list [--installed]` | List skills, or only the installed ones |
+| `skillm add SOURCE` / `remove NAME` | Add a local folder, git repository, or `.md` URL; remove a library entry |
+| `skillm install SKILL` / `uninstall SKILL` | Install or uninstall (global by default, `--project` for the repository root) |
+| `skillm shelve SKILL --shelf TOPIC` / `unshelve SKILL` | Move a skill onto a topic shelf or take it off |
+| `skillm update [NAME]` | Fetch library clones and re-scan changed skills |
+| `skillm apply FILE [--go]` | Show, or with `--go` make, the tier changes in a decisions file |
+| `skillm doctor` | Report problems with skills and folders |
 
-Install folders and shelves point only to the read-only vetted copy, never directly to the git clone.
-`skillm update` fetches clones, compares vetted copies against upstream files, and re-scans only skills that changed before swapping the copy.
+On disk, `skillm` writes symlinks into `~/.agents/skills` (Codex and Antigravity) and into `~/.claude/skills` when `~/.claude` exists.
+It never writes `~/.codex/skills` or agent settings files.
+Removed folders go to the system trash through Send2Trash (Linux, macOS, and Windows), while removed links are just deleted and come back when you reinstall.
 
-**Paid commands and confirmation**: `install`, `shelve`, `apply --go`, and `update` run a paid OpenRouter scan (about 0.22 cents per skill) for uncached library skills.
-`skillm` never reads `OPENROUTER_API_KEY` itself.
-It lets the `skilljudge` subprocess inherit your environment.
+Run `skillm --help`, `skillm <command> --help`, or `skillm schema [COMMAND]` for every command, flag, exit code, and JSON contract.
+The [reference manual](docs/reference.md) covers the directory layout, shelf internals, and [skillm apply](docs/reference.md#applying-decisions-from-a-file) decisions files.
 
-Your own local skills never need `--yes`.
-For library skills, `install`, `shelve`, `apply --go`, and `confirm` change nothing and spend nothing without `--yes`.
-`update` fetches clones first and requires `--yes` when an installed or shelved skill changed.
-Without `--yes`, these commands refuse before scanning, list which skills need a paid scan, and exit 1.
+## Requirements
 
-Use `--dry-run` to preview changes without scanning or installing (`update --dry-run` still runs `git fetch`).
-Pass `--eu` to route model scans to `https://eu.openrouter.ai`.
-See [the reference manual](docs/reference.md#scan-gate-and-confirmation) for `--confirm`, `skillm confirm`, stored-scan reuse, and `--force`.
-
-## Dashboard
-
-Run a local web dashboard to inspect skill usage, prompt listing sizes, and health checks:
-
-```bash
-skillm dashboard          # serves on 127.0.0.1 with a secret token
-skillm dashboard --json   # prints the Review tab rows and usage summary as JSON
-```
-
-The page has three tabs: **Review** (Claude Code and Codex usage, cost, and tier moves), **Skills** (all known skills, including the library), and **Health** (`skillm doctor`).
-Its header reads the newest session log from Claude Code, Codex, and Antigravity to show how many listing tokens each app loads.
-
-Activating a third-party library skill from the page counts as your confirmation and runs the scan gate (like `install --yes`).
-See [the reference manual](docs/reference.md#dashboard-and-usage-tracking) for session readers, `--no-cache`, listing budgets, and batch changes via [skillm apply](docs/reference.md#applying-decisions-from-a-file).
+- **Core**: Python 3.12+, `git`, and `uv` (`uv tool install` brings the pinned `click`, `rich`, and `Send2Trash` dependencies).
+- **Third-party scanning**: `uvx` (runs `cisco-ai-skill-scanner==2.3.2`) and [`skilljudge`](https://github.com/DamianPala/skilljudge) 0.3.0+ (`uv tool install git+https://github.com/DamianPala/skilljudge`) with `OPENROUTER_API_KEY` set in your environment.
+- **Codex usage on Python 3.12 or 3.13**: `zstdcat` to read compressed `.jsonl.zst` session logs (Python 3.14 reads them natively).
 
 ## Limits
 
 - **Tested on Linux only**: macOS and Windows are untested. Where symlinks cannot be created, `skillm` copies the folder with a warning and loses live edits.
+- **Instruction-file shortcuts need Claude Code or Codex**: `$skill-name` works only in apps that read your global instruction file and can run shell commands: Claude Code (terminal or desktop Code tab) and Codex (CLI or app). Chat-style apps and Cowork do not read those files, so use the skill upload or account settings there.
 - **Shelves work in global scope only**: topic shelves are generated per machine for global scope, not per `--project`.
-- **Instruction-file shortcuts need an app that reads them**: apps without instruction files (such as Claude Desktop or ChatGPT desktop) cannot use `$skill-name` under [For agents](#for-agents).
 - **No whole-library scan**: `skillm` scans third-party skills only when you install, shelve, or update them, never across the whole library at once.
 
-## Docs
+## Privacy and security
 
-- [Reference manual](docs/reference.md): directory layout, shelf internals, scan-gate confirmation rules, dashboard session readers, and `skillm apply` decisions files.
-
-Run `skillm --help`, `skillm <command> --help`, or `skillm schema [COMMAND]` to inspect every command, flag, exit code, and JSON output contract.
-
-## For agents
-
-Add these two lines to your agent's global instruction file (such as `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, or your agent's equivalent).
-They enable explicit `$skill-name` lookups for installed or shelved skills and stop agents from passing `--yes` without your approval:
-
-```markdown
-- `$skill-name` → run `skillm path skill-name` and load `SKILL.md` from the folder it prints
-- never pass `--yes` to `skillm` before the owner says yes in this conversation
-```
-
-## Contributing
-
-Solo project, best effort, no response-time promise. Built with AI coding agents under my direction. Pull requests for bug fixes are welcome (see [AGENTS.md](AGENTS.md)). Open an issue first for anything larger.
-
-In a bug report include the command, its `--verbose` output, your OS and Python version, with paths redacted.
-
-## Security and privacy
-
-Report security issues through GitHub's private vulnerability reporting on this repository. `skillm` collects no telemetry, and `skillm dashboard` serves only `127.0.0.1` with a per-run token (requests without it get 403). Data leaves your machine only in these cases:
+`skillm` collects no telemetry, and `skillm dashboard` serves only `127.0.0.1` with a per-run token (requests without it get 403).
+`skillm` never reads `OPENROUTER_API_KEY` itself: the `skilljudge` subprocess inherits it from your environment.
+Data leaves your machine only in these cases:
 
 - **Git remotes** (`skillm add`, `skillm update`): `git clone` and `git fetch` contact GitHub or the HTTPS/SSH remote you pass (no hooks, no submodules).
 - **Single-file URLs** (`skillm add`): `skillm` downloads the HTTP/HTTPS `.md` file you pass (up to 1 MiB in 60 seconds, no redirects).
 - **PyPI via `uvx`** (rule scan): `uvx` fetches `cisco-ai-skill-scanner==2.3.2` when not cached.
-- **OpenRouter via `skilljudge`** (model scan): sends third-party skill text to `https://openrouter.ai` (or `https://eu.openrouter.ai` with `--eu`) under your `OPENROUTER_API_KEY` (about 0.22 cents per skill).
+- **OpenRouter via `skilljudge`** (model scan, only when you start one): sends third-party skill text to `https://openrouter.ai` (or `https://eu.openrouter.ai` with `--eu`) under your `OPENROUTER_API_KEY` (about 0.22 cents per skill).
+
+Report security issues through GitHub's private vulnerability reporting on this repository.
+
+## Contributing
+
+Solo project, best effort, no response-time promise. Built with AI coding agents under my direction.
+Pull requests for bug fixes are welcome (see [AGENTS.md](AGENTS.md)), and anything larger starts with an issue.
+In a bug report include the command, its `--verbose` output, your OS and Python version, with paths redacted.
 
 ## License
 

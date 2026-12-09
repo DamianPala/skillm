@@ -29,6 +29,14 @@ Suppose `uninstall`, `apply`, or the dashboard removes the last link to an own s
 In that case, `skillm` links that folder into `~/.agents/sources` first.
 If that link cannot be created, `skillm` changes nothing and reports an error.
 
+Removed folders go to the system trash through Send2Trash: freedesktop trash on Linux, Trash on macOS, and the Recycle Bin on Windows.
+Removed links are deleted directly, and reinstalling brings them back.
+To revert a change, run `skillm uninstall <skill>` or `skillm unshelve <skill>`.
+
+Remove `skillm` itself with `uv tool uninstall skillm`.
+Uninstall or unshelve your skills first if you want the links gone.
+Its state stays in `~/.agents/_skillm/` until you delete that folder.
+
 ## Library, scanned copy, and vetted copy
 
 Your own skills are linked directly from their local folder (`skillm add ~/path/to/my-skills`, then `skillm install code-notes`).
@@ -82,6 +90,12 @@ A stored `pass` is reused as long as the skill's files do not change.
 A stored `warn`, `block`, or `incomplete` result is reused while both the skill's files and `skilljudge` (version and prompt hash) stay unchanged.
 No command scans the entire library at once.
 
+Your own local skills never need `--yes`.
+For library skills, `install`, `shelve`, `apply --go`, and `confirm` change nothing and spend nothing without `--yes`.
+`update` fetches clones first and requires `--yes` when an installed or shelved skill changed.
+Without `--yes`, these commands refuse before scanning, list which skills need a paid scan, and exit 1.
+Use `--dry-run` to preview changes without scanning or installing (`update --dry-run` still runs `git fetch`).
+
 When a scan ends with `warn` or `incomplete`, `skillm` leaves the skill out and prints a result ID.
 You can confirm that stored result in two ways:
 
@@ -100,6 +114,7 @@ Use `--confirm=<result-id>` on `install` or `shelve` to confirm only a specific 
 Every request must match the printed `Host` header and include the token, or the server returns 403.
 `GET` requests may pass the token in the URL query or `X-Skillm-Token`, while `POST` requests require the header.
 Click **Done** on the page or press `Ctrl+C` in the terminal to stop the server.
+Activating a third-party library skill from the page counts as your confirmation and runs the scan gate, like `install --yes`.
 
 The header shows one listing-size line per app (Claude Code, Codex, and Antigravity) in estimated tokens.
 It checks up to 40 newest files per app and reads only the newest session that holds a listing:
