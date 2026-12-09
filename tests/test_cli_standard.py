@@ -9,7 +9,11 @@ import sys
 import pytest
 
 import seam
-from seam import skillm
+import skillm as skillm_package
+from skillm import app as app_module
+from skillm.backend import paths as paths_module
+from skillm.core import errors as errors_module
+from skillm.core import output as output_module
 from skillm.core.entry import Root
 from skillm.core.errors import COMMAND_META
 
@@ -18,13 +22,6 @@ CLAIM = {
     "standard": "0.2.0-draft.12",
     "extensions": [],
 }
-
-
-@pytest.fixture(autouse=True)
-def _fresh_run_context():
-    skillm.set_run_context(skillm.RunContext())
-    yield
-    skillm.set_run_context(skillm.RunContext())
 
 
 def schema(env, *path):
@@ -74,29 +71,29 @@ class TestConformanceClaim:
     def test_claim_matches_the_code(self, spec_home):
         index = schema(spec_home)
         assert index["conformance"] == CLAIM
-        assert index["conformance"]["standard"] == skillm.STANDARD_VERSION
-        assert index["conformance"]["name"] == skillm.STANDARD_NAME
-        assert index["schema_version"] == skillm.SCHEMA_VERSION
-        assert index["tool_version"] == skillm.__version__
+        assert index["conformance"]["standard"] == errors_module.STANDARD_VERSION
+        assert index["conformance"]["name"] == errors_module.STANDARD_NAME
+        assert index["schema_version"] == errors_module.SCHEMA_VERSION
+        assert index["tool_version"] == skillm_package.__version__
 
     def test_exit_code_table_matches_the_code(self, spec_home):
         table = schema(spec_home)["exit_codes"]
-        assert table == skillm.EXIT_CODES
+        assert table == errors_module.EXIT_CODES
         assert set(table) == {"0", "1", "2"}
-        assert spec_home.run("--version").returncode == int(skillm.EXIT_OK)
-        assert spec_home.run("no-such-command").returncode == skillm.EXIT_USAGE
-        assert spec_home.run("info", "no-such-skill").returncode == skillm.EXIT_FAILURE
+        assert spec_home.run("--version").returncode == int(errors_module.EXIT_OK)
+        assert spec_home.run("no-such-command").returncode == errors_module.EXIT_USAGE
+        assert spec_home.run("info", "no-such-skill").returncode == errors_module.EXIT_FAILURE
 
     def test_every_kind_maps_to_one_documented_code(self):
-        documented = {int(k) for k in skillm.EXIT_CODES}
-        for kind in skillm.STANDARD_KINDS | skillm.TOOL_KINDS:
-            assert skillm.exit_code_for(kind) in documented
-        assert skillm.exit_code_for(skillm.KIND_INVALID_INPUT) == 2
-        assert skillm.exit_code_for(skillm.KIND_CONFIRMATION_REQUIRED) == 1
+        documented = {int(k) for k in errors_module.EXIT_CODES}
+        for kind in errors_module.STANDARD_KINDS | errors_module.TOOL_KINDS:
+            assert errors_module.exit_code_for(kind) in documented
+        assert errors_module.exit_code_for(errors_module.KIND_INVALID_INPUT) == 2
+        assert errors_module.exit_code_for(errors_module.KIND_CONFIRMATION_REQUIRED) == 1
 
     def test_tool_kinds_do_not_shadow_the_shared_ones(self):
-        assert not skillm.TOOL_KINDS & skillm.STANDARD_KINDS
-        assert len(skillm.STANDARD_KINDS) == 13
+        assert not errors_module.TOOL_KINDS & errors_module.STANDARD_KINDS
+        assert len(errors_module.STANDARD_KINDS) == 13
 
     def test_format_default_is_declared(self, spec_home):
         assert schema(spec_home)["format_defaults"] == {
@@ -109,7 +106,7 @@ class TestIndex:
     def test_lists_every_registered_command_sorted(self, spec_home):
         index = schema(spec_home)
         names = [c["name"] for c in index["commands"]]
-        assert set(names) == set(skillm.COMMAND_META)
+        assert set(names) == set(errors_module.COMMAND_META)
         for name in names:
             assert spec_home.run(name, "--help").returncode == 0
         assert names == sorted(names)
@@ -122,17 +119,17 @@ class TestIndex:
     def test_all_registered_commands_are_in_the_claim(self, spec_home):
         for entry in schema(spec_home)["commands"]:
             assert "conforming" not in entry
-            assert entry["effects"] in skillm.EFFECTS
+            assert entry["effects"] in errors_module.EFFECTS
 
     def test_a_command_without_meta_is_listed_as_non_conforming(self, monkeypatch, capsys):
         seam.extra_command(monkeypatch, name="novel", help_text="a command nobody described")
-        assert skillm.main(["schema"]) == 0
+        assert app_module.main(["schema"]) == 0
         index = json.loads(capsys.readouterr().out)
         entry = next(c for c in index["commands"] if c["name"] == "novel")
         assert entry["conforming"] is False
 
     def test_meta_names_only_real_commands(self, spec_home):
-        for name in skillm.COMMAND_META:
+        for name in errors_module.COMMAND_META:
             assert spec_home.run(name, "--help").returncode == 0
 
     def test_global_flags_are_declared_and_accepted_by_every_command(self, spec_home):
@@ -212,11 +209,11 @@ class TestGlobalFlags:
         assert spec_home.run("doctor", "--dry-run").returncode == 0
 
     def test_yes_and_dry_run_reach_the_run_context(self, spec_home):
-        assert skillm.main(["doctor", "--yes", "--dry-run", "--json"]) == 0
-        ctx = skillm.run_context()
+        assert app_module.main(["doctor", "--yes", "--dry-run", "--json"]) == 0
+        ctx = errors_module.run_context()
         assert (ctx.yes, ctx.dry_run, ctx.json_output) == (True, True, True)
-        assert skillm.main(["doctor", "--yes", "--dry-run"]) == 0
-        ctx = skillm.run_context()
+        assert app_module.main(["doctor", "--yes", "--dry-run"]) == 0
+        ctx = errors_module.run_context()
         assert (ctx.yes, ctx.dry_run, ctx.json_output) == (True, True, False)
 
 
@@ -241,8 +238,8 @@ class TestErrorEnvelope:
 
         err = Tty()
         monkeypatch.setattr(sys, "stderr", err)
-        code = skillm.emit_error(
-            skillm.CliError(
+        code = output_module.emit_error(
+            errors_module.CliError(
                 "not_found",
                 "no such skill 'x'",
                 hint="Run `skillm list`",
@@ -257,20 +254,22 @@ class TestErrorEnvelope:
         ]
 
     def test_envelope_has_one_top_level_field(self):
-        err = skillm.CliError("conflict", "m", hint="h", next_argv=["skillm"], context={"a": 1})
+        err = errors_module.CliError(
+            "conflict", "m", hint="h", next_argv=["skillm"], context={"a": 1}
+        )
         doc = err.document()
         assert list(doc) == ["error"]
         assert set(doc["error"]) == {"kind", "message", "hint", "next", "context"}
 
     def test_control_characters_are_shown_as_text(self):
-        assert skillm.escape_controls("a\x1b[2Jb\x9bc\nd\te") == "a\\x1b[2Jb\\x9bc\nd\te"
+        assert output_module.escape_controls("a\x1b[2Jb\x9bc\nd\te") == "a\\x1b[2Jb\\x9bc\nd\te"
 
     def test_interrupt_is_an_interrupted_error(self, monkeypatch, capsys):
         def boom(_root, _ctx):
             raise KeyboardInterrupt
 
         monkeypatch.setattr(Root, "invoke", boom)
-        assert skillm.main(["doctor"]) == 1
+        assert app_module.main(["doctor"]) == 1
         error = last_stderr_object(capsys.readouterr().err)["error"]
         assert error["kind"] == "interrupted"
 
@@ -290,8 +289,8 @@ class TestErrorEnvelope:
 
 class TestRequireYes:
     def test_refuses_without_yes(self):
-        with pytest.raises(skillm.CliError) as caught:
-            skillm.require_yes("install epsilon", "needs a paid scan", ["lib/epsilon"])
+        with pytest.raises(errors_module.CliError) as caught:
+            output_module.require_yes("install epsilon", "needs a paid scan", ["lib/epsilon"])
         err = caught.value
         assert err.kind == "confirmation_required"
         assert err.exit_code == 1
@@ -304,18 +303,18 @@ class TestRequireYes:
         assert err.document()["error"]["action"] == "user"
 
     def test_goes_on_with_yes(self):
-        skillm.set_run_context(skillm.RunContext(yes=True))
-        assert skillm.require_yes("a", "b") is True
+        errors_module.set_run_context(errors_module.RunContext(yes=True))
+        assert output_module.require_yes("a", "b") is True
 
     def test_dry_run_previews_and_never_asks(self):
-        skillm.set_run_context(skillm.RunContext(dry_run=True))
-        assert skillm.require_yes("a", "b") is False
-        skillm.set_run_context(skillm.RunContext(dry_run=True, yes=True))
-        assert skillm.require_yes("a", "b") is False
+        errors_module.set_run_context(errors_module.RunContext(dry_run=True))
+        assert output_module.require_yes("a", "b") is False
+        errors_module.set_run_context(errors_module.RunContext(dry_run=True, yes=True))
+        assert output_module.require_yes("a", "b") is False
 
     def test_through_main(self, monkeypatch, capsys):
         def _gated():
-            if skillm.require_yes("gated demo", "costs one scan", ["x"]):
+            if output_module.require_yes("gated demo", "costs one scan", ["x"]):
                 print("done")
             else:
                 print("preview")
@@ -323,25 +322,25 @@ class TestRequireYes:
 
         seam.extra_command(monkeypatch, name="gated", help_text="a gated demo", handler=_gated)
         monkeypatch.setitem(
-            skillm.COMMAND_META,
+            errors_module.COMMAND_META,
             "gated",
-            skillm.CommandMeta(effects="non_idempotent", confirm=True),
+            errors_module.CommandMeta(effects="non_idempotent", confirm=True),
         )
-        assert skillm.main(["gated"]) == 1
+        assert app_module.main(["gated"]) == 1
         captured = capsys.readouterr()
         assert captured.out == ""
         error = last_stderr_object(captured.err)["error"]
         assert error["kind"] == "confirmation_required"
         assert "ask the owner in this conversation" in error["hint"]
-        assert skillm.main(["gated", "--yes"]) == 0
+        assert app_module.main(["gated", "--yes"]) == 0
         assert capsys.readouterr().out == "done\n"
-        assert skillm.main(["gated", "--dry-run"]) == 0
+        assert app_module.main(["gated", "--dry-run"]) == 0
         assert capsys.readouterr().out == "preview\n"
 
 
 class TestDoctorJson:
     def _schema(self):
-        return skillm.COMMAND_META["doctor"].output
+        return errors_module.COMMAND_META["doctor"].output
 
     def test_clean_result_matches_its_schema(self, spec_home):
         result = spec_home.run("doctor", "--json")
@@ -353,7 +352,7 @@ class TestDoctorJson:
         assert [(i["severity"], i["skill"]) for i in data["checks"]] == [("note", "beta")]
 
     def test_problems_exit_1_with_result_and_error(self, spec_home):
-        (skillm.get_paths().library / "empty-repo").mkdir(parents=True)
+        (paths_module.get_paths().library / "empty-repo").mkdir(parents=True)
         result = spec_home.run("doctor", "--json")
         assert result.returncode == 1
         data = json.loads(result.stdout)
@@ -361,7 +360,7 @@ class TestDoctorJson:
         assert [i["code"] for i in data["checks"] if i["severity"] == "problem"] == ["empty_clone"]
         error = last_stderr_object(result.stderr)["error"]
         assert error["kind"] == "issues_found"
-        assert error["kind"] in skillm.TOOL_KINDS
+        assert error["kind"] in errors_module.TOOL_KINDS
 
     def test_shared_names_are_notes(self, spec_home):
         folder = spec_home.sources / "own2" / "alpha"
